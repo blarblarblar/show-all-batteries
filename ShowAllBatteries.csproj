@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AssemblyName>ShowAllBatteries</AssemblyName>
+    <RootNamespace>ShowAllBatteries</RootNamespace>
+    <Version>1.0.0</Version>
+    <AssemblyVersion>1.0.0.0</AssemblyVersion>
+    <FileVersion>1.0.0.0</FileVersion>
+    <Product>Show All Batteries</Product>
+    <Description>Windows 11 wireless peripheral battery monitor for Logitech, Razer, Keychron, and Bluetooth devices</Description>
+    <ApplicationIcon Condition="Exists('Assets\app_icon.ico')">Assets\app_icon.ico</ApplicationIcon>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <PublishReadyToRun>true</PublishReadyToRun>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests\**</DefaultItemExcludes>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>ShowAllBatteries.PerfTests</_Parameter1>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <Resource Include="Assets\Devices\*.png" />
+    <Resource Include="Assets\app_icon.ico" Condition="Exists('Assets\app_icon.ico')" />
+    <Resource Include="Assets\app_icon.png" Condition="Exists('Assets\app_icon.png')" />
+  </ItemGroup>
+
+  <!-- Run End-to-End Performance Tests automatically on Release builds (opt-out via -p:RunPerfTests=false) -->
+  <Target Name="RunE2EPerfTests"
+          AfterTargets="Build"
+          Condition="'$(Configuration)' == 'Release' And '$(RunPerfTests)' != 'false' And '$(DesignTimeBuild)' != 'true' And Exists('Tests\ShowAllBatteries.PerfTests\ShowAllBatteries.PerfTests.csproj')">
+    <Message Importance="high" Text="=== Running Show All Batteries E2E Performance Test Suite ===" />
+    <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; run --project &quot;$(MSBuildProjectDirectory)\Tests\ShowAllBatteries.PerfTests\ShowAllBatteries.PerfTests.csproj&quot; -c Release -p:RunPerfTests=false -- --app-exe &quot;$(TargetDir)$(AssemblyName).exe&quot;" />
+  </Target>
+
+</Project>

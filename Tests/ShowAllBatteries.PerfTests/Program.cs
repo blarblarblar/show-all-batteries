@@ -1,0 +1,707 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Threading;
+using ShowAllBatteries;
+using ShowAllBatteries.Controls;
+using ShowAllBatteries.Models;
+using ShowAllBatteries.Services;
+
+namespace ShowAllBatteries.PerfTests;
+
+internal static class Program
+{
+    private const double MaxOpenAndScanBudgetMs = 50.0;
+    private const double MaxDetailNavBudgetMs = 50.0;
+    private const double MaxStartupCpuBudgetMs = 500.0;
+    private const double MaxMemoryGrowthMb = 8.0;
+
+    private sealed record TestResult(string Name, bool Passed, string MetricSummary, string? Error = null);
+
+    private sealed class SimulatedDeviceProvider : IDeviceProvider
+    {
+        public List<DeviceInfo> NextDevices { get; set; } = new();
+
+        public Task<IReadOnlyList<DeviceInfo>> PollDevicesAsync(CancellationToken cancellationToken)
+        {
+            // Clone devices per poll just like real hardware providers produce fresh DeviceInfo snapshots
+            var snapshot = new List<DeviceInfo>(NextDevices.Count);
+            foreach (var d in NextDevices)
+            {
+                snapshot.Add(new DeviceInfo
+                {
+                    Id = d.Id,
+                    Name = d.Name,
+                    Brand = d.Brand,
+                    Category = d.Category,
+                    State = d.State,
+                    BatteryPercent = d.BatteryPercent,
+                    IsCharging = d.IsCharging,
+                    ConnectionType = d.ConnectionType,
+                    ConnectionLabel = d.ConnectionLabel,
+                    IconKey = d.IconKey,
+                    StatusDetail = d.StatusDetail,
+                    RelativeMaxCapacityPercent = d.RelativeMaxCapacityPercent,
+                    ChargeCycleCount = d.ChargeCycleCount,
+                    DesignedCycleCount = d.DesignedCycleCount,
+                    ReportedBatteryHealth = d.ReportedBatteryHealth,
+                    SortPriority = d.SortPriority,
+                    LastUpdated = DateTime.UtcNow
+                });
+            }
+            return Task.FromResult<IReadOnlyList<DeviceInfo>>(snapshot);
+        }
+
+        public void Dispose() { }
+    }
+
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        string? appExePath = GetArgValue(args, "--app-exe");
+        if (string.IsNullOrWhiteSpace(appExePath))
+        {
+            // Fallback to the sibling build output when run standalone
+            string candidate = Path.Combine(AppContext.BaseDirectory, "ShowAllBatteries.exe");
+            if (File.Exists(candidate)) appExePath = candidate;
+        }
+
+        // Boot real WPF Application + App.xaml frozen resources without executing App.OnStartup or App.Run()
+        ShowAllBatteries.App.SuppressStartupForTests = true;
+        var wpfApp = new ShowAllBatteries.App();
+        wpfApp.InitializeComponent();
+
+        // Warm up WPF static templates, converters, and JIT once before timing gates
+        WarmUpWpfPipeline();
+
+        var results = new List<TestResult>();
+
+        RunTest(results, "1. Inactive Device Filtering & Live Connect/Disconnect", TestInactiveDeviceFiltering);
+        RunTest(results, "2. Peak Scale (10 Connected Devices, 3 Charging) < 50ms", () => TestScaleWorkload(totalConnected: 10, chargingCount: 3));
+        RunTest(results, "3. 1-Year Growth Scale (15 Connected, 5 Charging) < 50ms", () => TestScaleWorkload(totalConnected: 15, chargingCount: 5));
+        RunTest(results, "4. Single-Device Detail Navigation & Animation Pause", TestSingleDeviceDetailNavigation);
+        RunTest(results, "5. GPU Hygiene & Adaptive Background Polling (15 Dev / 5 Chg)", TestGpuHygieneAndAdaptivePolling);
+        RunTest(results, "6. Tray Restore / Window Open Latency < 50ms", TestWindowOpenAndTrayRestoreLatency);
+        RunTest(results, "7. Steady-State Memory Stability (20 Polls + 15 Detail Cycles)", TestSteadyStateMemoryStability);
+
+        if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
+        {
+            RunTest(results, "8. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "9. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+        }
+        else
+        {
+            results.Add(new TestResult(
+                "8-9. Real Process Startup & Single-Instance",
+                false,
+                "App executable not found",
+                $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
+        }
+
+        PrintReport(results);
+
+        bool allPassed = results.All(r => r.Passed);
+        return allPassed ? 0 : 1;
+    }
+
+    private static void RunTest(List<TestResult> results, string name, Func<string> testBody)
+    {
+        try
+        {
+            string summary = testBody();
+            results.Add(new TestResult(name, true, summary));
+        }
+        catch (Exception ex)
+        {
+            results.Add(new TestResult(name, false, "FAILED", ex.Message));
+        }
+    }
+
+    private static void WarmUpWpfPipeline()
+    {
+        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(3, 1, 1) };
+        using var monitor = new DeviceMonitorService(new[] { provider }, TimeSpan.FromSeconds(1), hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+            if (monitor.Devices.Count > 0)
+            {
+                win.OpenDeviceDetail(monitor.Devices[0]);
+                PumpWpfLayout(win);
+                win.NavigateBackToAllDevices();
+                PumpWpfLayout(win);
+            }
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestInactiveDeviceFiltering()
+    {
+        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(connectedCount: 10, chargingCount: 3, inactiveCount: 5) };
+        using var monitor = new DeviceMonitorService(new[] { provider }, activeToInactiveGracePeriod: TimeSpan.FromMilliseconds(50), hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            win.Show();
+            var t0 = DateTime.UtcNow;
+            monitor.RefreshNowAsync(t0).GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            Assert(monitor.LastDiscoveredDevices.Count == 15, $"Expected 15 discovered devices, got {monitor.LastDiscoveredDevices.Count}");
+            Assert(monitor.Devices.Count == 10, $"Expected exactly 10 active visible devices (5 inactive hidden), got {monitor.Devices.Count}");
+            Assert(monitor.Devices.All(d => !d.IsInactive), "No inactive devices should be present in visible Devices collection");
+
+            var cards = FindVisualChildren<DeviceCardControl>(win.DevicesListControl);
+            Assert(cards.Count == 10, $"Expected 10 rendered DeviceCardControls, got {cards.Count}");
+
+            // Connect one of the previously inactive devices -> should appear immediately on screen
+            var target = provider.NextDevices.First(d => d.State == DeviceConnectionState.Inactive);
+            target.State = DeviceConnectionState.Connected;
+            target.BatteryPercent = 84;
+
+            var swConnect = Stopwatch.StartNew();
+            monitor.RefreshNowAsync(t0.AddSeconds(1)).GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+            swConnect.Stop();
+
+            Assert(monitor.Devices.Count == 11, $"Expected 11 visible devices after connect, got {monitor.Devices.Count}");
+            var liveTarget = monitor.Devices.FirstOrDefault(d => d.Id == target.Id);
+            Assert(liveTarget != null, "Newly connected device did not appear on screen");
+
+            // Open single-device detail view on it, then transition it back to Inactive past grace period -> disappears & returns to All Devices
+            win.OpenDeviceDetail(liveTarget!);
+            PumpWpfLayout(win);
+            Assert(win.SelectedDevice == liveTarget, "Detail view should be open on newly connected device");
+
+            target.State = DeviceConnectionState.Inactive;
+            target.BatteryPercent = null;
+            monitor.RefreshNowAsync(t0.AddSeconds(5)).GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            Assert(monitor.Devices.Count == 10, $"Expected 10 visible devices after disconnect past grace period, got {monitor.Devices.Count}");
+            Assert(win.SelectedDevice == null, "Window should automatically return to All Devices when inspected device becomes inactive");
+
+            return $"10/15 active shown (5 inactive hidden), live connect appear={swConnect.Elapsed.TotalMilliseconds:F2} ms, clean auto-hide & detail close";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestScaleWorkload(int totalConnected, int chargingCount)
+    {
+        var provider = new SimulatedDeviceProvider
+        {
+            NextDevices = BuildSimulatedDevices(connectedCount: totalConnected, chargingCount: chargingCount, inactiveCount: 4)
+        };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            var swOpenAndScan = Stopwatch.StartNew();
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+            swOpenAndScan.Stop();
+
+            // Measure steady-state scan + sync + layout latency (average of 5 consecutive scans with battery ticks)
+            double totalSteadyMs = 0;
+            const int steadyIterations = 5;
+            for (int iter = 0; iter < steadyIterations; iter++)
+            {
+                foreach (var d in provider.NextDevices.Where(x => x.IsCharging))
+                {
+                    d.BatteryPercent = Math.Min(99, (d.BatteryPercent ?? 50) + 1);
+                }
+
+                var sw = Stopwatch.StartNew();
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+                sw.Stop();
+                totalSteadyMs += sw.Elapsed.TotalMilliseconds;
+            }
+            double avgSteadyMs = totalSteadyMs / steadyIterations;
+
+            Assert(monitor.Devices.Count == totalConnected, $"Expected {totalConnected} active devices, got {monitor.Devices.Count}");
+            int actualCharging = monitor.Devices.Count(d => d.IsChargingState);
+            Assert(actualCharging == chargingCount, $"Expected {chargingCount} charging devices, got {actualCharging}");
+            Assert(monitor.Devices.Where(d => d.IsChargingState).All(d => !string.IsNullOrWhiteSpace(d.ChargingEtaTooltip)),
+                "All charging devices must compute an ETA tooltip");
+
+            Assert(swOpenAndScan.Elapsed.TotalMilliseconds < MaxOpenAndScanBudgetMs,
+                $"Initial open + scan took {swOpenAndScan.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxOpenAndScanBudgetMs} ms)");
+            Assert(avgSteadyMs < MaxOpenAndScanBudgetMs,
+                $"Steady scan + UI sync avg took {avgSteadyMs:F2} ms (budget < {MaxOpenAndScanBudgetMs} ms)");
+
+            return $"open+scan={swOpenAndScan.Elapsed.TotalMilliseconds:F2} ms, steady-avg={avgSteadyMs:F2} ms (< {MaxOpenAndScanBudgetMs} ms)";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestSingleDeviceDetailNavigation()
+    {
+        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(connectedCount: 15, chargingCount: 5, inactiveCount: 3) };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            var chargingDev = monitor.Devices.First(d => d.IsChargingState);
+            var normalDev = monitor.Devices.First(d => !d.IsChargingState);
+
+            // Open single charging device
+            var swOpen = Stopwatch.StartNew();
+            win.OpenDeviceDetail(chargingDev);
+            PumpWpfLayout(win);
+            swOpen.Stop();
+
+            Assert(win.SelectedDevice == chargingDev, "SelectedDevice mismatch");
+            Assert(win.DetailView != null && win.DetailView.IsVisible, "DetailView should be lazily created and visible");
+            Assert(win.DetailView!.IsChargingAnimationActive, "Charging device detail view should animate halo");
+
+            var cardsWhileInDetail = FindVisualChildren<DeviceCardControl>(win.DevicesListControl);
+            int activeCardAnimsInDetail = cardsWhileInDetail.Count(c => c.IsChargingAnimationActive);
+            Assert(activeCardAnimsInDetail == 0,
+                $"All Devices cards must pause animations while Detail View is open, found {activeCardAnimsInDetail} active");
+
+            // Navigate back to All Devices
+            var swBack = Stopwatch.StartNew();
+            win.NavigateBackToAllDevices();
+            PumpWpfLayout(win);
+            swBack.Stop();
+
+            Assert(win.SelectedDevice == null, "SelectedDevice should be null after back navigation");
+            Assert(!win.DetailView.IsChargingAnimationActive, "DetailView animation must stop when collapsed");
+
+            // Open single non-charging device -> ZERO animations anywhere!
+            win.OpenDeviceDetail(normalDev);
+            PumpWpfLayout(win);
+            Assert(!win.DetailView.IsChargingAnimationActive, "Non-charging device detail view must not animate");
+
+            Assert(swOpen.Elapsed.TotalMilliseconds < MaxDetailNavBudgetMs,
+                $"Detail open took {swOpen.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxDetailNavBudgetMs} ms)");
+            Assert(swBack.Elapsed.TotalMilliseconds < MaxDetailNavBudgetMs,
+                $"Detail back took {swBack.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxDetailNavBudgetMs} ms)");
+
+            return $"open={swOpen.Elapsed.TotalMilliseconds:F2} ms, back={swBack.Elapsed.TotalMilliseconds:F2} ms, 0 hidden animations";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestGpuHygieneAndAdaptivePolling()
+    {
+        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(connectedCount: 15, chargingCount: 5, inactiveCount: 5) };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            win.Show();
+            monitor.Start(startInForeground: true);
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            var cards = FindVisualChildren<DeviceCardControl>(win.DevicesListControl);
+            Assert(cards.Count == 15, $"Expected 15 visible cards, got {cards.Count}");
+
+            // 1. Verify NO card content surface has a DropShadowEffect wrapping animated descendants
+            int cardsWithSurfaceEffect = cards.Count(c => c.CardSurfaceHasEffect);
+            Assert(cardsWithSurfaceEffect == 0, $"Found {cardsWithSurfaceEffect} cards with DropShadowEffect on content border!");
+            // Verify DetailView is lazily NOT instantiated yet before opening a device!
+            Assert(win.DetailView == null, "DeviceDetailView should be lazily unallocated until first device is clicked");
+
+            // 2. Verify ONLY the 5 charging cards animate (10 non-charging cards have 0 animations)
+            int animatingCards = cards.Count(c => c.IsChargingAnimationActive);
+            Assert(animatingCards == 5, $"Expected exactly 5 animating charging cards, got {animatingCards}");
+            Assert(ChargingPulseController.DesiredFrameRate <= 24, $"Expected <= 24 FPS halo cap, got {ChargingPulseController.DesiredFrameRate}");
+
+            // Open detail view once to verify HeroSurfaceHasEffect == false, then return
+            win.OpenDeviceDetail(monitor.Devices[0]);
+            PumpWpfLayout(win);
+            Assert(win.DetailView != null && !win.DetailView.HeroSurfaceHasEffect, "DeviceDetailView hero content border must not have DropShadowEffect!");
+            win.NavigateBackToAllDevices();
+            PumpWpfLayout(win);
+            Assert(!win.DetailView!.IsChargingAnimationActive, "Collapsed DetailView must not animate");
+
+            // 3. Foreground polling interval should be 5s
+            Assert(monitor.CurrentPollInterval == DeviceMonitorService.ForegroundPollInterval,
+                $"Expected foreground poll interval {DeviceMonitorService.ForegroundPollInterval}, got {monitor.CurrentPollInterval}");
+
+            // 4. Hide window to system tray -> ALL animations stop & polling throttles to 30s
+            win.Hide();
+            PumpWpfLayout(win);
+
+            int animatingWhenHidden = cards.Count(c => c.IsChargingAnimationActive);
+            Assert(animatingWhenHidden == 0, $"Expected 0 animations when hidden in tray, got {animatingWhenHidden}");
+            Assert(monitor.CurrentPollInterval == DeviceMonitorService.BackgroundPollInterval,
+                $"Expected background poll interval {DeviceMonitorService.BackgroundPollInterval}, got {monitor.CurrentPollInterval}");
+
+            return $"5/15 charging @ {ChargingPulseController.DesiredFrameRate}fps, 0 wrapper DropShadows, 0 hidden anims, poll 5s->30s";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestWindowOpenAndTrayRestoreLatency()
+    {
+        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(connectedCount: 15, chargingCount: 5, inactiveCount: 0) };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            // Hide to tray, then time RestoreFromTray() + layout
+            win.Hide();
+            PumpWpfLayout(win);
+
+            var swRestore = Stopwatch.StartNew();
+            win.RestoreFromTray();
+            PumpWpfLayout(win);
+            swRestore.Stop();
+
+            Assert(win.IsVisible, "Window should be visible after RestoreFromTray");
+            Assert(swRestore.Elapsed.TotalMilliseconds < MaxOpenAndScanBudgetMs,
+                $"Tray restore took {swRestore.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxOpenAndScanBudgetMs} ms)");
+
+            // Also measure fresh MainWindow construction with zero blocking hardware I/O
+            var swCtor = Stopwatch.StartNew();
+            using var defaultMonitor = new DeviceMonitorService();
+            var freshWin = new MainWindow(defaultMonitor, autoStartMonitor: false, createTrayIcon: false);
+            freshWin.Left = -20000;
+            freshWin.Top = -20000;
+            freshWin.ShowActivated = false;
+            freshWin.Show();
+            PumpWpfLayout(freshWin);
+            swCtor.Stop();
+            freshWin.CloseForTest();
+
+            Assert(swCtor.Elapsed.TotalMilliseconds < MaxOpenAndScanBudgetMs,
+                $"Fresh window open took {swCtor.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxOpenAndScanBudgetMs} ms)");
+
+            return $"tray-restore={swRestore.Elapsed.TotalMilliseconds:F2} ms, fresh-open={swCtor.Elapsed.TotalMilliseconds:F2} ms (< {MaxOpenAndScanBudgetMs} ms)";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestSteadyStateMemoryStability()
+    {
+        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(connectedCount: 15, chargingCount: 5, inactiveCount: 5) };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            ForceGc();
+            long beforeBytes = GC.GetTotalMemory(true);
+
+            // 20 poll cycles + 15 single-device detail open/close transitions
+            for (int cycle = 0; cycle < 20; cycle++)
+            {
+                foreach (var d in provider.NextDevices)
+                {
+                    if (d.IsCharging && d.BatteryPercent.HasValue)
+                        d.BatteryPercent = 20 + ((d.BatteryPercent.Value + cycle) % 80);
+                }
+
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+
+                if (cycle < monitor.Devices.Count)
+                {
+                    win.OpenDeviceDetail(monitor.Devices[cycle]);
+                    PumpWpfLayout(win);
+                    win.NavigateBackToAllDevices();
+                    PumpWpfLayout(win);
+                }
+            }
+
+            ForceGc();
+            long afterBytes = GC.GetTotalMemory(true);
+            double deltaMb = (afterBytes - beforeBytes) / (1024.0 * 1024.0);
+
+            Assert(deltaMb < MaxMemoryGrowthMb,
+                $"Managed heap grew by {deltaMb:F2} MB over 20 poll + 15 detail cycles (budget < {MaxMemoryGrowthMb} MB)");
+
+            return $"heap-delta={deltaMb:+0.00;-0.00;0.00} MB (managed={afterBytes / (1024.0 * 1024.0):F1} MB)";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestRealProcessStartupImpact(string appExePath)
+    {
+        string instanceKey = $"perf_startup_{Guid.NewGuid():N}";
+        var psi = new ProcessStartInfo
+        {
+            FileName = appExePath,
+            Arguments = $"--startup --instance-key {instanceKey} --exit-after-ms 1500",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        EnsureDotNetRoot(psi);
+
+        var swWall = Stopwatch.StartNew();
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch ShowAllBatteries.exe");
+
+        double peakWorkingSetMb = 0;
+        double lastCpuMs = 0;
+        while (!proc.WaitForExit(150))
+        {
+            try
+            {
+                proc.Refresh();
+                peakWorkingSetMb = Math.Max(peakWorkingSetMb, proc.WorkingSet64 / (1024.0 * 1024.0));
+                lastCpuMs = proc.TotalProcessorTime.TotalMilliseconds;
+            }
+            catch
+            {
+                // Process may have exited between check and Refresh
+            }
+
+            if (swWall.Elapsed.TotalSeconds > 10)
+            {
+                proc.Kill(entireProcessTree: true);
+                throw new TimeoutException("Process did not exit within 10s during startup impact test");
+            }
+        }
+
+        try { lastCpuMs = Math.Max(lastCpuMs, proc.TotalProcessorTime.TotalMilliseconds); } catch { }
+
+        Assert(proc.ExitCode == 0, $"Expected exit code 0, got {proc.ExitCode}");
+        Assert(lastCpuMs < MaxStartupCpuBudgetMs,
+            $"Startup CPU time was {lastCpuMs:F1} ms (Low Startup Impact budget < {MaxStartupCpuBudgetMs} ms)");
+
+        return $"startup-cpu={lastCpuMs:F0} ms (< {MaxStartupCpuBudgetMs} ms), peak-WS={peakWorkingSetMb:F1} MB (Low Impact)";
+    }
+
+    private static string TestSingleInstanceEnforcement(string appExePath)
+    {
+        string instanceKey = $"perf_single_{Guid.NewGuid():N}";
+        Process? first = null;
+        Process? second = null;
+        try
+        {
+            var psi1 = new ProcessStartInfo
+            {
+                FileName = appExePath,
+                Arguments = $"--startup --instance-key {instanceKey} --exit-after-ms 8000",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            EnsureDotNetRoot(psi1);
+            first = Process.Start(psi1) ?? throw new InvalidOperationException("Failed to start primary instance");
+
+            // Give primary instance time to acquire the named Mutex
+            Thread.Sleep(700);
+            Assert(!first.HasExited, "Primary instance exited unexpectedly before secondary launch");
+
+            var swSecond = Stopwatch.StartNew();
+            var psi2 = new ProcessStartInfo
+            {
+                FileName = appExePath,
+                Arguments = $"--instance-key {instanceKey}",
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            EnsureDotNetRoot(psi2);
+            second = Process.Start(psi2) ?? throw new InvalidOperationException("Failed to start secondary instance");
+
+            bool exited = second.WaitForExit(3000);
+            swSecond.Stop();
+
+            Assert(exited, "Secondary instance did not exit promptly when primary instance was already running");
+            Assert(second.ExitCode == 0, $"Secondary instance exited with code {second.ExitCode} instead of 0");
+            Assert(!first.HasExited, "Primary instance should remain the single active task");
+
+            return $"2nd instance rejected & exited in {swSecond.Elapsed.TotalMilliseconds:F0} ms (1 active task enforced)";
+        }
+        finally
+        {
+            try { if (second is { HasExited: false }) second.Kill(true); } catch { }
+            try { if (first is { HasExited: false }) first.Kill(true); } catch { }
+            second?.Dispose();
+            first?.Dispose();
+        }
+    }
+
+    private static MainWindow CreateOffscreenWindow(DeviceMonitorService monitor)
+    {
+        return new MainWindow(monitor, autoStartMonitor: false, createTrayIcon: false)
+        {
+            Left = -20000,
+            Top = -20000,
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+    }
+
+    private static List<DeviceInfo> BuildSimulatedDevices(int connectedCount, int chargingCount, int inactiveCount)
+    {
+        var list = new List<DeviceInfo>(connectedCount + inactiveCount);
+        string[] iconKeys = { "mx_master_4", "mx_master_3", "deathadder_v4_pro", "keychron_q11_ultra", "airpods_max", "mx_master_3_mac" };
+        string[] brands = { "Logitech", "Logitech", "Razer", "Keychron", "Apple", "Logitech" };
+        DeviceCategory[] cats = { DeviceCategory.Mouse, DeviceCategory.Mouse, DeviceCategory.Mouse, DeviceCategory.Keyboard, DeviceCategory.Headphones, DeviceCategory.Mouse };
+        ConnectionType[] conns = { ConnectionType.LogiBolt, ConnectionType.Bluetooth, ConnectionType.RazerHyperPolling, ConnectionType.KeychronUltraLink, ConnectionType.Bluetooth, ConnectionType.Bluetooth };
+        string[] connLabels = { "Logi Bolt Receiver", "Bluetooth", "Razer HyperPolling Dongle", "Keychron Ultra-Link 8K", "Bluetooth", "Bluetooth" };
+
+        for (int i = 0; i < connectedCount; i++)
+        {
+            int template = i % iconKeys.Length;
+            bool isChg = i < chargingCount;
+            list.Add(new DeviceInfo
+            {
+                Id = $"sim:active:{i:D2}",
+                Name = $"Wireless Device {i + 1:D2}",
+                Brand = brands[template],
+                Category = cats[template],
+                State = isChg ? DeviceConnectionState.Charging : DeviceConnectionState.Connected,
+                BatteryPercent = 30 + ((i * 11) % 65),
+                IsCharging = isChg,
+                ConnectionType = conns[template],
+                ConnectionLabel = connLabels[template],
+                IconKey = iconKeys[template],
+                RelativeMaxCapacityPercent = i % 3 == 0 ? 92 : (i % 3 == 1 ? 74 : null),
+                ChargeCycleCount = i % 3 == 0 ? 45 + i * 10 : (i % 3 == 1 ? 310 + i : null),
+                DesignedCycleCount = i % 3 == 0 ? 500 : null,
+                SortPriority = 10 + i
+            });
+        }
+
+        for (int i = 0; i < inactiveCount; i++)
+        {
+            int template = i % iconKeys.Length;
+            list.Add(new DeviceInfo
+            {
+                Id = $"sim:inactive:{i:D2}",
+                Name = $"Inactive Device {i + 1:D2}",
+                Brand = brands[template],
+                Category = cats[template],
+                State = DeviceConnectionState.Inactive,
+                BatteryPercent = null,
+                IsCharging = false,
+                ConnectionType = conns[template],
+                ConnectionLabel = connLabels[template],
+                IconKey = iconKeys[template],
+                SortPriority = 100 + i
+            });
+        }
+
+        return list;
+    }
+
+    private static void PumpWpfLayout(Window window)
+    {
+        window.UpdateLayout();
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(
+            DispatcherPriority.ApplicationIdle,
+            new DispatcherOperationCallback(_ => { frame.Continue = false; return null; }),
+            null);
+        Dispatcher.PushFrame(frame);
+        window.UpdateLayout();
+    }
+
+    private static List<T> FindVisualChildren<T>(DependencyObject root) where T : DependencyObject
+    {
+        var found = new List<T>();
+        if (root == null) return found;
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            int count = VisualTreeHelper.GetChildrenCount(current);
+            for (int i = 0; i < count; i++)
+            {
+                var child = VisualTreeHelper.GetChild(current, i);
+                if (child is T match) found.Add(match);
+                queue.Enqueue(child);
+            }
+        }
+        return found;
+    }
+
+    private static void ForceGc()
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private static string? GetArgValue(string[] args, string flag)
+    {
+        int idx = Array.FindIndex(args, a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
+        return idx >= 0 && idx + 1 < args.Length ? args[idx + 1] : null;
+    }
+
+    private static void EnsureDotNetRoot(ProcessStartInfo psi)
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DOTNET_ROOT")))
+            return;
+
+        string localDotnet = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Microsoft", "dotnet");
+        if (Directory.Exists(localDotnet))
+        {
+            psi.Environment["DOTNET_ROOT"] = localDotnet;
+        }
+    }
+
+    private static void PrintReport(List<TestResult> results)
+    {
+        Console.WriteLine();
+        Console.WriteLine("====================================================================================");
+        Console.WriteLine(" Show All Batteries — End-to-End Performance & Resource Verification Report");
+        Console.WriteLine("====================================================================================");
+        foreach (var r in results)
+        {
+            string status = r.Passed ? "[PASS]" : "[FAIL]";
+            Console.WriteLine($"{status} {r.Name}");
+            Console.WriteLine($"       {r.MetricSummary}");
+            if (!r.Passed && !string.IsNullOrWhiteSpace(r.Error))
+            {
+                Console.WriteLine($"       ERROR: {r.Error}");
+            }
+        }
+        int passed = results.Count(r => r.Passed);
+        Console.WriteLine("------------------------------------------------------------------------------------");
+        Console.WriteLine($" Summary: {passed}/{results.Count} E2E performance gates passed.");
+        Console.WriteLine("====================================================================================");
+        Console.WriteLine();
+    }
+}

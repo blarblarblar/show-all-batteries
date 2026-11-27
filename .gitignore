@@ -1,0 +1,21 @@
+## .NET / Visual Studio / Rider build artifacts
+bin/
+obj/
+publish/
+release-artifacts/
+*.user
+*.suo
+*.cache
+.vs/
+.idea/
+
+## Diagnostic & verification outputs
+diag_output.txt
+alert_test_output.txt
+captures/
+*.log
+
+## OS files
+Thumbs.db
+Desktop.ini
+.DS_Store

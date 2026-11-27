@@ -1,0 +1,313 @@
+using System.ComponentModel;
+using System.Runtime.CompilerServices;
+
+namespace ShowAllBatteries.Models;
+
+public class DeviceInfo : INotifyPropertyChanged
+{
+    private string _name = string.Empty;
+    private string _brand = string.Empty;
+    private DeviceCategory _category = DeviceCategory.Generic;
+    private DeviceConnectionState _state = DeviceConnectionState.Inactive;
+    private int? _batteryPercent;
+    private bool _isCharging;
+    private ConnectionType _connectionType = ConnectionType.WirelessReceiver;
+    private string _connectionLabel = string.Empty;
+    private string _iconKey = "generic";
+    private string? _chargingEtaTooltip;
+    private string? _statusDetail;
+    private DateTime _lastUpdated = DateTime.UtcNow;
+    private int? _relativeMaxCapacityPercent;
+    private int? _chargeCycleCount;
+    private int? _designedCycleCount;
+    private BatteryHealthLevel? _reportedBatteryHealth;
+
+    public string Id { get; init; } = string.Empty;
+
+    public string Name
+    {
+        get => _name;
+        set => SetField(ref _name, value);
+    }
+
+    public string Brand
+    {
+        get => _brand;
+        set => SetField(ref _brand, value);
+    }
+
+    public DeviceCategory Category
+    {
+        get => _category;
+        set => SetField(ref _category, value);
+    }
+
+    public DeviceConnectionState State
+    {
+        get => _state;
+        set
+        {
+            if (SetField(ref _state, value))
+            {
+                OnPropertyChanged(nameof(StateDisplayText));
+                OnPropertyChanged(nameof(IsInactive));
+                OnPropertyChanged(nameof(IsChargingState));
+                OnPropertyChanged(nameof(IsConnectedOrCharging));
+            }
+        }
+    }
+
+    public int? BatteryPercent
+    {
+        get => _batteryPercent;
+        set
+        {
+            if (SetField(ref _batteryPercent, value))
+            {
+                OnPropertyChanged(nameof(BatteryDisplayText));
+                OnPropertyChanged(nameof(HasBatteryReading));
+                OnPropertyChanged(nameof(IsLowBattery));
+                OnPropertyChanged(nameof(IsCriticalBattery));
+            }
+        }
+    }
+
+    public bool IsCharging
+    {
+        get => _isCharging;
+        set
+        {
+            if (SetField(ref _isCharging, value))
+            {
+                OnPropertyChanged(nameof(StateDisplayText));
+                OnPropertyChanged(nameof(IsChargingState));
+            }
+        }
+    }
+
+    public ConnectionType ConnectionType
+    {
+        get => _connectionType;
+        set => SetField(ref _connectionType, value);
+    }
+
+    public string ConnectionLabel
+    {
+        get => _connectionLabel;
+        set => SetField(ref _connectionLabel, value);
+    }
+
+    public string IconKey
+    {
+        get => _iconKey;
+        set => SetField(ref _iconKey, value);
+    }
+
+    public string? ChargingEtaTooltip
+    {
+        get => _chargingEtaTooltip;
+        set => SetField(ref _chargingEtaTooltip, value);
+    }
+
+    public string? StatusDetail
+    {
+        get => _statusDetail;
+        set => SetField(ref _statusDetail, value);
+    }
+
+    public DateTime LastUpdated
+    {
+        get => _lastUpdated;
+        set
+        {
+            if (SetField(ref _lastUpdated, value))
+            {
+                OnPropertyChanged(nameof(LastUpdatedDisplayText));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Remaining maximum battery capacity relative to factory-new (0–100%), when reported by hardware.
+    /// </summary>
+    public int? RelativeMaxCapacityPercent
+    {
+        get => _relativeMaxCapacityPercent;
+        set
+        {
+            int? clamped = value.HasValue ? Math.Clamp(value.Value, 0, 100) : null;
+            if (SetField(ref _relativeMaxCapacityPercent, clamped))
+            {
+                NotifyBatteryHealthPropertiesChanged();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Cumulative number of full charge cycles completed, when reported by hardware.
+    /// </summary>
+    public int? ChargeCycleCount
+    {
+        get => _chargeCycleCount;
+        set
+        {
+            int? sanitized = value.HasValue && value.Value >= 0 ? value.Value : null;
+            if (SetField(ref _chargeCycleCount, sanitized))
+            {
+                OnPropertyChanged(nameof(HasChargeCycleCount));
+                OnPropertyChanged(nameof(HasBatteryHealthData));
+                OnPropertyChanged(nameof(ChargeCycleCountDisplayText));
+                OnPropertyChanged(nameof(ChargeCycleSubtitle));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Optional manufacturer-rated cycle lifetime (e.g. from BLE GATT 0x2BEB), when reported by hardware.
+    /// </summary>
+    public int? DesignedCycleCount
+    {
+        get => _designedCycleCount;
+        set
+        {
+            int? sanitized = value.HasValue && value.Value > 0 ? value.Value : null;
+            if (SetField(ref _designedCycleCount, sanitized))
+            {
+                OnPropertyChanged(nameof(ChargeCycleSubtitle));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Optional explicit health tier if a device reports a categorical health status without a percentage.
+    /// </summary>
+    public BatteryHealthLevel? ReportedBatteryHealth
+    {
+        get => _reportedBatteryHealth;
+        set
+        {
+            if (SetField(ref _reportedBatteryHealth, value))
+            {
+                NotifyBatteryHealthPropertiesChanged();
+            }
+        }
+    }
+
+    public int SortPriority { get; set; } = 100;
+
+    public bool IsInactive => State == DeviceConnectionState.Inactive;
+    public bool IsChargingState => State == DeviceConnectionState.Charging || IsCharging;
+    public bool IsConnectedOrCharging => State != DeviceConnectionState.Inactive;
+    public bool HasBatteryReading => BatteryPercent.HasValue && BatteryPercent.Value >= 0;
+    public bool IsLowBattery => BatteryPercent.HasValue && BatteryPercent.Value < 25 && !IsChargingState;
+    public bool IsCriticalBattery => BatteryPercent.HasValue && BatteryPercent.Value < 10 && !IsChargingState;
+
+    public bool HasRelativeMaxCapacity => RelativeMaxCapacityPercent.HasValue;
+    public bool HasChargeCycleCount => ChargeCycleCount.HasValue;
+
+    /// <summary>
+    /// Overall battery health derived from RelativeMaxCapacityPercent:
+    /// Good (≥ 80%), Fair (60–79%), Poor (&lt; 60%), or Unavailable when not reported.
+    /// </summary>
+    public BatteryHealthLevel BatteryHealth
+    {
+        get
+        {
+            if (RelativeMaxCapacityPercent.HasValue)
+            {
+                return RelativeMaxCapacityPercent.Value switch
+                {
+                    >= 80 => BatteryHealthLevel.Good,
+                    >= 60 => BatteryHealthLevel.Fair,
+                    _ => BatteryHealthLevel.Poor
+                };
+            }
+
+            if (ReportedBatteryHealth.HasValue && ReportedBatteryHealth.Value != BatteryHealthLevel.Unavailable)
+                return ReportedBatteryHealth.Value;
+
+            return BatteryHealthLevel.Unavailable;
+        }
+    }
+
+    public bool HasBatteryHealthData =>
+        HasRelativeMaxCapacity || HasChargeCycleCount || BatteryHealth != BatteryHealthLevel.Unavailable;
+
+    public string BatteryHealthSummaryTitle => BatteryHealth switch
+    {
+        BatteryHealthLevel.Good => "Good",
+        BatteryHealthLevel.Fair => "Fair",
+        BatteryHealthLevel.Poor => "Poor",
+        _ => "Not available"
+    };
+
+    public string BatteryHealthSummaryDescription => BatteryHealth switch
+    {
+        BatteryHealthLevel.Good => "Battery is healthy and operating near full capacity (≥\u00A080%).",
+        BatteryHealthLevel.Fair => "Battery shows moderate wear with reduced maximum capacity (60–79%).",
+        BatteryHealthLevel.Poor => "Battery capacity is significantly degraded (<\u00A060%).",
+        _ => "Overall battery health is not reported by this device."
+    };
+
+    public string RelativeMaxCapacityDisplayText =>
+        RelativeMaxCapacityPercent.HasValue ? $"{RelativeMaxCapacityPercent.Value}%" : "Not available";
+
+    public string RelativeMaxCapacitySubtitle =>
+        RelativeMaxCapacityPercent.HasValue
+            ? "Remaining maximum capacity compared to new"
+            : "Capacity telemetry not exposed by device firmware";
+
+    public string ChargeCycleCountDisplayText =>
+        ChargeCycleCount.HasValue ? $"{ChargeCycleCount.Value:N0}" : "Not available";
+
+    public string ChargeCycleSubtitle =>
+        ChargeCycleCount.HasValue
+            ? DesignedCycleCount.HasValue
+                ? $"Full charge cycles completed (rated for {DesignedCycleCount.Value:N0})"
+                : "Total full charge cycles completed"
+            : "Cycle counter not exposed by device firmware";
+
+    public string CategoryDisplayText => Category switch
+    {
+        DeviceCategory.Mouse => "Mouse",
+        DeviceCategory.Keyboard => "Keyboard",
+        DeviceCategory.Headphones => "Headphones",
+        DeviceCategory.Gamepad => "Gamepad",
+        _ => "Wireless Device"
+    };
+
+    public string LastUpdatedDisplayText => LastUpdated.ToLocalTime().ToString("h:mm:ss tt");
+
+    public string BatteryDisplayText => BatteryPercent.HasValue ? $"{BatteryPercent.Value}%" : "--";
+
+    public string StateDisplayText => State switch
+    {
+        DeviceConnectionState.Charging => BatteryPercent == 100 ? "Fully Charged" : "Charging",
+        DeviceConnectionState.Inactive => "Inactive",
+        _ => "Connected"
+    };
+
+    private void NotifyBatteryHealthPropertiesChanged()
+    {
+        OnPropertyChanged(nameof(HasRelativeMaxCapacity));
+        OnPropertyChanged(nameof(BatteryHealth));
+        OnPropertyChanged(nameof(HasBatteryHealthData));
+        OnPropertyChanged(nameof(BatteryHealthSummaryTitle));
+        OnPropertyChanged(nameof(BatteryHealthSummaryDescription));
+        OnPropertyChanged(nameof(RelativeMaxCapacityDisplayText));
+        OnPropertyChanged(nameof(RelativeMaxCapacitySubtitle));
+    }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
+
+    protected bool SetField<T>(ref T field, T value, [CallerMemberName] string? prop = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(prop);
+        return true;
+    }
+
+    protected void OnPropertyChanged([CallerMemberName] string? prop = null) =>
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(prop));
+}

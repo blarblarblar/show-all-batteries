@@ -1,0 +1,582 @@
+using System.Collections.ObjectModel;
+using ShowAllBatteries.Models;
+
+namespace ShowAllBatteries.Services;
+
+/// <summary>
+/// Central orchestrator that polls all hardware providers, deduplicates dual-transport devices
+/// (e.g. a mouse switched between Logi Bolt and Bluetooth or plugged in via USB-C to charge),
+/// stabilizes state/identity across brief wireless sleep cycles and polling contention,
+/// updates charging ETAs, hides inactive devices from view so only connected/charging devices
+/// appear on screen, and adapts its polling cadence between foreground and background tray states.
+/// </summary>
+public sealed class DeviceMonitorService : IDisposable
+{
+    public static readonly TimeSpan ForegroundPollInterval = TimeSpan.FromSeconds(5);
+    public static readonly TimeSpan BackgroundPollInterval = TimeSpan.FromSeconds(30);
+
+    // Keep previously active wireless devices showing as Connected during brief idle/sleep
+    // cycles or HID contention before transitioning cleanly to Inactive.
+    private static readonly TimeSpan DefaultActiveToInactiveGracePeriod = TimeSpan.FromMinutes(3);
+
+    // Brief grace window when a charging device misses a poll due to HID contention
+    // (explicit discharging updates from an awake device still transition immediately).
+    private static readonly TimeSpan ChargingContentionGracePeriod = TimeSpan.FromSeconds(20);
+
+    private sealed class DeviceStabilityRecord
+    {
+        public string? BestName { get; set; }
+        public string? BestIconKey { get; set; }
+        public DeviceCategory BestCategory { get; set; } = DeviceCategory.Generic;
+        public int? LastBatteryPercent { get; set; }
+        public int? LastRelativeMaxCapacityPercent { get; set; }
+        public int? LastChargeCycleCount { get; set; }
+        public int? LastDesignedCycleCount { get; set; }
+        public BatteryHealthLevel? LastReportedBatteryHealth { get; set; }
+        public DateTime? LastActiveUtc { get; set; }
+        public DateTime? LastChargingUtc { get; set; }
+        public string? LastStatusDetail { get; set; }
+    }
+
+    private readonly object _providerInitLock = new();
+    private List<IDeviceProvider>? _providers;
+    private readonly Func<List<IDeviceProvider>> _providerFactory;
+    private readonly ChargingEtaEstimator _etaEstimator = new();
+    private readonly Dictionary<string, DeviceStabilityRecord> _stabilityByKey = new(StringComparer.OrdinalIgnoreCase);
+    private readonly SemaphoreSlim _pollLock = new(1, 1);
+    private readonly System.Threading.Timer _pollTimer;
+    private readonly TimeSpan _activeToInactiveGracePeriod;
+    private readonly bool _hideInactiveDevices;
+    private bool _started;
+    private bool _isForegroundActive = true;
+    private bool _disposed;
+
+    public ObservableCollection<DeviceInfo> Devices { get; } = new();
+
+    /// <summary>
+    /// Full stabilized snapshot from the most recent poll (including inactive devices) for diagnostics.
+    /// </summary>
+    public IReadOnlyList<DeviceInfo> LastDiscoveredDevices { get; private set; } = Array.Empty<DeviceInfo>();
+
+    public bool HideInactiveDevices => _hideInactiveDevices;
+    public bool IsForegroundActive => _isForegroundActive;
+    public TimeSpan CurrentPollInterval => _isForegroundActive ? ForegroundPollInterval : BackgroundPollInterval;
+
+    public event Action? PollCompleted;
+
+    public DeviceMonitorService()
+        : this(providers: null, activeToInactiveGracePeriod: null, hideInactiveDevices: true)
+    {
+    }
+
+    public DeviceMonitorService(
+        IEnumerable<IDeviceProvider>? providers,
+        TimeSpan? activeToInactiveGracePeriod = null,
+        bool hideInactiveDevices = true)
+    {
+        _activeToInactiveGracePeriod = activeToInactiveGracePeriod ?? DefaultActiveToInactiveGracePeriod;
+        _hideInactiveDevices = hideInactiveDevices;
+
+        if (providers != null)
+        {
+            _providers = providers.ToList();
+            _providerFactory = () => _providers;
+        }
+        else
+        {
+            // Defer hardware provider construction (including WinRT BLE watcher) off the UI startup path
+            _providerFactory = () => new List<IDeviceProvider>
+            {
+                new LogitechHidppProvider(),
+                new RazerHidProvider(),
+                new KeychronHidProvider(),
+                new BluetoothBatteryProvider()
+            };
+        }
+
+        _pollTimer = new System.Threading.Timer(_ => _ = RefreshNowAsync(), null, Timeout.Infinite, Timeout.Infinite);
+    }
+
+    private List<IDeviceProvider> EnsureProvidersInitialized()
+    {
+        if (_providers != null) return _providers;
+        lock (_providerInitLock)
+        {
+            _providers ??= _providerFactory();
+            return _providers;
+        }
+    }
+
+    public void Start(bool startInForeground = true)
+    {
+        if (_disposed) return;
+        _isForegroundActive = startInForeground;
+        _started = true;
+
+        var interval = CurrentPollInterval;
+        if (startInForeground)
+        {
+            _ = Task.Run(RefreshNowAsync);
+            _pollTimer.Change(interval, interval);
+        }
+        else
+        {
+            // Low-impact background startup: delay initial hardware scan slightly so Windows login stays snappy
+            _pollTimer.Change(TimeSpan.FromSeconds(3), interval);
+        }
+    }
+
+    public void SetForegroundActive(bool isForeground, bool refreshImmediately = false)
+    {
+        if (_disposed) return;
+        bool changed = _isForegroundActive != isForeground;
+        _isForegroundActive = isForeground;
+
+        if (_started && changed)
+        {
+            var interval = CurrentPollInterval;
+            _pollTimer.Change(interval, interval);
+        }
+
+        if (refreshImmediately && isForeground && _started)
+        {
+            _ = Task.Run(RefreshNowAsync);
+        }
+    }
+
+    public void NotifyHardwareChanged()
+    {
+        if (_disposed) return;
+        // Short debounce after WM_DEVICECHANGE so Windows finishes enumerating HID/BT interfaces
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(700);
+            await RefreshNowAsync();
+        });
+    }
+
+    public Task RefreshNowAsync() => RefreshNowAsync(DateTime.UtcNow);
+
+    internal async Task RefreshNowAsync(DateTime nowUtc)
+    {
+        if (_disposed) return;
+        if (!await _pollLock.WaitAsync(0)) return;
+
+        try
+        {
+            var providers = EnsureProvidersInitialized();
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+
+            var tasks = new Task<IReadOnlyList<DeviceInfo>>[providers.Count];
+            for (int i = 0; i < providers.Count; i++)
+            {
+                tasks[i] = SafePollAsync(providers[i], cts.Token);
+            }
+
+            var providerResults = await Task.WhenAll(tasks);
+
+            int totalEstimated = 0;
+            for (int i = 0; i < providerResults.Length; i++)
+                totalEstimated += providerResults[i].Count;
+
+            var allDiscovered = new List<DeviceInfo>(totalEstimated);
+            for (int i = 0; i < providerResults.Length; i++)
+                allDiscovered.AddRange(providerResults[i]);
+
+            var merged = DeduplicateAndOrder(allDiscovered);
+            var stabilized = StabilizeDevices(merged, nowUtc);
+            LastDiscoveredDevices = stabilized;
+
+            var visible = _hideInactiveDevices
+                ? stabilized.Where(d => d.IsConnectedOrCharging).ToList()
+                : stabilized;
+
+            foreach (var dev in visible)
+            {
+                dev.ChargingEtaTooltip = _etaEstimator.GetChargingTooltip(dev);
+            }
+
+            var dispatcher = System.Windows.Application.Current?.Dispatcher;
+            if (dispatcher == null || dispatcher.CheckAccess())
+            {
+                SyncObservableCollection(visible);
+            }
+            else
+            {
+                dispatcher.Invoke(() => SyncObservableCollection(visible));
+            }
+
+            PollCompleted?.Invoke();
+        }
+        finally
+        {
+            _pollLock.Release();
+        }
+    }
+
+    private static async Task<IReadOnlyList<DeviceInfo>> SafePollAsync(IDeviceProvider provider, CancellationToken ct)
+    {
+        try
+        {
+            return await provider.PollDevicesAsync(ct);
+        }
+        catch
+        {
+            return Array.Empty<DeviceInfo>();
+        }
+    }
+
+    /// <summary>
+    /// Stabilizes device name, icon, category, battery, and Active/Inactive state across brief
+    /// wireless idle/sleep cycles and polling contention for all providers.
+    /// </summary>
+    private List<DeviceInfo> StabilizeDevices(List<DeviceInfo> devices, DateTime nowUtc)
+    {
+        var seenKeys = new HashSet<string>(devices.Count, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dev in devices)
+        {
+            string key = CanonicalDeviceKey(dev);
+            seenKeys.Add(key);
+
+            if (!_stabilityByKey.TryGetValue(key, out var rec))
+            {
+                rec = new DeviceStabilityRecord();
+                _stabilityByKey[key] = rec;
+            }
+
+            // 1. Preserve resolved identity & icon — never downgrade to generic placeholders
+            if (IsGenericPlaceholderName(dev.Name) && !string.IsNullOrWhiteSpace(rec.BestName))
+            {
+                dev.Name = rec.BestName!;
+            }
+            else if (!IsGenericPlaceholderName(dev.Name))
+            {
+                rec.BestName = dev.Name;
+            }
+
+            if (dev.Category == DeviceCategory.Generic && rec.BestCategory != DeviceCategory.Generic)
+            {
+                dev.Category = rec.BestCategory;
+            }
+            else if (dev.Category != DeviceCategory.Generic)
+            {
+                rec.BestCategory = dev.Category;
+            }
+
+            if (!IsGenericIconKey(dev.IconKey))
+            {
+                rec.BestIconKey = dev.IconKey;
+            }
+            else if (!string.IsNullOrWhiteSpace(rec.BestIconKey))
+            {
+                dev.IconKey = rec.BestIconKey!;
+            }
+            else if (dev.IsConnectedOrCharging || !_hideInactiveDevices)
+            {
+                string resolvedIcon = DeviceIconResolver.ResolveIconKey(dev.Name, dev.Brand, dev.Category);
+                dev.IconKey = resolvedIcon;
+                if (!IsGenericIconKey(resolvedIcon))
+                    rec.BestIconKey = resolvedIcon;
+            }
+
+            // 2. Preserve health metrics if a poll temporarily omits them
+            if (dev.RelativeMaxCapacityPercent.HasValue)
+                rec.LastRelativeMaxCapacityPercent = dev.RelativeMaxCapacityPercent;
+            else if (rec.LastRelativeMaxCapacityPercent.HasValue)
+                dev.RelativeMaxCapacityPercent = rec.LastRelativeMaxCapacityPercent;
+
+            if (dev.ChargeCycleCount.HasValue)
+                rec.LastChargeCycleCount = dev.ChargeCycleCount;
+            else if (rec.LastChargeCycleCount.HasValue)
+                dev.ChargeCycleCount = rec.LastChargeCycleCount;
+
+            if (dev.DesignedCycleCount.HasValue)
+                rec.LastDesignedCycleCount = dev.DesignedCycleCount;
+            else if (rec.LastDesignedCycleCount.HasValue)
+                dev.DesignedCycleCount = rec.LastDesignedCycleCount;
+
+            if (dev.ReportedBatteryHealth.HasValue)
+                rec.LastReportedBatteryHealth = dev.ReportedBatteryHealth;
+            else if (rec.LastReportedBatteryHealth.HasValue)
+                dev.ReportedBatteryHealth = rec.LastReportedBatteryHealth;
+
+            // 3. Stabilize Active <-> Inactive transitions with sleep hysteresis
+            if (dev.State is DeviceConnectionState.Connected or DeviceConnectionState.Charging)
+            {
+                rec.LastActiveUtc = nowUtc;
+                if (dev.BatteryPercent.HasValue)
+                    rec.LastBatteryPercent = dev.BatteryPercent;
+                else if (rec.LastBatteryPercent.HasValue)
+                    dev.BatteryPercent = rec.LastBatteryPercent;
+
+                if (dev.State == DeviceConnectionState.Charging)
+                {
+                    rec.LastChargingUtc = nowUtc;
+                }
+                else
+                {
+                    // Device explicitly responded as Connected (discharging) — clear charging immediately
+                    rec.LastChargingUtc = null;
+                }
+
+                if (!string.IsNullOrWhiteSpace(dev.StatusDetail))
+                    rec.LastStatusDetail = dev.StatusDetail;
+            }
+            else if (rec.LastActiveUtc.HasValue)
+            {
+                TimeSpan sinceActive = nowUtc - rec.LastActiveUtc.Value;
+                if (sinceActive < _activeToInactiveGracePeriod)
+                {
+                    bool holdCharging = rec.LastChargingUtc.HasValue
+                                        && (nowUtc - rec.LastChargingUtc.Value) < ChargingContentionGracePeriod;
+
+                    dev.State = holdCharging ? DeviceConnectionState.Charging : DeviceConnectionState.Connected;
+                    dev.IsCharging = holdCharging;
+
+                    if (rec.LastBatteryPercent.HasValue)
+                        dev.BatteryPercent = rec.LastBatteryPercent;
+
+                    if (string.IsNullOrWhiteSpace(dev.StatusDetail) && !string.IsNullOrWhiteSpace(rec.LastStatusDetail))
+                        dev.StatusDetail = rec.LastStatusDetail;
+                }
+                else
+                {
+                    // Grace period expired — settle cleanly into Inactive without stale battery %
+                    dev.State = DeviceConnectionState.Inactive;
+                    dev.IsCharging = false;
+                    dev.BatteryPercent = null;
+                    rec.LastBatteryPercent = null;
+                    rec.LastChargingUtc = null;
+                }
+            }
+            else
+            {
+                // Device has not been connected — never display a stale cached battery reading
+                dev.BatteryPercent = null;
+                dev.IsCharging = false;
+            }
+        }
+
+        // Remove stability records for devices that were physically unplugged or unpaired
+        if (_stabilityByKey.Count > seenKeys.Count)
+        {
+            List<string>? staleKeys = null;
+            foreach (var k in _stabilityByKey.Keys)
+            {
+                if (!seenKeys.Contains(k))
+                {
+                    staleKeys ??= new List<string>();
+                    staleKeys.Add(k);
+                }
+            }
+            if (staleKeys != null)
+            {
+                foreach (var k in staleKeys)
+                    _stabilityByKey.Remove(k);
+            }
+        }
+
+        return devices
+            .OrderBy(d => d.SortPriority)
+            .ThenBy(d => d.State == DeviceConnectionState.Inactive ? 1 : 0)
+            .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static bool IsGenericPlaceholderName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return true;
+        string trimmed = name.Trim();
+        return trimmed.StartsWith("Logitech Device", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Equals("Wireless Device", StringComparison.OrdinalIgnoreCase)
+               || trimmed.Equals("Unknown Device", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsGenericIconKey(string? iconKey) =>
+        string.IsNullOrWhiteSpace(iconKey)
+        || iconKey.StartsWith("generic", StringComparison.OrdinalIgnoreCase);
+
+    private static List<DeviceInfo> DeduplicateAndOrder(List<DeviceInfo> discovered)
+    {
+        // Deduplicate devices that appear on multiple transports simultaneously
+        // (e.g., Razer DeathAdder V4 Pro plugged in wired + dongle plugged in, or MX Master on Bolt + BT)
+        var byCanonicalName = new Dictionary<string, DeviceInfo>(discovered.Count, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var dev in discovered)
+        {
+            string key = CanonicalDeviceKey(dev);
+            if (!byCanonicalName.TryGetValue(key, out var existing))
+            {
+                byCanonicalName[key] = dev;
+                continue;
+            }
+
+            // Prefer the actively charging or connected transport over an inactive one
+            int newScore = ScoreTransport(dev);
+            int oldScore = ScoreTransport(existing);
+            if (newScore > oldScore)
+            {
+                // Preserve last known battery & health telemetry if the winning transport doesn't have them
+                if (!dev.BatteryPercent.HasValue && existing.BatteryPercent.HasValue)
+                    dev.BatteryPercent = existing.BatteryPercent;
+                MergeHealthTelemetry(target: dev, source: existing);
+                byCanonicalName[key] = dev;
+            }
+            else
+            {
+                if (!existing.BatteryPercent.HasValue && dev.BatteryPercent.HasValue)
+                    existing.BatteryPercent = dev.BatteryPercent;
+                MergeHealthTelemetry(target: existing, source: dev);
+            }
+        }
+
+        return byCanonicalName.Values
+            .OrderBy(d => d.SortPriority)
+            .ThenBy(d => d.State == DeviceConnectionState.Inactive ? 1 : 0)
+            .ThenBy(d => d.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    private static void MergeHealthTelemetry(DeviceInfo target, DeviceInfo source)
+    {
+        if (!target.RelativeMaxCapacityPercent.HasValue && source.RelativeMaxCapacityPercent.HasValue)
+            target.RelativeMaxCapacityPercent = source.RelativeMaxCapacityPercent;
+        if (!target.ChargeCycleCount.HasValue && source.ChargeCycleCount.HasValue)
+            target.ChargeCycleCount = source.ChargeCycleCount;
+        if (!target.DesignedCycleCount.HasValue && source.DesignedCycleCount.HasValue)
+            target.DesignedCycleCount = source.DesignedCycleCount;
+        if (!target.ReportedBatteryHealth.HasValue && source.ReportedBatteryHealth.HasValue)
+            target.ReportedBatteryHealth = source.ReportedBatteryHealth;
+    }
+
+    internal static string CanonicalDeviceKey(DeviceInfo dev)
+    {
+        string clean = dev.Name.Trim().ToLowerInvariant();
+        if (clean.Contains("deathadder v4 pro")) return "razer_deathadder_v4_pro";
+        if (clean.Contains("mx master 4")) return "logi_mx_master_4";
+        if (clean.Contains("q11 ultra")) return "keychron_q11_ultra_8k";
+        if (clean.Contains("airpods max")) return "apple_airpods_max";
+        return dev.Id;
+    }
+
+    private static int ScoreTransport(DeviceInfo d)
+    {
+        int score = d.State switch
+        {
+            DeviceConnectionState.Charging => 300,
+            DeviceConnectionState.Connected => 200,
+            _ => 50
+        };
+        if (d.BatteryPercent.HasValue) score += 40;
+        if (d.ConnectionType is ConnectionType.LogiBolt or ConnectionType.RazerHyperPolling or ConnectionType.KeychronUltraLink)
+            score += 10;
+        return score;
+    }
+
+    private void SyncObservableCollection(List<DeviceInfo> latest)
+    {
+        var latestKeys = new HashSet<string>(latest.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < latest.Count; i++)
+        {
+            latestKeys.Add(CanonicalDeviceKey(latest[i]));
+        }
+
+        // 1. Remove devices that are no longer connected/active on this computer
+        for (int i = Devices.Count - 1; i >= 0; i--)
+        {
+            string key = CanonicalDeviceKey(Devices[i]);
+            if (!latestKeys.Contains(key))
+            {
+                Devices.RemoveAt(i);
+            }
+        }
+
+        // Build O(1) lookup maps for remaining devices
+        var existingByKey = new Dictionary<string, DeviceInfo>(Devices.Count, StringComparer.OrdinalIgnoreCase);
+        var existingById = new Dictionary<string, DeviceInfo>(Devices.Count, StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < Devices.Count; i++)
+        {
+            var d = Devices[i];
+            existingByKey.TryAdd(CanonicalDeviceKey(d), d);
+            if (!string.IsNullOrEmpty(d.Id))
+                existingById.TryAdd(d.Id, d);
+        }
+
+        // 2. Update existing in-place (preserves visual trees & hover tooltips!) or insert new ones
+        for (int targetIdx = 0; targetIdx < latest.Count; targetIdx++)
+        {
+            var incoming = latest[targetIdx];
+            string key = CanonicalDeviceKey(incoming);
+
+            if (!existingByKey.TryGetValue(key, out var existing)
+                && (string.IsNullOrEmpty(incoming.Id) || !existingById.TryGetValue(incoming.Id, out existing)))
+            {
+                if (targetIdx <= Devices.Count)
+                    Devices.Insert(targetIdx, incoming);
+                else
+                    Devices.Add(incoming);
+
+                existingByKey[key] = incoming;
+                if (!string.IsNullOrEmpty(incoming.Id))
+                    existingById[incoming.Id] = incoming;
+                continue;
+            }
+
+            // Only update LastUpdated when meaningful state/telemetry changed to avoid idle binding churn
+            bool changed = existing.Name != incoming.Name
+                           || existing.Brand != incoming.Brand
+                           || existing.Category != incoming.Category
+                           || existing.State != incoming.State
+                           || existing.BatteryPercent != incoming.BatteryPercent
+                           || existing.IsCharging != incoming.IsCharging
+                           || existing.ConnectionType != incoming.ConnectionType
+                           || existing.ConnectionLabel != incoming.ConnectionLabel
+                           || existing.IconKey != incoming.IconKey
+                           || existing.ChargingEtaTooltip != incoming.ChargingEtaTooltip
+                           || existing.StatusDetail != incoming.StatusDetail
+                           || existing.RelativeMaxCapacityPercent != incoming.RelativeMaxCapacityPercent
+                           || existing.ChargeCycleCount != incoming.ChargeCycleCount
+                           || existing.DesignedCycleCount != incoming.DesignedCycleCount
+                           || existing.ReportedBatteryHealth != incoming.ReportedBatteryHealth;
+
+            if (!changed) continue;
+
+            existing.Name = incoming.Name;
+            existing.Brand = incoming.Brand;
+            existing.Category = incoming.Category;
+            existing.State = incoming.State;
+            existing.BatteryPercent = incoming.BatteryPercent;
+            existing.IsCharging = incoming.IsCharging;
+            existing.ConnectionType = incoming.ConnectionType;
+            existing.ConnectionLabel = incoming.ConnectionLabel;
+            existing.IconKey = incoming.IconKey;
+            existing.ChargingEtaTooltip = incoming.ChargingEtaTooltip;
+            existing.StatusDetail = incoming.StatusDetail;
+            existing.RelativeMaxCapacityPercent = incoming.RelativeMaxCapacityPercent;
+            existing.ChargeCycleCount = incoming.ChargeCycleCount;
+            existing.DesignedCycleCount = incoming.DesignedCycleCount;
+            existing.ReportedBatteryHealth = incoming.ReportedBatteryHealth;
+            existing.LastUpdated = incoming.LastUpdated;
+        }
+    }
+
+    public IReadOnlyList<string> GetAppleBeaconDiagnostics() =>
+        _providers?.OfType<BluetoothBatteryProvider>().FirstOrDefault()?.GetObservedAppleBeacons()
+        ?? Array.Empty<string>();
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        _pollTimer.Dispose();
+        if (_providers != null)
+        {
+            foreach (var p in _providers)
+            {
+                try { p.Dispose(); } catch { }
+            }
+        }
+        _pollLock.Dispose();
+    }
+}
