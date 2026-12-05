@@ -2,6 +2,38 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [1.1.0] - 2026-12-04
+
+Major UI, customization, and telemetry update introducing Fluent Light/Dark theming, a Windows 11 tray flyout, 30-day battery history charts, and full in-app Settings.
+
+### Added
+- **Windows 11 Fluent Light & Dark Themes + Acrylic Backdrop**:
+  - Added `ThemeManager`, `Themes/FluentDark.xaml`, and `Themes/FluentLight.xaml` with automatic Windows system theme sync (`System` default, plus manual `Dark` and `Light` modes).
+  - Applied native Windows 11 DWM Acrylic backdrops (`DWMSBT_TRANSIENTWINDOW`) with clean solid fallback when transparency effects are disabled.
+- **Quick-Glance System Tray Flyout**:
+  - Added `TrayFlyoutWindow` anchored above the Windows 11 notification area with smooth slide/fade animations, live battery overview, click-to-inspect device, refresh, dashboard, and settings shortcuts.
+- **Dynamic System Tray Icon**:
+  - Added `TrayIconRenderer` to render a crisp high-DPI live battery level bar and low/critical warning badge directly on the tray icon, using immutable state keys for zero steady-state GDI allocations.
+- **30-Day Battery History, Discharge Insights & Interactive Chart**:
+  - Added `BatteryHistoryService`, `BatteryHistoryModels`, and `BatteryHistoryChartControl` to record rolling 30-day device snapshots (`%LocalAppData%\ShowAllBatteries\battery_history.json`) with debounced persistence.
+  - Computes observed discharge ETA, average drain rate, last-charged timestamp, and charge cadence with multi-range interactive charts.
+- **In-App Settings & Startup Registration**:
+  - Added `SettingsView`, `SettingsService`, `AppSettings` (`%LocalAppData%\ShowAllBatteries\settings.json`), and `StartupRegistrationService` (`HKCU\...\Run` with `--startup`).
+  - Supports customizing theme mode, dynamic tray icon, Start with Windows, Gentle/Critical thresholds and cooldowns, Critical alert sound, Full Charge notices (70–100% target), and fullscreen alert suppression.
+- **Fullscreen & Focus Assist Alert Suppression**:
+  - Added `UserNotificationStateService` using Win32 `SHQueryUserNotificationState` so popups never interrupt fullscreen apps/games, presentation mode, Windows Quiet Time / Focus Assist, or the lock screen.
+- **Navigation & Modular Detail View**:
+  - Added `NavDeviceItemControl` sidebar navigation and extracted `BatteryHealthSection` for cleaner device detail presentation.
+- **Keychron Sleep Timer Helper Script**:
+  - Added `Scripts/Set-KeychronSleepTimers.ps1` to read, customize, or reset idle/sleep timers on Keychron wireless keyboards over Raw HID.
+- **Expanded E2E Test Coverage (11 Gates)**:
+  - Added E2E gates for Settings persistence / Dynamic Tray Icon / Flyout / Alert rules and Battery History persistence / Discharge ETA / Chart ranges.
+
+### Fixed
+- Added `InvalidateStaleRuntimeConfigOnSelfContainedPublish` in `ShowAllBatteries.csproj` to prevent self-contained publishes from reusing a stale framework-dependent `runtimeconfig.json`.
+
+---
+
 ## [1.0.0] - 2026-11-27
 
 Initial public release of **Show All Batteries** for Windows 11.

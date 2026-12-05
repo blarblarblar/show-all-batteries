@@ -11,6 +11,14 @@ public static class DeviceIconResolver
 {
     private static readonly Lazy<LogiOptionsCatalog> LogiCatalog = new(LogiOptionsCatalog.Load);
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string IconKey, bool IsCharging), string?> ImageUriCache = new();
+    private static volatile bool _webpUnsupported;
+
+    public static void MarkWebpUnsupported()
+    {
+        if (_webpUnsupported) return;
+        _webpUnsupported = true;
+        ImageUriCache.Clear();
+    }
 
     public static string ResolveIconKey(
         string name,
@@ -123,6 +131,21 @@ public static class DeviceIconResolver
 
         return GetBundledPackUri(iconKey, isCharging)
                ?? (isCharging ? GetBundledPackUri(iconKey, isCharging: false) : null);
+    }
+
+    public static string? GetBundledFallbackUri(string iconKey, bool isCharging)
+    {
+        if (string.IsNullOrWhiteSpace(iconKey)) return null;
+
+        string key = iconKey;
+        if (key.StartsWith("logi:", StringComparison.OrdinalIgnoreCase))
+        {
+            int pipeIdx = key.IndexOf('|');
+            key = pipeIdx >= 0 ? key[(pipeIdx + 1)..] : string.Empty;
+        }
+
+        return GetBundledPackUri(key, isCharging)
+               ?? (isCharging ? GetBundledPackUri(key, isCharging: false) : null);
     }
 
     private static string? TryResolveBundledKeyFromLogiOptions(string iconKey, bool isCharging) => iconKey switch
@@ -299,16 +322,16 @@ public static class DeviceIconResolver
                 if (ext.HasValue && ext.Value > 0)
                 {
                     string? extFile = FirstExisting(
-                        Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.webp"),
-                        Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.png"));
+                        Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.png"),
+                        _webpUnsupported ? null : Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.webp"));
                     if (extFile != null) return extFile;
                 }
 
                 string? coreFile = FirstExisting(
-                    Path.Combine(deviceDir, $"{prefix}_core.webp"),
                     Path.Combine(deviceDir, $"{prefix}_core.png"),
-                    Path.Combine(deviceDir, $"{prefix}.webp"),
-                    Path.Combine(deviceDir, $"{prefix}.png"));
+                    Path.Combine(deviceDir, $"{prefix}.png"),
+                    _webpUnsupported ? null : Path.Combine(deviceDir, $"{prefix}_core.webp"),
+                    _webpUnsupported ? null : Path.Combine(deviceDir, $"{prefix}.webp"));
                 if (coreFile != null) return coreFile;
             }
 
@@ -319,12 +342,12 @@ public static class DeviceIconResolver
                 if (ext.HasValue && entry.DerivativeThumbnails.TryGetValue(ext.Value, out var derivThumb))
                 {
                     string p = Path.Combine(thumbDir, derivThumb);
-                    if (File.Exists(p)) return p;
+                    if ((!_webpUnsupported || !p.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) && File.Exists(p)) return p;
                 }
                 if (!string.IsNullOrEmpty(entry.DefaultThumbnail))
                 {
                     string p = Path.Combine(thumbDir, entry.DefaultThumbnail);
-                    if (File.Exists(p)) return p;
+                    if ((!_webpUnsupported || !p.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) && File.Exists(p)) return p;
                 }
             }
 
@@ -637,11 +660,11 @@ public static class DeviceIconResolver
             return bytes;
         }
 
-        private static string? FirstExisting(params string[] paths)
+        private static string? FirstExisting(params string?[] paths)
         {
             foreach (var p in paths)
             {
-                if (File.Exists(p)) return p;
+                if (!string.IsNullOrEmpty(p) && File.Exists(p)) return p;
             }
             return null;
         }

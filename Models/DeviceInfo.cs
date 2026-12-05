@@ -15,6 +15,7 @@ public class DeviceInfo : INotifyPropertyChanged
     private string _connectionLabel = string.Empty;
     private string _iconKey = "generic";
     private string? _chargingEtaTooltip;
+    private string? _dischargeEtaText;
     private string? _statusDetail;
     private DateTime _lastUpdated = DateTime.UtcNow;
     private int? _relativeMaxCapacityPercent;
@@ -53,6 +54,9 @@ public class DeviceInfo : INotifyPropertyChanged
                 OnPropertyChanged(nameof(IsInactive));
                 OnPropertyChanged(nameof(IsChargingState));
                 OnPropertyChanged(nameof(IsConnectedOrCharging));
+                OnPropertyChanged(nameof(EffectiveEtaText));
+                OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+                OnPropertyChanged(nameof(FlyoutSubtitleText));
             }
         }
     }
@@ -81,6 +85,9 @@ public class DeviceInfo : INotifyPropertyChanged
             {
                 OnPropertyChanged(nameof(StateDisplayText));
                 OnPropertyChanged(nameof(IsChargingState));
+                OnPropertyChanged(nameof(EffectiveEtaText));
+                OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+                OnPropertyChanged(nameof(FlyoutSubtitleText));
             }
         }
     }
@@ -94,7 +101,13 @@ public class DeviceInfo : INotifyPropertyChanged
     public string ConnectionLabel
     {
         get => _connectionLabel;
-        set => SetField(ref _connectionLabel, value);
+        set
+        {
+            if (SetField(ref _connectionLabel, value))
+            {
+                OnPropertyChanged(nameof(FlyoutSubtitleText));
+            }
+        }
     }
 
     public string IconKey
@@ -106,14 +119,48 @@ public class DeviceInfo : INotifyPropertyChanged
     public string? ChargingEtaTooltip
     {
         get => _chargingEtaTooltip;
-        set => SetField(ref _chargingEtaTooltip, value);
+        set
+        {
+            if (SetField(ref _chargingEtaTooltip, value))
+            {
+                OnPropertyChanged(nameof(EffectiveEtaText));
+                OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+                OnPropertyChanged(nameof(FlyoutSubtitleText));
+            }
+        }
+    }
+
+    public string? DischargeEtaText
+    {
+        get => _dischargeEtaText;
+        set
+        {
+            if (SetField(ref _dischargeEtaText, value))
+            {
+                OnPropertyChanged(nameof(EffectiveEtaText));
+                OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+                OnPropertyChanged(nameof(FlyoutSubtitleText));
+            }
+        }
     }
 
     public string? StatusDetail
     {
         get => _statusDetail;
-        set => SetField(ref _statusDetail, value);
+        set
+        {
+            if (SetField(ref _statusDetail, value))
+            {
+                OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+            }
+        }
     }
+
+    public string? EffectiveEtaText => IsChargingState ? ChargingEtaTooltip : DischargeEtaText;
+    public string? EffectiveBatteryTooltip => IsChargingState ? ChargingEtaTooltip : (DischargeEtaText ?? StatusDetail);
+    public string FlyoutSubtitleText => IsChargingState
+        ? (ChargingEtaTooltip ?? "Charging")
+        : (!string.IsNullOrWhiteSpace(DischargeEtaText) ? $"{ConnectionLabel} • {DischargeEtaText}" : ConnectionLabel);
 
     public DateTime LastUpdated
     {
@@ -193,14 +240,29 @@ public class DeviceInfo : INotifyPropertyChanged
         }
     }
 
+    public static int LowBatteryThresholdPercent { get; private set; } = AppSettings.DefaultGentleThresholdPercent;
+    public static int CriticalBatteryThresholdPercent { get; private set; } = AppSettings.DefaultCriticalThresholdPercent;
+
+    public static void ConfigureThresholds(int lowThresholdPercent, int criticalThresholdPercent)
+    {
+        LowBatteryThresholdPercent = Math.Clamp(lowThresholdPercent, 10, 50);
+        CriticalBatteryThresholdPercent = Math.Clamp(criticalThresholdPercent, 5, LowBatteryThresholdPercent - 1);
+    }
+
+    public void NotifyThresholdStateChanged()
+    {
+        OnPropertyChanged(nameof(IsLowBattery));
+        OnPropertyChanged(nameof(IsCriticalBattery));
+    }
+
     public int SortPriority { get; set; } = 100;
 
     public bool IsInactive => State == DeviceConnectionState.Inactive;
     public bool IsChargingState => State == DeviceConnectionState.Charging || IsCharging;
     public bool IsConnectedOrCharging => State != DeviceConnectionState.Inactive;
     public bool HasBatteryReading => BatteryPercent.HasValue && BatteryPercent.Value >= 0;
-    public bool IsLowBattery => BatteryPercent.HasValue && BatteryPercent.Value < 25 && !IsChargingState;
-    public bool IsCriticalBattery => BatteryPercent.HasValue && BatteryPercent.Value < 10 && !IsChargingState;
+    public bool IsLowBattery => BatteryPercent.HasValue && BatteryPercent.Value < LowBatteryThresholdPercent && !IsChargingState;
+    public bool IsCriticalBattery => BatteryPercent.HasValue && BatteryPercent.Value < CriticalBatteryThresholdPercent && !IsChargingState;
 
     public bool HasRelativeMaxCapacity => RelativeMaxCapacityPercent.HasValue;
     public bool HasChargeCycleCount => ChargeCycleCount.HasValue;

@@ -7,211 +7,439 @@
         mc:Ignorable="po"
         Title="Show All Batteries"
         Icon="pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.ico"
-        Width="1200"
+        Width="1220"
         Height="840"
-        MinWidth="600"
-        MinHeight="440"
+        MinWidth="680"
+        MinHeight="480"
         WindowStartupLocation="CenterScreen"
-        Background="#17191E"
-        Foreground="#F1F5FB"
+        WindowStyle="SingleBorderWindow"
+        Background="Transparent"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         TextOptions.TextFormattingMode="Ideal"
         TextOptions.TextRenderingMode="Grayscale"
         SnapsToDevicePixels="True"
         UseLayoutRounding="True">
 
-    <Grid>
-        <Grid.Background>
-            <LinearGradientBrush po:Freeze="True" StartPoint="0.5,0" EndPoint="0.5,1">
-                <GradientStop Color="#1E2128" Offset="0.0" />
-                <GradientStop Color="#16181D" Offset="0.45" />
-                <GradientStop Color="#13151A" Offset="1.0" />
-            </LinearGradientBrush>
-        </Grid.Background>
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="42"
+                      GlassFrameThickness="-1"
+                      ResizeBorderThickness="6"
+                      CornerRadius="0"
+                      UseAeroCaptionButtons="False" />
+    </WindowChrome.WindowChrome>
 
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
-        </Grid.RowDefinitions>
+    <!-- Root Backdrop Layer (Native Windows 11 DWM Acrylic shines through translucent tint; solid fallback when transparency is off) -->
+    <Grid x:Name="RootBackdropGrid"
+          Background="{DynamicResource AppBackdropTintBrush}">
+        <Grid x:Name="RootChromeContainer">
+            <Grid.RowDefinitions>
+                <!-- Row 0: Integrated Windows 11 Extended Title Bar (44px) -->
+                <RowDefinition Height="44" />
+                <!-- Row 1: App Silhouette Body (Left Nav Rail + Rounded Content Canvas) -->
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
 
-        <!-- Clean Logi Options+ Style Top Header -->
-        <Border Grid.Row="0"
-                Padding="28,22,28,14"
-                BorderBrush="#242832"
-                BorderThickness="0,0,0,1">
-            <Grid>
+            <!-- ========================================================================= -->
+            <!-- Integrated Extended Title Bar (Rests directly on Acrylic backdrop)        -->
+            <!-- ========================================================================= -->
+            <Grid Grid.Row="0">
                 <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <Grid Grid.Column="0" VerticalAlignment="Center">
-                    <!-- All Devices Header -->
-                    <StackPanel x:Name="AllDevicesHeaderPanel" Orientation="Horizontal" VerticalAlignment="Center">
-                        <!-- App Mark matching Taskbar & System Tray Icon -->
-                        <Image Source="pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.png"
-                               Width="38" Height="38"
-                               Margin="0,0,14,0"
-                               RenderOptions.BitmapScalingMode="HighQuality" />
+                <!-- Left: Back Button + Navigation Pane Toggle + App Icon & Title -->
+                <StackPanel Grid.Column="0"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Margin="6,0,0,0">
+                    <Button x:Name="TitleBarBackButton"
+                            Style="{StaticResource TitleBarIconButtonStyle}"
+                            IsEnabled="False"
+                            ToolTip="Back to All Devices (Esc)"
+                            Click="BackButton_Click"
+                            Margin="0,0,2,0">
+                        <Viewbox Width="13" Height="13">
+                            <Canvas Width="16" Height="16">
+                                <Path Data="M13.5,8 H3 M7.5,3.5 L3,8 L7.5,12.5"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.5"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      StrokeLineJoin="Round"
+                                      Fill="Transparent" />
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
 
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock Text="All Devices"
-                                       FontFamily="Segoe UI Variable Display, Segoe UI"
-                                       FontSize="20"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F3F6FC" />
-                            <TextBlock x:Name="SubtitleText"
-                                       Text="Scanning wireless devices..."
-                                       FontFamily="Segoe UI Variable Text, Segoe UI"
-                                       FontSize="12.5"
-                                       Foreground="#808A9E"
-                                       Margin="0,2,0,0" />
-                        </StackPanel>
-                    </StackPanel>
+                    <Button x:Name="PaneToggleButton"
+                            Style="{StaticResource TitleBarIconButtonStyle}"
+                            ToolTip="Toggle navigation pane"
+                            Click="PaneToggleButton_Click"
+                            Margin="0,0,10,0">
+                        <Viewbox Width="14" Height="14">
+                            <Canvas Width="16" Height="16">
+                                <Path Data="M2,4 H14 M2,8 H14 M2,12 H14"
+                                      Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                      StrokeThickness="1.4"
+                                      StrokeStartLineCap="Round" />
+                            </Canvas>
+                        </Viewbox>
+                    </Button>
 
-                    <!-- Device Detail View Header (Back to All Devices) -->
-                    <StackPanel x:Name="DetailHeaderPanel"
-                                Orientation="Horizontal"
+                    <Image Source="pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.png"
+                           Width="20" Height="20"
+                           Margin="0,0,9,0"
+                           VerticalAlignment="Center"
+                           RenderOptions.BitmapScalingMode="HighQuality" />
+
+                    <TextBlock Text="Show All Batteries"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="12.5"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}"
+                               VerticalAlignment="Center" />
+                </StackPanel>
+
+                <!-- Right: Native-styled Windows 11 Caption Buttons -->
+                <StackPanel Grid.Column="2"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Top">
+                    <Button x:Name="MinimizeButton"
+                            Style="{StaticResource TitleBarCaptionButtonStyle}"
+                            ToolTip="Minimize"
+                            Click="MinimizeButton_Click">
+                        <Path Data="M0,5 H10"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1"
+                              Width="10" Height="10" />
+                    </Button>
+
+                    <Button x:Name="MaximizeButton"
+                            Style="{StaticResource TitleBarCaptionButtonStyle}"
+                            ToolTip="Maximize"
+                            Click="MaximizeButton_Click">
+                        <Canvas Width="10" Height="10">
+                            <Path x:Name="MaximizeIconPath"
+                                  Data="M0.5,0.5 H9.5 V9.5 H0.5 Z"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1"
+                                  Fill="Transparent" />
+                            <Path x:Name="RestoreIconPath"
+                                  Data="M2.5,0.5 H9.5 V7.5 M0.5,2.5 H7.5 V9.5 H0.5 Z"
+                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                  StrokeThickness="1"
+                                  Fill="Transparent"
+                                  Visibility="Collapsed" />
+                        </Canvas>
+                    </Button>
+
+                    <Button x:Name="CloseButton"
+                            Style="{StaticResource TitleBarCloseButtonStyle}"
+                            ToolTip="Close to system tray"
+                            Click="CloseButton_Click">
+                        <Path Data="M0.5,0.5 L9.5,9.5 M9.5,0.5 L0.5,9.5"
+                              Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                              StrokeThickness="1.1"
+                              Width="10" Height="10" />
+                    </Button>
+                </StackPanel>
+            </Grid>
+
+            <!-- ========================================================================= -->
+            <!-- App Silhouette Body: Left Navigation Rail + Rounded Elevated Canvas       -->
+            <!-- ========================================================================= -->
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="NavPaneColumn" Width="224" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left WinUI 3 NavigationView Rail (transparent over Acrylic backdrop) -->
+                <Grid Grid.Column="0" Margin="6,4,6,8">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto" />
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Primary Nav Item: All Devices -->
+                    <Grid Grid.Row="0" Margin="0,0,0,6">
+                        <Border x:Name="NavAllDevicesSelectedBg"
+                                Background="{DynamicResource NavItemSelectedBgBrush}"
+                                CornerRadius="5" />
+                        <Border x:Name="NavAllDevicesPill"
+                                Width="3" Height="16"
+                                CornerRadius="1.5"
+                                Background="{DynamicResource AccentBrush}"
+                                HorizontalAlignment="Left"
                                 VerticalAlignment="Center"
-                                Visibility="Collapsed">
-                        <Button x:Name="BackButton"
-                                Style="{StaticResource HeaderActionButton}"
-                                Padding="12,7"
-                                Margin="0,0,16,0"
-                                ToolTip="Return to All Devices (Esc)"
-                                Click="BackButton_Click">
+                                Margin="2,0,0,0" />
+                        <Button x:Name="NavAllDevicesButton"
+                                Style="{StaticResource FluentNavItemButtonStyle}"
+                                ToolTip="All Devices"
+                                Click="NavAllDevicesButton_Click">
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                <Viewbox Width="13" Height="13" Margin="0,0,7,0" VerticalAlignment="Center">
+                                <Viewbox Width="16" Height="16" Margin="4,0,0,0" VerticalAlignment="Center">
                                     <Canvas Width="16" Height="16">
-                                        <Path Data="M10.5,3 L5.5,8 L10.5,13"
-                                              Stroke="#D4DCEB"
-                                              StrokeThickness="2"
-                                              StrokeStartLineCap="Round"
-                                              StrokeEndLineCap="Round"
-                                              StrokeLineJoin="Round"
-                                              Fill="Transparent" />
+                                        <Rectangle Canvas.Left="1.5" Canvas.Top="1.5" Width="5.2" Height="5.2" RadiusX="1.2" RadiusY="1.2"
+                                                   Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.35" Fill="Transparent" />
+                                        <Rectangle Canvas.Left="9.3" Canvas.Top="1.5" Width="5.2" Height="5.2" RadiusX="1.2" RadiusY="1.2"
+                                                   Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.35" Fill="Transparent" />
+                                        <Rectangle Canvas.Left="1.5" Canvas.Top="9.3" Width="5.2" Height="5.2" RadiusX="1.2" RadiusY="1.2"
+                                                   Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.35" Fill="Transparent" />
+                                        <Rectangle Canvas.Left="9.3" Canvas.Top="9.3" Width="5.2" Height="5.2" RadiusX="1.2" RadiusY="1.2"
+                                                   Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.35" Fill="Transparent" />
                                     </Canvas>
                                 </Viewbox>
-                                <TextBlock Text="All Devices"
+                                <TextBlock x:Name="NavAllDevicesLabel"
+                                           Text="All Devices"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
-                                           FontSize="13"
+                                           FontSize="13.5"
                                            FontWeight="Medium"
-                                           Foreground="#E6ECF7"
+                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                           Margin="12,0,0,0"
                                            VerticalAlignment="Center" />
                             </StackPanel>
                         </Button>
+                    </Grid>
 
-                        <Border Width="1" Height="28"
-                                Background="#2B313E"
-                                Margin="0,0,16,0"
-                                VerticalAlignment="Center" />
+                    <!-- Quick Device Shortcuts in Navigation Rail -->
+                    <Grid Grid.Row="1">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
 
-                        <StackPanel VerticalAlignment="Center">
-                            <TextBlock x:Name="DetailHeaderTitleText"
-                                       Text="Device Details"
-                                       FontFamily="Segoe UI Variable Display, Segoe UI"
-                                       FontSize="18"
-                                       FontWeight="SemiBold"
-                                       Foreground="#F3F6FC" />
-                            <TextBlock x:Name="DetailHeaderSubtitleText"
-                                       Text="Battery status &amp; health"
-                                       FontFamily="Segoe UI Variable Text, Segoe UI"
-                                       FontSize="12"
-                                       Foreground="#808A9E"
-                                       Margin="0,1,0,0" />
-                        </StackPanel>
-                    </StackPanel>
-                </Grid>
+                        <Border Grid.Row="0"
+                                Height="1"
+                                Background="{DynamicResource DividerBrush}"
+                                Margin="8,4,8,8" />
 
-                <!-- Right Controls -->
-                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                    <ToggleButton x:Name="PreviewToggle"
-                                  Content="Preview States"
-                                  Style="{StaticResource HeaderToggleButton}"
-                                  ToolTip="Toggle sample Charging / Connected / Inactive preview states"
-                                  Margin="0,0,10,0"
-                                  Checked="PreviewToggle_Changed"
-                                  Unchecked="PreviewToggle_Changed" />
-
-                    <Button x:Name="RefreshButton"
-                            Content="Refresh"
-                            Style="{StaticResource HeaderActionButton}"
-                            Click="RefreshButton_Click" />
-                </StackPanel>
-            </Grid>
-        </Border>
-
-        <!-- Main Content Area: All Devices Grid OR Selected Device Detail View -->
-        <Grid Grid.Row="1">
-            <!-- All Devices Responsive Card Grid -->
-            <ScrollViewer x:Name="AllDevicesScrollViewer"
-                          VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled"
-                          Padding="20,24,20,20">
-                <Grid>
-                    <ItemsControl x:Name="DevicesItemsControl"
-                                  HorizontalAlignment="Center"
-                                  VerticalAlignment="Center">
-                        <ItemsControl.ItemsPanel>
-                            <ItemsPanelTemplate>
-                                <WrapPanel Orientation="Horizontal"
-                                           HorizontalAlignment="Center" />
-                            </ItemsPanelTemplate>
-                        </ItemsControl.ItemsPanel>
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate>
-                                <controls:DeviceCardControl DeviceClicked="DeviceCard_Clicked" />
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-
-                    <!-- Empty State (when no wireless devices are attached) -->
-                    <StackPanel x:Name="EmptyStatePanel"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Visibility="Collapsed">
-                        <TextBlock Text="No wireless devices detected"
-                                   FontFamily="Segoe UI Variable Display, Segoe UI"
-                                   FontSize="17"
-                                   FontWeight="SemiBold"
-                                   Foreground="#9AA5B8"
-                                   HorizontalAlignment="Center" />
-                        <TextBlock Text="Connect a wireless USB receiver or pair a Bluetooth device to monitor its battery."
+                        <TextBlock x:Name="NavDevicesSectionHeader"
+                                   Grid.Row="1"
+                                   Text="DEVICES"
                                    FontFamily="Segoe UI Variable Text, Segoe UI"
-                                   FontSize="13"
-                                   Foreground="#687285"
-                                   Margin="0,6,0,0"
-                                   HorizontalAlignment="Center" />
+                                   FontSize="10.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                   Margin="12,0,8,6" />
+
+                        <ScrollViewer x:Name="NavDevicesScrollViewer"
+                                      Grid.Row="2"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalScrollBarVisibility="Disabled">
+                            <ItemsControl x:Name="NavDevicesItemsControl">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <controls:NavDeviceItemControl NavDeviceClicked="NavDeviceItem_Clicked" />
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+                    </Grid>
+
+                    <!-- Footer Nav Item: Settings -->
+                    <StackPanel Grid.Row="2" Margin="0,4,0,0">
+                        <Border Height="1"
+                                Background="{DynamicResource DividerBrush}"
+                                Margin="8,2,8,8" />
+                        <Grid>
+                            <Border x:Name="NavSettingsSelectedBg"
+                                    Background="{DynamicResource NavItemSelectedBgBrush}"
+                                    CornerRadius="5"
+                                    Visibility="Collapsed" />
+                            <Border x:Name="NavSettingsPill"
+                                    Width="3" Height="16"
+                                    CornerRadius="1.5"
+                                    Background="{DynamicResource AccentBrush}"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Margin="2,0,0,0"
+                                    Visibility="Collapsed" />
+                            <Button x:Name="SettingsButton"
+                                    Style="{StaticResource FluentNavItemButtonStyle}"
+                                    ToolTip="Settings (Appearance, Startup, Tray &amp; Alerts)"
+                                    Click="SettingsButton_Click">
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Viewbox Width="16" Height="16" Margin="4,0,0,0" VerticalAlignment="Center">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M12,15 A3,3 0 1 0 12,9 A3,3 0 1 0 12,15 Z M19.4,15 A1.65,1.65 0 0 0 19.73,16.82 L19.79,16.88 A2,2 0 1 1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0 0 15.08,19.32 A1.65,1.65 0 0 0 14.08,20.83 L14.08,21 A2,2 0 1 1 10.08,21 L10.08,20.91 A1.65,1.65 0 0 0 9,19.4 A1.65,1.65 0 0 0 7.18,19.73 L7.12,19.79 A2,2 0 1 1 4.29,16.96 L4.35,16.9 A1.65,1.65 0 0 0 4.68,15.08 A1.65,1.65 0 0 0 3.17,14.08 L3,14.08 A2,2 0 1 1 3,10.08 L3.09,10.08 A1.65,1.65 0 0 0 4.6,9 A1.65,1.65 0 0 0 4.27,7.18 L4.21,7.12 A2,2 0 1 1 7.04,4.29 L7.1,4.35 A1.65,1.65 0 0 0 8.92,4.68 L9,4.68 A1.65,1.65 0 0 0 10,3.17 L10,3 A2,2 0 1 1 14,3 L14,3.09 A1.65,1.65 0 0 0 15,4.6 A1.65,1.65 0 0 0 16.82,4.27 L16.88,4.21 A2,2 0 1 1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0 0 19.32,8.92 L19.32,9 A1.65,1.65 0 0 0 20.83,10 L21,10 A2,2 0 1 1 21,14 L20.91,14 A1.65,1.65 0 0 0 19.4,15 Z"
+                                                  Stroke="{DynamicResource TextPrimaryBrush}"
+                                                  StrokeThickness="1.7"
+                                                  StrokeLineJoin="Round"
+                                                  Fill="Transparent" />
+                                        </Canvas>
+                                    </Viewbox>
+                                    <TextBlock x:Name="NavSettingsLabel"
+                                               Text="Settings"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="13.5"
+                                               FontWeight="Medium"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               Margin="12,0,0,0"
+                                               VerticalAlignment="Center" />
+                                </StackPanel>
+                            </Button>
+                        </Grid>
                     </StackPanel>
                 </Grid>
-            </ScrollViewer>
 
-            <!-- Selected Device Detailed View (lazy-instantiated on first click to minimize startup & RAM) -->
-            <ContentControl x:Name="DeviceDetailHost"
-                            Visibility="Collapsed" />
-        </Grid>
+                <!-- ========================================================================= -->
+                <!-- Elevated Rounded WinUI 3 Content Layer Canvas (CornerRadius="8,0,0,0")    -->
+                <!-- ========================================================================= -->
+                <Border Grid.Column="1"
+                        CornerRadius="8,0,0,0"
+                        Background="{DynamicResource AppSurfaceLayerBrush}"
+                        BorderBrush="{DynamicResource AppSurfaceLayerBorderBrush}"
+                        BorderThickness="1,1,0,0"
+                        ClipToBounds="True">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
 
-        <!-- Subtle Footer Status Bar -->
-        <Border Grid.Row="2"
-                Padding="28,10"
-                Background="#14161B"
-                BorderBrush="#21252F"
-                BorderThickness="0,1,0,0">
-            <Grid>
-                <TextBlock x:Name="FooterStatusText"
-                           Text="Auto-monitoring USB receivers &amp; Bluetooth • Closes to system tray"
-                           FontFamily="Segoe UI Variable Text, Segoe UI"
-                           FontSize="11.5"
-                           Foreground="#636C7E"
-                           VerticalAlignment="Center" />
-                <TextBlock x:Name="LastUpdatedText"
-                           Text=""
-                           FontFamily="Segoe UI Variable Text, Segoe UI"
-                           FontSize="11.5"
-                           Foreground="#636C7E"
-                           HorizontalAlignment="Right"
-                           VerticalAlignment="Center" />
+                        <!-- Main View Host (Dashboard / Detail / Settings with Fluent Motion) -->
+                        <Grid Grid.Row="0" ClipToBounds="True">
+                            <!-- 1. All Devices Dashboard View -->
+                            <Grid x:Name="DashboardContainer">
+                                <Grid.RenderTransform>
+                                    <TranslateTransform x:Name="DashboardSlideTransform" Y="0" />
+                                </Grid.RenderTransform>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="*" />
+                                </Grid.RowDefinitions>
+
+                                <!-- WinUI 3 Page Header -->
+                                <Grid Grid.Row="0" Margin="28,22,28,6">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                        <TextBlock Text="All Devices"
+                                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                   FontSize="26"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                                        <TextBlock x:Name="SubtitleText"
+                                                   Text="Scanning wireless devices..."
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="13"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   Margin="0,3,0,0" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="1"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center">
+                                        <ToggleButton x:Name="PreviewToggle"
+                                                      Content="Preview States"
+                                                      Style="{StaticResource HeaderToggleButton}"
+                                                      ToolTip="Toggle sample Charging / Connected / Inactive preview states"
+                                                      Margin="0,0,8,0"
+                                                      Checked="PreviewToggle_Changed"
+                                                      Unchecked="PreviewToggle_Changed" />
+
+                                        <Button x:Name="RefreshButton"
+                                                Content="Refresh"
+                                                Style="{StaticResource HeaderActionButton}"
+                                                Click="RefreshButton_Click" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- Responsive Device Card Grid -->
+                                <ScrollViewer x:Name="AllDevicesScrollViewer"
+                                              Grid.Row="1"
+                                              VerticalScrollBarVisibility="Auto"
+                                              HorizontalScrollBarVisibility="Disabled"
+                                              Padding="18,14,18,18">
+                                    <Grid>
+                                        <ItemsControl x:Name="DevicesItemsControl"
+                                                      HorizontalAlignment="Center"
+                                                      VerticalAlignment="Center">
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <WrapPanel Orientation="Horizontal"
+                                                               HorizontalAlignment="Center" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <controls:DeviceCardControl DeviceClicked="DeviceCard_Clicked" />
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+
+                                        <!-- Empty State -->
+                                        <StackPanel x:Name="EmptyStatePanel"
+                                                    HorizontalAlignment="Center"
+                                                    VerticalAlignment="Center"
+                                                    Visibility="Collapsed">
+                                            <TextBlock Text="No wireless devices detected"
+                                                       FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                       FontSize="17"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       HorizontalAlignment="Center" />
+                                            <TextBlock Text="Connect a wireless USB receiver or pair a Bluetooth device to monitor its battery."
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="13"
+                                                       Foreground="{DynamicResource TextTertiaryBrush}"
+                                                       Margin="0,6,0,0"
+                                                       HorizontalAlignment="Center" />
+                                        </StackPanel>
+                                    </Grid>
+                                </ScrollViewer>
+                            </Grid>
+
+                            <!-- 2. Selected Device Detailed View (Lazy-instantiated + Forward-in / Backward-out Motion) -->
+                            <ContentControl x:Name="DeviceDetailHost"
+                                            Visibility="Collapsed">
+                                <ContentControl.RenderTransform>
+                                    <TranslateTransform x:Name="DetailSlideTransform" Y="0" />
+                                </ContentControl.RenderTransform>
+                            </ContentControl>
+
+                            <!-- 3. Settings View (Lazy-instantiated + Forward-in / Backward-out Motion) -->
+                            <ContentControl x:Name="SettingsHost"
+                                            Visibility="Collapsed">
+                                <ContentControl.RenderTransform>
+                                    <TranslateTransform x:Name="SettingsSlideTransform" Y="0" />
+                                </ContentControl.RenderTransform>
+                            </ContentControl>
+                        </Grid>
+
+                        <!-- Subtle Footer Status Bar -->
+                        <Border Grid.Row="1"
+                                Padding="24,9"
+                                Background="{DynamicResource FooterBgBrush}"
+                                BorderBrush="{DynamicResource DividerBrush}"
+                                BorderThickness="0,1,0,0">
+                            <Grid>
+                                <TextBlock x:Name="FooterStatusText"
+                                           Text="Auto-monitoring USB receivers &amp; Bluetooth • Closes to system tray"
+                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextTertiaryBrush}"
+                                           VerticalAlignment="Center" />
+                                <TextBlock x:Name="LastUpdatedText"
+                                           Text=""
+                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextTertiaryBrush}"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center" />
+                            </Grid>
+                        </Border>
+                    </Grid>
+                </Border>
             </Grid>
-        </Border>
+        </Grid>
     </Grid>
 </Window>

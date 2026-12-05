@@ -11,9 +11,9 @@ namespace ShowAllBatteries.Services;
 /// </summary>
 public sealed class LowBatteryNoticeManager
 {
-    private const double EdgeMarginRight = 14;
-    private const double EdgeMarginBottom = 10;
-    private const double StackSpacing = 4;
+    private const double EdgeMarginRight = 16;
+    private const double EdgeMarginBottom = 16;
+    private const double StackSpacing = 8;
 
     private readonly List<LowBatteryNoticeWindow> _activeNotices = new();
     private readonly Action<DeviceInfo>? _onInspectDevice;
@@ -56,12 +56,38 @@ public sealed class LowBatteryNoticeManager
         return win;
     }
 
-    public void DismissForDevice(DeviceInfo device)
+    public void DismissForDevice(DeviceInfo device, LowBatteryAlertSeverity? onlySeverity = null)
     {
         string key = DeviceMonitorService.CanonicalDeviceKey(device);
         var match = _activeNotices.FirstOrDefault(w =>
-            w.DeviceCanonicalKey.Equals(key, StringComparison.OrdinalIgnoreCase));
+            w.DeviceCanonicalKey.Equals(key, StringComparison.OrdinalIgnoreCase) &&
+            (!onlySeverity.HasValue || w.Alert.Severity == onlySeverity.Value));
         match?.DismissAnimated();
+    }
+
+    public void DismissLowBatteryForDevice(DeviceInfo device)
+    {
+        string key = DeviceMonitorService.CanonicalDeviceKey(device);
+        var match = _activeNotices.FirstOrDefault(w =>
+            w.DeviceCanonicalKey.Equals(key, StringComparison.OrdinalIgnoreCase) &&
+            w.Alert.Severity is LowBatteryAlertSeverity.Gentle or LowBatteryAlertSeverity.Critical);
+        match?.DismissAnimated();
+    }
+
+    public void DismissBySeverity(LowBatteryAlertSeverity severity)
+    {
+        foreach (var win in _activeNotices.Where(w => w.Alert.Severity == severity).ToList())
+        {
+            win.DismissAnimated();
+        }
+    }
+
+    public void ApplyThemeToActiveNotices()
+    {
+        foreach (var win in _activeNotices)
+        {
+            win.ApplyThemeBackdrop();
+        }
     }
 
     public void CloseAll()
@@ -81,7 +107,7 @@ public sealed class LowBatteryNoticeManager
         foreach (var win in _activeNotices)
         {
             double w = win.ActualWidth > 0 ? win.ActualWidth : win.Width;
-            double h = win.ActualHeight > 0 ? win.ActualHeight : 148;
+            double h = win.ActualHeight > 0 ? win.ActualHeight : 68;
 
             win.Left = workArea.Right - w - EdgeMarginRight;
             win.Top = currentBottom - h;

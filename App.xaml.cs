@@ -24,6 +24,22 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
 
+        // Apply Windows-synced Fluent Light/Dark theme early (including for perf tests)
+        string? cliTheme = GetArgValue(e.Args, "--theme");
+        if (!string.IsNullOrWhiteSpace(cliTheme))
+        {
+            ThemeManager.Initialize(ThemeManager.ParsePreference(cliTheme));
+        }
+        else if (SuppressStartupForTests)
+        {
+            ThemeManager.Initialize(AppThemePreference.System);
+        }
+        else
+        {
+            var persisted = new SettingsService().Load();
+            ThemeManager.Initialize(ThemeManager.ParsePreference(persisted.ThemeMode));
+        }
+
         if (SuppressStartupForTests)
         {
             return;
@@ -124,27 +140,27 @@ public partial class App : System.Windows.Application
 
             if (win.OpenDeviceDetailByIndex(0))
             {
-                await Task.Delay(400);
+                await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_good.png"));
             }
             if (win.OpenDeviceDetailByIndex(1))
             {
-                await Task.Delay(400);
+                await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_fair.png"));
             }
             if (win.OpenDeviceDetailByIndex(2))
             {
-                await Task.Delay(400);
+                await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_poor.png"));
             }
             if (win.OpenDeviceDetailByIndex(4))
             {
-                await Task.Delay(400);
+                await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_unavailable.png"));
             }
 
             win.NavigateBackToAllDevices();
-            await Task.Delay(300);
+            await Task.Delay(550);
             SaveWindowPng(win, Path.Combine(outDir, "back_to_all_devices.png"));
 
             // Capture Gentle (<25%) and Stronger Critical (<10%) on-screen notices
@@ -192,6 +208,46 @@ public partial class App : System.Windows.Application
                 await Task.Delay(550);
                 SaveWindowPng(criticalWin, Path.Combine(outDir, "notice_critical.png"));
                 criticalWin.DismissImmediately();
+            }
+
+            // Capture Full-Charge ("Ready to unplug") notice
+            var fullDev = new DeviceInfo
+            {
+                Id = "capture:apm_full_sample",
+                Name = "Studio AirPods Max",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                State = DeviceConnectionState.Charging,
+                BatteryPercent = 100,
+                IsCharging = true,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_max"
+            };
+            var fullWin = win.ShowSampleNotice(
+                new LowBatteryAlert(fullDev, 100, LowBatteryAlertSeverity.FullCharge, DateTime.UtcNow, ThresholdPercent: 100),
+                playSound: false);
+            if (fullWin != null)
+            {
+                await Task.Delay(550);
+                SaveWindowPng(fullWin, Path.Combine(outDir, "notice_full_charge.png"));
+                fullWin.DismissImmediately();
+            }
+
+            // Capture Settings view
+            win.OpenSettings();
+            await Task.Delay(500);
+            SaveWindowPng(win, Path.Combine(outDir, "settings_view.png"));
+            win.NavigateBackToAllDevices();
+            await Task.Delay(500);
+
+            // Capture Single-Click System Tray Flyout
+            win.ToggleTrayFlyout();
+            await Task.Delay(350);
+            if (win.TrayFlyout != null && win.TrayFlyout.IsVisible)
+            {
+                SaveWindowPng(win.TrayFlyout, Path.Combine(outDir, "tray_flyout.png"));
+                win.TrayFlyout.HideFlyout();
             }
 
             win.ForceExit();
@@ -303,6 +359,81 @@ public partial class App : System.Windows.Application
         Assert(r10.Count == 1 && r10[0].Severity == LowBatteryAlertSeverity.Gentle,
             "Fresh gentle alert emitted after charging resets prior throttle state");
 
+        // 11. Fullscreen / DND suppresses alerts without consuming cooldown, then delivers when DND ends
+        var dndSvc = new LowBatteryAlertService();
+        var dndMouse = new DeviceInfo { Id = "test:dnd", Name = "MX Master 4", State = DeviceConnectionState.Connected, BatteryPercent = 18 };
+        var rDndSuppressed = dndSvc.Evaluate(new[] { dndMouse }, t0, suppressDueToFullscreenOrDnd: true);
+        Assert(rDndSuppressed.Count == 0, "Low-battery alert suppressed while Fullscreen/DND is active");
+        var rDndReleased = dndSvc.Evaluate(new[] { dndMouse }, t0.AddMinutes(2), suppressDueToFullscreenOrDnd: false);
+        Assert(rDndReleased.Count == 1 && rDndReleased[0].Severity == LowBatteryAlertSeverity.Gentle,
+            "Pending low-battery alert delivered immediately once Fullscreen/DND ends");
+
+        // 12. Full-Charge notification: no startup spam, fires once on reaching target, suppressed during DND, re-arms after unplug
+        var fcSvc = new LowBatteryAlertService();
+        var alreadyFull = new DeviceInfo { Id = "test:already_full", Name = "Docked Mouse", State = DeviceConnectionState.Charging, IsCharging = true, BatteryPercent = 100 };
+        var rFcStartup = fcSvc.Evaluate(new[] { alreadyFull }, t0);
+        Assert(rFcStartup.Count == 0, "No full-charge startup spam for device already plugged in at 100%");
+
+        var chargingMouse = new DeviceInfo { Id = "test:fc_mouse", Name = "DeathAdder V4 Pro", State = DeviceConnectionState.Charging, IsCharging = true, BatteryPercent = 94 };
+        Assert(fcSvc.Evaluate(new[] { chargingMouse }, t0).Count == 0, "No full-charge alert while still charging below target");
+
+        chargingMouse.BatteryPercent = 100;
+        Assert(fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(5), suppressDueToFullscreenOrDnd: true).Count == 0,
+            "Full-charge alert deferred while Fullscreen/DND is active");
+        var rFcHit = fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(6), suppressDueToFullscreenOrDnd: false);
+        Assert(rFcHit.Count == 1 && rFcHit[0].Severity == LowBatteryAlertSeverity.FullCharge,
+            "Full-charge alert delivered once Fullscreen/DND ends while still at 100%");
+        Assert(fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(10)).Count == 0,
+            "Full-charge alert does not repeat during the same charging session");
+
+        // Unplug and recharge to custom 80% target
+        var customSettings = AppSettings.CreateDefaults();
+        customSettings.GentleThresholdPercent = 30;
+        customSettings.CriticalThresholdPercent = 15;
+        customSettings.FullChargeTargetPercent = 80;
+        fcSvc.ApplySettings(customSettings);
+
+        chargingMouse.State = DeviceConnectionState.Connected;
+        chargingMouse.IsCharging = false;
+        chargingMouse.BatteryPercent = 72;
+        Assert(fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(20)).Count == 0, "Discharging at 72% re-arms full-charge tracking");
+
+        chargingMouse.State = DeviceConnectionState.Charging;
+        chargingMouse.IsCharging = true;
+        chargingMouse.BatteryPercent = 80;
+        var rFcCustom = fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(30));
+        Assert(rFcCustom.Count == 1 && rFcCustom[0].Severity == LowBatteryAlertSeverity.FullCharge && rFcCustom[0].ThresholdPercent == 80,
+            "Custom 80% charge target triggers FullCharge alert on next charge session");
+
+        // Custom Gentle (30%) and Critical (15%) thresholds
+        chargingMouse.State = DeviceConnectionState.Connected;
+        chargingMouse.IsCharging = false;
+        chargingMouse.BatteryPercent = 28;
+        var rCustomGentle = fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(40));
+        Assert(rCustomGentle.Count == 1 && rCustomGentle[0].Severity == LowBatteryAlertSeverity.Gentle && rCustomGentle[0].ThresholdPercent == 30,
+            "Custom 30% gentle threshold triggers at 28%");
+
+        chargingMouse.BatteryPercent = 14;
+        var rCustomCritical = fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(41));
+        Assert(rCustomCritical.Count == 1 && rCustomCritical[0].Severity == LowBatteryAlertSeverity.Critical && rCustomCritical[0].ThresholdPercent == 15,
+            "Custom 15% critical threshold escalates immediately at 14%");
+
+        // 10. AirPods Max BLE parser regression checks (byte 5 bit 5 = 0x20 must NOT flip into unused 0x0 high nibble!)
+        var apmNormal = BluetoothBatteryProvider.ParseAppleAudioPayload(
+            new byte[] { 0x07, 0x19, 0x01, 0x0A, 0x20, 0x00, 0x0A, 0x80 }, 0x0A20);
+        Assert(apmNormal.batteryPercent == 100 && !apmNormal.isCharging,
+            "AirPods Max byte5=0x00 byte6=0x0A byte7=0x80 parses as 100%, not charging");
+
+        var apmBit5Set = BluetoothBatteryProvider.ParseAppleAudioPayload(
+            new byte[] { 0x07, 0x19, 0x01, 0x0A, 0x20, 0x20, 0x0A, 0x80 }, 0x0A20);
+        Assert(apmBit5Set.batteryPercent == 100 && !apmBit5Set.isCharging,
+            "AirPods Max byte5=0x20 byte6=0x0A byte7=0x80 parses as 100% (not 0%)");
+
+        var apmCharging = BluetoothBatteryProvider.ParseAppleAudioPayload(
+            new byte[] { 0x07, 0x19, 0x01, 0x0A, 0x20, 0x20, 0x07, 0x90 }, 0x0A20);
+        Assert(apmCharging.batteryPercent == 70 && apmCharging.isCharging,
+            "AirPods Max byte5=0x20 byte6=0x07 byte7=0x90 parses as 70%, charging");
+
         lines.Add($"Summary: {lines.Count - failed}/{lines.Count} passed, {failed} failed.");
         report = string.Join(Environment.NewLine, lines);
         return failed == 0 ? 0 : 1;
@@ -350,6 +481,7 @@ public partial class App : System.Windows.Application
             // Ignore cleanup errors on exit
         }
 
+        ThemeManager.Shutdown();
         base.OnExit(e);
     }
 

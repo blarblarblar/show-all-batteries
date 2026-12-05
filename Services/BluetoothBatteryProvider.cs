@@ -18,6 +18,10 @@ namespace ShowAllBatteries.Services;
 /// </summary>
 public sealed class BluetoothBatteryProvider : IDeviceProvider
 {
+    // Disabled until Bluetooth / Logitech / Razer peripherals expose BAS v1.1 health characteristics (0x2BEA / 0x2BEB).
+    // Skipping periodic GATT health reads avoids unnecessary WinRT BLE GATT sessions when PnP already reports battery %.
+    public static readonly bool EnableBleBatteryHealthTelemetry = false;
+
     private const ushort AppleCompanyId = 0x004C;
     private static readonly Guid BatteryServiceUuid = new("0000180f-0000-1000-8000-00805f9b34fb");
     private static readonly Guid BatteryLevelCharUuid = new("00002a19-0000-1000-8000-00805f9b34fb");
@@ -111,39 +115,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 ushort modelId = (ushort)((data[3] << 8) | data[4]);
                 if (!IsAppleAudioModel(modelId)) continue;
 
-                // Byte 5 bit 5 (0x20): flip indicator (0 = flipped, 1 = normal)
-                bool isFlipped = (data[5] & 0x20) == 0;
-                // Byte 6: battery nibbles (0..10 valid, 15 = unavailable)
-                int hiNibble = (data[6] >> 4) & 0x0F;
-                int loNibble = data[6] & 0x0F;
-                int leftRaw = isFlipped ? loNibble : hiNibble;
-                int rightRaw = isFlipped ? hiNibble : loNibble;
-
-                // Byte 7: high nibble = charging flags (bit 0 = left/headset, bit 1 = right, bit 2 = case), low nibble = case battery
-                int chargeFlags = (data[7] >> 4) & 0x0F;
-
-                int? pct = null;
-                bool isCharging;
-
-                if (modelId is 0x0A20 or 0x1F20) // AirPods Max (single battery)
-                {
-                    int raw = leftRaw <= 10 ? leftRaw : (rightRaw <= 10 ? rightRaw : 15);
-                    if (raw <= 10)
-                    {
-                        pct = raw == 10 ? 100 : Math.Clamp(raw * 10, 0, 100);
-                    }
-                    bool leftChg = (chargeFlags & 0x01) != 0;
-                    bool rightChg = (chargeFlags & 0x02) != 0;
-                    isCharging = leftChg || rightChg;
-                }
-                else
-                {
-                    var vals = new List<int>();
-                    if (leftRaw <= 10) vals.Add(leftRaw * 10);
-                    if (rightRaw <= 10) vals.Add(rightRaw * 10);
-                    if (vals.Count > 0) pct = vals.Min();
-                    isCharging = (chargeFlags & 0x03) != 0;
-                }
+                var (pct, isCharging) = ParseAppleAudioPayload(data, modelId);
 
                 // Prefer closest beacon if multiple nearby Apple headphones exist
                 string rawHex = BitConverter.ToString(data, 0, Math.Min(16, data.Length));
@@ -299,10 +271,15 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 // often retain stale DEVPKEY_Bluetooth_Battery values (e.g. 100%) in Windows PnP.
                 int? batteryPct = isConnected ? TryLookupPnpBattery(pnpBatteries, di.Name, containerId) : null;
 
-                // Read BLE GATT Battery Service (0x180F): level (0x2A19) if missing, plus BAS v1.1 health
-                // characteristics (0x2BEA Battery Health Status & 0x2BEB Battery Health Information) periodically.
-                _lastKnownBleHealth.TryGetValue(di.Id, out var cachedHealth);
-                bool needHealthRefresh = isConnected && (cachedHealth == null || (DateTime.UtcNow - cachedHealth.LastQueriedUtc).TotalSeconds >= 60);
+                // Read BLE GATT Battery Service (0x180F): level (0x2A19) only if PnP didn't report it;
+                // BAS v1.1 health reads (0x2BEA / 0x2BEB) are gated off until peripheral firmware supports them.
+                CachedBleHealth? cachedHealth = null;
+                bool needHealthRefresh = false;
+                if (EnableBleBatteryHealthTelemetry)
+                {
+                    _lastKnownBleHealth.TryGetValue(di.Id, out cachedHealth);
+                    needHealthRefresh = isConnected && (cachedHealth == null || (DateTime.UtcNow - cachedHealth.LastQueriedUtc).TotalSeconds >= 60);
+                }
                 bool needBatteryRead = isConnected && !batteryPct.HasValue;
 
                 if (needBatteryRead || needHealthRefresh)
@@ -542,6 +519,51 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         if (pnpMap.TryGetValue(name.Trim(), out int byName))
             return byName;
         return null;
+    }
+
+    internal static (int? batteryPercent, bool isCharging) ParseAppleAudioPayload(byte[] data, ushort modelId)
+    {
+        if (data.Length < 8) return (null, false);
+
+        // Byte 6: battery nibbles (0..10 valid, 15 = unavailable)
+        int hiNibble = (data[6] >> 4) & 0x0F;
+        int loNibble = data[6] & 0x0F;
+
+        // Byte 7: high nibble = charging flags (bit 0 = left/headset, bit 1 = right, bit 2 = case), low nibble = case battery
+        int chargeFlags = (data[7] >> 4) & 0x0F;
+
+        int? pct = null;
+        bool isCharging;
+
+        if (modelId is 0x0A20 or 0x1F20)
+        {
+            // AirPods Max has a single unified battery always encoded in the low nibble of byte 6 (0..10),
+            // while the high nibble stays 0x0 regardless of byte 5 bit 5 (0x20). Do NOT flip nibbles here,
+            // otherwise data[5]=0x20 with data[6]=0x0A reads hiNibble=0 and falsely reports 0%!
+            int raw = loNibble <= 10 ? loNibble : (hiNibble <= 10 ? hiNibble : 15);
+            if (raw <= 10)
+            {
+                pct = raw == 10 ? 100 : Math.Clamp(raw * 10, 0, 100);
+            }
+            bool leftChg = (chargeFlags & 0x01) != 0;
+            bool rightChg = (chargeFlags & 0x02) != 0;
+            isCharging = leftChg || rightChg;
+        }
+        else
+        {
+            // Dual-earbud AirPods: byte 5 bit 5 (0x20) indicates L/R nibble orientation (0 = flipped, 1 = normal)
+            bool isFlipped = (data[5] & 0x20) == 0;
+            int leftRaw = isFlipped ? loNibble : hiNibble;
+            int rightRaw = isFlipped ? hiNibble : loNibble;
+
+            var vals = new List<int>(2);
+            if (leftRaw <= 10) vals.Add(leftRaw * 10);
+            if (rightRaw <= 10) vals.Add(rightRaw * 10);
+            if (vals.Count > 0) pct = vals.Min();
+            isCharging = (chargeFlags & 0x03) != 0;
+        }
+
+        return (pct, isCharging);
     }
 
     private static bool IsAppleAudioModel(ushort modelId) => modelId is

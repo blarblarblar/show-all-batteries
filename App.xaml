@@ -7,293 +7,289 @@
              mc:Ignorable="po"
              ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
-        <!-- Shared singleton converters (zero per-card converter allocations) -->
-        <conv:DeviceImageMultiConverter x:Key="SharedDeviceImageConverter" />
-        <conv:BoolToVisibilityConverter x:Key="SharedBoolToVis" />
-        <conv:BoolToVisibilityConverter x:Key="SharedInvBoolToVis" Invert="True" />
-        <conv:NullToVisibilityConverter x:Key="SharedNullToVis" />
-        <conv:NullToVisibilityConverter x:Key="SharedInvNullToVis" Invert="True" />
-        <conv:DeviceStateBrushConverter x:Key="SharedStateBrush" />
-        <conv:DeviceDotBrushConverter x:Key="SharedDotBrush" />
-        <conv:BatteryHealthBrushConverter x:Key="SharedHealthBrush" />
-        <conv:BatteryHealthBadgeBackgroundConverter x:Key="SharedHealthBadgeBg" />
-        <conv:BatteryHealthBadgeBorderConverter x:Key="SharedHealthBadgeBorder" />
-        <conv:PercentToWidthMultiConverter x:Key="SharedPercentToWidth" />
-        <!-- Shared frozen shadow effects (computed once on GPU, zero per-instance allocations) -->
-        <DropShadowEffect x:Key="CardShadowEffect" po:Freeze="True"
-                          Color="#000000" BlurRadius="22" ShadowDepth="6" Opacity="0.32" />
-        <DropShadowEffect x:Key="HeroShadowEffect" po:Freeze="True"
-                          Color="#000000" BlurRadius="24" ShadowDepth="6" Opacity="0.32" />
-        <DropShadowEffect x:Key="MetricCardShadowEffect" po:Freeze="True"
-                          Color="#000000" BlurRadius="18" ShadowDepth="4" Opacity="0.26" />
-        <DropShadowEffect x:Key="TooltipShadowEffect" po:Freeze="True"
-                          Color="#000000" BlurRadius="14" ShadowDepth="4" Opacity="0.45" />
-        <DropShadowEffect x:Key="ArtworkShadowDefault" po:Freeze="True"
-                          Color="#000000" BlurRadius="16" ShadowDepth="5" Opacity="0.45" />
-        <DropShadowEffect x:Key="ArtworkShadowCharging" po:Freeze="True"
-                          Color="#5EEAD4" BlurRadius="22" ShadowDepth="0" Opacity="0.48" />
-        <DropShadowEffect x:Key="ArtworkShadowInactive" po:Freeze="True"
-                          Color="#000000" BlurRadius="10" ShadowDepth="3" Opacity="0.22" />
-        <DropShadowEffect x:Key="DetailArtworkShadowDefault" po:Freeze="True"
-                          Color="#000000" BlurRadius="18" ShadowDepth="6" Opacity="0.48" />
-        <DropShadowEffect x:Key="DetailArtworkShadowCharging" po:Freeze="True"
-                          Color="#5EEAD4" BlurRadius="24" ShadowDepth="0" Opacity="0.50" />
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <!-- Active Fluent 2 theme dictionary (swapped live by ThemeManager) -->
+                <ResourceDictionary Source="pack://application:,,,/ShowAllBatteries;component/Themes/FluentDark.xaml" />
+            </ResourceDictionary.MergedDictionaries>
 
-        <!-- Shared frozen radial glow & spotlight brushes -->
-        <RadialGradientBrush x:Key="ChargingHaloBrush" po:Freeze="True"
-                             GradientOrigin="0.5,0.5" Center="0.5,0.5" RadiusX="0.5" RadiusY="0.5">
-            <GradientStop Color="#5234D399" Offset="0.0" />
-            <GradientStop Color="#2834D399" Offset="0.48" />
-            <GradientStop Color="#0034D399" Offset="1.0" />
-        </RadialGradientBrush>
-        <RadialGradientBrush x:Key="CardSpotlightBrush" po:Freeze="True">
-            <GradientStop Color="#16FFFFFF" Offset="0.0" />
-            <GradientStop Color="#00FFFFFF" Offset="1.0" />
-        </RadialGradientBrush>
-        <RadialGradientBrush x:Key="DetailSpotlightBrush" po:Freeze="True">
-            <GradientStop Color="#18FFFFFF" Offset="0.0" />
-            <GradientStop Color="#00FFFFFF" Offset="1.0" />
-        </RadialGradientBrush>
+            <!-- Shared singleton converters (zero per-card converter allocations) -->
+            <conv:DeviceImageMultiConverter x:Key="SharedDeviceImageConverter" />
+            <conv:BoolToVisibilityConverter x:Key="SharedBoolToVis" />
+            <conv:BoolToVisibilityConverter x:Key="SharedInvBoolToVis" Invert="True" />
+            <conv:NullToVisibilityConverter x:Key="SharedNullToVis" />
+            <conv:NullToVisibilityConverter x:Key="SharedInvNullToVis" Invert="True" />
+            <conv:DeviceStateBrushConverter x:Key="SharedStateBrush" />
+            <conv:DeviceDotBrushConverter x:Key="SharedDotBrush" />
+            <conv:BatteryHealthBrushConverter x:Key="SharedHealthBrush" />
+            <conv:BatteryHealthBadgeBackgroundConverter x:Key="SharedHealthBadgeBg" />
+            <conv:BatteryHealthBadgeBorderConverter x:Key="SharedHealthBadgeBorder" />
+            <conv:PercentToWidthMultiConverter x:Key="SharedPercentToWidth" />
 
-        <!-- Shared DeviceCardControl Styles (parsed once at app level, zero per-card Style/Trigger allocation) -->
-        <BitmapCache x:Key="SharedCardBitmapCache" EnableClearType="False" RenderAtScale="1" SnapsToDevicePixels="True" />
+            <!-- Shared non-themed DeviceCardControl Tooltip Styles (color styles live pre-frozen inside FluentDark/FluentLight.xaml) -->
+            <Style x:Key="DeviceCardStateSubtitleStyle" TargetType="Border">
+                <Setter Property="ToolTip" Value="{Binding EffectiveBatteryTooltip}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChargingState}" Value="True">
+                        <Setter Property="ToolTip" Value="{Binding ChargingEtaTooltip}" />
+                        <Setter Property="Cursor" Value="Help" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
 
-        <Style x:Key="DeviceCardShadowLayerStyle" TargetType="Border">
-            <Setter Property="Effect" Value="{StaticResource CardShadowEffect}" />
-            <Style.Triggers>
-                <!-- Only allocate offscreen GPU BitmapCache on charging cards whose halo animates -->
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="CacheMode" Value="{StaticResource SharedCardBitmapCache}" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+            <Style x:Key="DeviceCardBatteryTooltipStyle" TargetType="StackPanel">
+                <Setter Property="ToolTip" Value="{Binding EffectiveBatteryTooltip}" />
+                <Style.Triggers>
+                    <DataTrigger Binding="{Binding IsChargingState}" Value="True">
+                        <Setter Property="ToolTip" Value="{Binding ChargingEtaTooltip}" />
+                    </DataTrigger>
+                </Style.Triggers>
+            </Style>
 
-        <Style x:Key="DeviceCardSurfaceStyle" TargetType="Border">
-            <Setter Property="Background" Value="#22262E" />
-            <Setter Property="BorderBrush" Value="#2E333F" />
-            <Style.Triggers>
-                <Trigger Property="IsMouseOver" Value="True">
-                    <Setter Property="Background" Value="#272C36" />
-                    <Setter Property="BorderBrush" Value="#465064" />
-                </Trigger>
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="BorderBrush" Value="#2E6B58" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsInactive}" Value="True">
-                    <Setter Property="Background" Value="#1C1F26" />
-                    <Setter Property="BorderBrush" Value="#262A34" />
-                </DataTrigger>
-                <MultiDataTrigger>
-                    <MultiDataTrigger.Conditions>
-                        <Condition Binding="{Binding IsInactive}" Value="True" />
-                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
-                    </MultiDataTrigger.Conditions>
-                    <Setter Property="Background" Value="#222630" />
-                    <Setter Property="BorderBrush" Value="#3A4252" />
-                </MultiDataTrigger>
-            </Style.Triggers>
-        </Style>
+            <!-- Sleek Fluent 2 ScrollBar -->
+            <Style TargetType="ScrollBar">
+                <Setter Property="Width" Value="8" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ScrollBar">
+                            <Grid Background="Transparent" Margin="2,6">
+                                <Track x:Name="PART_Track" IsDirectionReversed="True">
+                                    <Track.Thumb>
+                                        <Thumb>
+                                            <Thumb.Template>
+                                                <ControlTemplate TargetType="Thumb">
+                                                    <Border Background="{DynamicResource ScrollBarThumbBrush}" CornerRadius="3" />
+                                                </ControlTemplate>
+                                            </Thumb.Template>
+                                        </Thumb>
+                                    </Track.Thumb>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <Style x:Key="DeviceCardArtworkStyle" TargetType="Image">
-            <Setter Property="Opacity" Value="1.0" />
-            <Setter Property="Effect" Value="{StaticResource ArtworkShadowDefault}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="Effect" Value="{StaticResource ArtworkShadowCharging}" />
-                    <Setter Property="CacheMode" Value="{StaticResource SharedCardBitmapCache}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsInactive}" Value="True">
-                    <Setter Property="Opacity" Value="0.46" />
-                    <Setter Property="Effect" Value="{StaticResource ArtworkShadowInactive}" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+            <!-- Fluent 2 ToolTip -->
+            <Style TargetType="ToolTip">
+                <Setter Property="Background" Value="{DynamicResource ToolTipBgBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ToolTipBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="10,6" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="HasDropShadow" Value="True" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToolTip">
+                            <Border Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}">
+                                <Border.Effect>
+                                    <DynamicResource ResourceKey="TooltipShadowEffect" />
+                                </Border.Effect>
+                                <ContentPresenter />
+                            </Border>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <Style x:Key="DeviceCardNameStyle" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#F1F5FB" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsInactive}" Value="True">
-                    <Setter Property="Foreground" Value="#8891A3" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+            <!-- Fluent 2 Standard Control Button -->
+            <Style x:Key="HeaderActionButton" TargetType="Button">
+                <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="12,6" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="BtnBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
+                                    <Setter TargetName="BtnBorder" Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource ControlFillPressedBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.45" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <Style x:Key="DeviceCardStateSubtitleStyle" TargetType="Border">
-            <Setter Property="ToolTip" Value="{Binding StatusDetail}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="ToolTip" Value="{Binding ChargingEtaTooltip}" />
-                    <Setter Property="Cursor" Value="Help" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+            <!-- Fluent 2 ToggleButton for Preview States -->
+            <Style x:Key="HeaderToggleButton" TargetType="ToggleButton">
+                <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+                <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Padding" Value="12,6" />
+                <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+                <Setter Property="FontSize" Value="12.5" />
+                <Setter Property="FontWeight" Value="Medium" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ToggleButton">
+                            <Border x:Name="BtnBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
+                                    <Setter TargetName="BtnBorder" Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsChecked" Value="True">
+                                    <Setter TargetName="BtnBorder" Property="Background" Value="{DynamicResource AccentSoftBgBrush}" />
+                                    <Setter TargetName="BtnBorder" Property="BorderBrush" Value="{DynamicResource AccentSoftBorderBrush}" />
+                                    <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <Style x:Key="DeviceCardStatusPillStyle" TargetType="Border">
-            <Setter Property="Background" Value="#171A20" />
-            <Setter Property="BorderBrush" Value="#2B303B" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="Background" Value="#14231E" />
-                    <Setter Property="BorderBrush" Value="#275B4B" />
-                    <Setter Property="ToolTip" Value="{Binding ChargingEtaTooltip}" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsInactive}" Value="True">
-                    <Setter Property="Background" Value="#16181E" />
-                    <Setter Property="BorderBrush" Value="#232730" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+            <!-- Windows 11 Title Bar Chrome Icon Button (Back, Pane Toggle) -->
+            <Style x:Key="TitleBarIconButtonStyle" TargetType="Button">
+                <Setter Property="Width" Value="36" />
+                <Setter Property="Height" Value="32" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="ChromeBg"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="4">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="ChromeBg" Property="Background" Value="{DynamicResource SubtleFillHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="ChromeBg" Property="Background" Value="{DynamicResource SubtleFillPressedBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsEnabled" Value="False">
+                                    <Setter Property="Opacity" Value="0.32" />
+                                    <Setter Property="Cursor" Value="Arrow" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <Style x:Key="DeviceCardBatteryTooltipStyle" TargetType="StackPanel">
-            <Setter Property="ToolTip" Value="{Binding StatusDetail}" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="ToolTip" Value="{Binding ChargingEtaTooltip}" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
+            <!-- Windows 11 Window Caption Button (Minimize / Maximize) -->
+            <Style x:Key="TitleBarCaptionButtonStyle" TargetType="Button">
+                <Setter Property="Width" Value="46" />
+                <Setter Property="Height" Value="44" />
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="WindowChrome.IsHitTestVisibleInChrome" Value="True" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="CapBg" Background="{TemplateBinding Background}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="CapBg" Property="Background" Value="{DynamicResource SubtleFillHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="CapBg" Property="Background" Value="{DynamicResource SubtleFillPressedBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <Style x:Key="DeviceCardBatteryPercentStyle" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#E6ECF7" />
-            <Style.Triggers>
-                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                    <Setter Property="Foreground" Value="#5EEAD4" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsLowBattery}" Value="True">
-                    <Setter Property="Foreground" Value="#F5A623" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsCriticalBattery}" Value="True">
-                    <Setter Property="Foreground" Value="#EF4444" />
-                </DataTrigger>
-                <DataTrigger Binding="{Binding IsInactive}" Value="True">
-                    <Setter Property="Foreground" Value="#646D7E" />
-                </DataTrigger>
-            </Style.Triggers>
-        </Style>
-        <!-- Sleek dark minimalist ScrollBar for 5+ device grids -->
-        <Style TargetType="ScrollBar">
-            <Setter Property="Width" Value="8" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ScrollBar">
-                        <Grid Background="Transparent" Margin="2,6">
-                            <Track x:Name="PART_Track" IsDirectionReversed="True">
-                                <Track.Thumb>
-                                    <Thumb>
-                                        <Thumb.Template>
-                                            <ControlTemplate TargetType="Thumb">
-                                                <Border Background="#343B4B" CornerRadius="4" />
-                                            </ControlTemplate>
-                                        </Thumb.Template>
-                                    </Thumb>
-                                </Track.Thumb>
-                            </Track>
-                        </Grid>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+            <!-- Windows 11 Window Close Caption Button -->
+            <Style x:Key="TitleBarCloseButtonStyle" TargetType="Button" BasedOn="{StaticResource TitleBarCaptionButtonStyle}">
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="CapBg" Background="{TemplateBinding Background}">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="CapBg" Property="Background" Value="{DynamicResource CloseHoverBgBrush}" />
+                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="CapBg" Property="Background" Value="#B22518" />
+                                    <Setter Property="Foreground" Value="#FFFFFF" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
 
-        <!-- Sleek dark tooltip style for Charging ETA & Connection details -->
-        <Style TargetType="ToolTip">
-            <Setter Property="Background" Value="#12151B" />
-            <Setter Property="Foreground" Value="#EDF2FA" />
-            <Setter Property="BorderBrush" Value="#363E4E" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="10,6" />
-            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
-            <Setter Property="FontSize" Value="12" />
-            <Setter Property="HasDropShadow" Value="True" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ToolTip">
-                        <Border Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="8"
-                                Padding="{TemplateBinding Padding}">
-                            <Border.Effect>
-                                <StaticResource ResourceKey="TooltipShadowEffect" />
-                            </Border.Effect>
-                            <ContentPresenter />
-                        </Border>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Minimalist dark pill button -->
-        <Style x:Key="HeaderActionButton" TargetType="Button">
-            <Setter Property="Background" Value="#232730" />
-            <Setter Property="Foreground" Value="#D4DCEB" />
-            <Setter Property="BorderBrush" Value="#323846" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="12,6" />
-            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="BtnBorder"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="10"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="BtnBorder" Property="Background" Value="#2D3340" />
-                                <Setter TargetName="BtnBorder" Property="BorderBrush" Value="#454E61" />
-                            </Trigger>
-                            <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="BtnBorder" Property="Background" Value="#1E222A" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-
-        <!-- Minimalist ToggleButton for Preview States -->
-        <Style x:Key="HeaderToggleButton" TargetType="ToggleButton">
-            <Setter Property="Background" Value="#232730" />
-            <Setter Property="Foreground" Value="#9AA5B8" />
-            <Setter Property="BorderBrush" Value="#323846" />
-            <Setter Property="BorderThickness" Value="1" />
-            <Setter Property="Padding" Value="12,6" />
-            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
-            <Setter Property="FontSize" Value="12.5" />
-            <Setter Property="FontWeight" Value="Medium" />
-            <Setter Property="Cursor" Value="Hand" />
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="ToggleButton">
-                        <Border x:Name="BtnBorder"
-                                Background="{TemplateBinding Background}"
-                                BorderBrush="{TemplateBinding BorderBrush}"
-                                BorderThickness="{TemplateBinding BorderThickness}"
-                                CornerRadius="10"
-                                Padding="{TemplateBinding Padding}">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="BtnBorder" Property="Background" Value="#2D3340" />
-                            </Trigger>
-                            <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="BtnBorder" Property="Background" Value="#18342C" />
-                                <Setter TargetName="BtnBorder" Property="BorderBrush" Value="#2F7A63" />
-                                <Setter Property="Foreground" Value="#5EEAD4" />
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
+            <!-- Windows 11 NavigationView Rail Item Button -->
+            <Style x:Key="FluentNavItemButtonStyle" TargetType="Button">
+                <Setter Property="Background" Value="Transparent" />
+                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                <Setter Property="BorderThickness" Value="0" />
+                <Setter Property="Padding" Value="10,8" />
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="Cursor" Value="Hand" />
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="NavBg"
+                                    Background="{TemplateBinding Background}"
+                                    CornerRadius="5"
+                                    Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="Center" />
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="NavBg" Property="Background" Value="{DynamicResource SubtleFillHoverBrush}" />
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="NavBg" Property="Background" Value="{DynamicResource SubtleFillPressedBrush}" />
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+        </ResourceDictionary>
     </Application.Resources>
 </Application>

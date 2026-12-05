@@ -1,0 +1,299 @@
+<Window x:Class="ShowAllBatteries.Controls.TrayFlyoutWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:controls="clr-namespace:ShowAllBatteries.Controls"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="Transparent"
+        Topmost="True"
+        ShowInTaskbar="False"
+        ResizeMode="NoResize"
+        SizeToContent="Height"
+        Width="360"
+        MaxHeight="490"
+        SnapsToDevicePixels="True"
+        UseLayoutRounding="True"
+        TextOptions.TextFormattingMode="Ideal"
+        TextOptions.TextRenderingMode="Grayscale"
+        Deactivated="Window_Deactivated"
+        PreviewKeyDown="Window_PreviewKeyDown">
+
+    <Window.Resources>
+        <!-- Minimalist Fluent Icon Button for Bottom Action Strip -->
+        <Style x:Key="FlyoutIconButton" TargetType="Button">
+            <Setter Property="Width" Value="34" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="ToolTipService.InitialShowDelay" Value="220" />
+            <Setter Property="ToolTipService.Placement" Value="Top" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bg"
+                                CornerRadius="6"
+                                Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource SubtleFillHoverBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bg" Property="Background" Value="{DynamicResource SubtleFillPressedBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.4" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Fluent 2 Device Row Surface Style -->
+        <Style x:Key="FlyoutDeviceRowStyle" TargetType="Border">
+            <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource CardBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="8" />
+            <Setter Property="Padding" Value="10,9" />
+            <Setter Property="Margin" Value="0,0,0,6" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundHoverBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardBorderHoverBrush}" />
+                </Trigger>
+                <DataTrigger Binding="{Binding IsChargingState}" Value="True">
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardBorderChargingBrush}" />
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Resources>
+
+    <!-- Stationary Right-Edge Clipped Host: card slides smoothly in/out from the right without bleeding onto adjacent monitors -->
+    <Grid ClipToBounds="True">
+        <Grid x:Name="SlideHost" Margin="16,14,12,12">
+            <Grid.RenderTransform>
+                <TranslateTransform x:Name="FlyoutSlideTransform" X="0" />
+            </Grid.RenderTransform>
+
+            <!-- Decoupled Soft Elevation Shadow -->
+            <Border CornerRadius="10"
+                    Background="{DynamicResource FlyoutSolidBrush}"
+                    IsHitTestVisible="False">
+                <Border.Effect>
+                    <DynamicResource ResourceKey="HeroShadowEffect" />
+                </Border.Effect>
+            </Border>
+
+            <!-- Main Translucent Fluent Card -->
+            <Border x:Name="RootSurface"
+                    CornerRadius="10"
+                    Background="{DynamicResource FlyoutTintBrush}"
+                    BorderBrush="{DynamicResource FlyoutBorderBrush}"
+                    BorderThickness="1"
+                    ClipToBounds="True">
+                <Grid x:Name="RootGrid">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*" />
+                        <RowDefinition Height="Auto" />
+                    </Grid.RowDefinitions>
+
+                    <!-- Connected Devices Front & Center (No Redundant App Title or Count Header) -->
+                    <ScrollViewer Grid.Row="0"
+                                  MaxHeight="370"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  Padding="10,10,10,4">
+                        <Grid>
+                            <ItemsControl x:Name="FlyoutDevicesList">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Style="{StaticResource FlyoutDeviceRowStyle}"
+                                                MouseLeftButtonUp="DeviceRow_MouseLeftButtonUp">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="36" />
+                                                    <ColumnDefinition Width="10" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+
+                                                <!-- Unboxed Device Artwork -->
+                                                <Image Grid.Column="0"
+                                                       MaxWidth="34" MaxHeight="34"
+                                                       Stretch="Uniform"
+                                                       HorizontalAlignment="Center"
+                                                       VerticalAlignment="Center"
+                                                       RenderOptions.BitmapScalingMode="HighQuality">
+                                                    <Image.Source>
+                                                        <MultiBinding Converter="{StaticResource SharedDeviceImageConverter}">
+                                                            <Binding Path="IconKey" />
+                                                            <Binding Path="IsInactive" />
+                                                            <Binding Path="IsChargingState" />
+                                                        </MultiBinding>
+                                                    </Image.Source>
+                                                </Image>
+
+                                                <!-- Name & Live Status/ETA -->
+                                                <StackPanel Grid.Column="2" VerticalAlignment="Center" Margin="0,0,10,0">
+                                                    <TextBlock Text="{Binding Name}"
+                                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                               FontSize="13"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                                               TextTrimming="CharacterEllipsis" />
+                                                    <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                                                        <Ellipse Width="5.5" Height="5.5"
+                                                                 Margin="0,0,5,0"
+                                                                 VerticalAlignment="Center"
+                                                                 Fill="{Binding State, Converter={StaticResource SharedDotBrush}}" />
+                                                        <TextBlock Text="{Binding FlyoutSubtitleText}"
+                                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                                   FontSize="11.5"
+                                                                   TextTrimming="CharacterEllipsis">
+                                                            <TextBlock.Style>
+                                                                <Style TargetType="TextBlock">
+                                                                    <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                                    <Style.Triggers>
+                                                                        <DataTrigger Binding="{Binding IsChargingState}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource ChargingAccentBrush}" />
+                                                                        </DataTrigger>
+                                                                    </Style.Triggers>
+                                                                </Style>
+                                                            </TextBlock.Style>
+                                                        </TextBlock>
+                                                    </StackPanel>
+                                                </StackPanel>
+
+                                                <!-- Battery Meter + Percent -->
+                                                <StackPanel Grid.Column="3" Orientation="Horizontal" VerticalAlignment="Center">
+                                                    <controls:BatteryMeterControl BatteryPercent="{Binding BatteryPercent}"
+                                                                                  IsCharging="{Binding IsChargingState}"
+                                                                                  IsInactive="{Binding IsInactive}"
+                                                                                  VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding BatteryDisplayText}"
+                                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                               FontSize="13"
+                                                               FontWeight="SemiBold"
+                                                               MinWidth="36"
+                                                               TextAlignment="Right"
+                                                               Margin="6,0,0,0"
+                                                               VerticalAlignment="Center"
+                                                               Style="{DynamicResource DeviceCardBatteryPercentStyle}" />
+                                                </StackPanel>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+
+                            <!-- Minimal Empty State -->
+                            <StackPanel x:Name="FlyoutEmptyState"
+                                        Margin="12,24,12,24"
+                                        HorizontalAlignment="Center"
+                                        Visibility="Collapsed">
+                                <TextBlock Text="No wireless devices connected"
+                                           FontFamily="Segoe UI Variable Display, Segoe UI"
+                                           FontSize="13"
+                                           FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextSecondaryBrush}"
+                                           HorizontalAlignment="Center" />
+                                <TextBlock Text="Connect a receiver or Bluetooth device to monitor its battery."
+                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                           FontSize="11.5"
+                                           Foreground="{DynamicResource TextTertiaryBrush}"
+                                           TextAlignment="Center"
+                                           TextWrapping="Wrap"
+                                           Margin="0,4,0,0" />
+                            </StackPanel>
+                        </Grid>
+                    </ScrollViewer>
+
+                    <!-- Clean Icon-Only Bottom Action Bar (Dashboard, Refresh, Settings — Hover for Tooltips) -->
+                    <Border Grid.Row="1"
+                            Padding="8,5"
+                            Background="{DynamicResource FlyoutFooterBgBrush}"
+                            BorderBrush="{DynamicResource DividerBrush}"
+                            BorderThickness="0,1,0,0"
+                            CornerRadius="0,0,9,9">
+                        <Grid>
+                            <!-- Left: Dashboard Layout Icon -->
+                            <Button x:Name="OpenDashboardButton"
+                                    HorizontalAlignment="Left"
+                                    Style="{StaticResource FlyoutIconButton}"
+                                    ToolTip="Open Dashboard"
+                                    Click="OpenDashboardButton_Click">
+                                <Viewbox Width="15" Height="15">
+                                    <Canvas Width="16" Height="16">
+                                        <!-- Asymmetric 4-panel Dashboard Layout icon -->
+                                        <Rectangle Canvas.Left="1.5" Canvas.Top="1.5" Width="5.6" Height="7.6" RadiusX="1.4" RadiusY="1.4"
+                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                   StrokeThickness="1.45" Fill="Transparent" />
+                                        <Rectangle Canvas.Left="1.5" Canvas.Top="11.1" Width="5.6" Height="3.4" RadiusX="1.2" RadiusY="1.2"
+                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                   StrokeThickness="1.45" Fill="Transparent" />
+                                        <Rectangle Canvas.Left="8.9" Canvas.Top="1.5" Width="5.6" Height="3.4" RadiusX="1.2" RadiusY="1.2"
+                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                   StrokeThickness="1.45" Fill="Transparent" />
+                                        <Rectangle Canvas.Left="8.9" Canvas.Top="6.9" Width="5.6" Height="7.6" RadiusX="1.4" RadiusY="1.4"
+                                                   Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                   StrokeThickness="1.45" Fill="Transparent" />
+                                    </Canvas>
+                                </Viewbox>
+                            </Button>
+
+                            <!-- Right (Inline): Refresh & Settings Icons -->
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                <Button x:Name="RefreshIconButton"
+                                        Style="{StaticResource FlyoutIconButton}"
+                                        ToolTip="Refresh"
+                                        Margin="0,0,2,0"
+                                        Click="RefreshIconButton_Click">
+                                    <Viewbox Width="15" Height="15">
+                                        <Canvas Width="16" Height="16">
+                                            <Path Data="M13.2,8 A5.2,5.2 0 1 1 11.4,4.1"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.55"
+                                                  StrokeStartLineCap="Round"
+                                                  StrokeEndLineCap="Round"
+                                                  Fill="Transparent" />
+                                            <Path Data="M11.6,1.8 L12.0,4.6 L9.2,4.8"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.55"
+                                                  StrokeStartLineCap="Round"
+                                                  StrokeEndLineCap="Round"
+                                                  StrokeLineJoin="Round"
+                                                  Fill="Transparent" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Button>
+
+                                <Button x:Name="SettingsIconButton"
+                                        Style="{StaticResource FlyoutIconButton}"
+                                        ToolTip="Settings"
+                                        Click="SettingsIconButton_Click">
+                                    <Viewbox Width="15" Height="15">
+                                        <Canvas Width="24" Height="24">
+                                            <Path Data="M12,15 A3,3 0 1 0 12,9 A3,3 0 1 0 12,15 Z M19.4,15 A1.65,1.65 0 0 0 19.73,16.82 L19.79,16.88 A2,2 0 1 1 16.96,19.71 L16.9,19.65 A1.65,1.65 0 0 0 15.08,19.32 A1.65,1.65 0 0 0 14.08,20.83 L14.08,21 A2,2 0 1 1 10.08,21 L10.08,20.91 A1.65,1.65 0 0 0 9,19.4 A1.65,1.65 0 0 0 7.18,19.73 L7.12,19.79 A2,2 0 1 1 4.29,16.96 L4.35,16.9 A1.65,1.65 0 0 0 4.68,15.08 A1.65,1.65 0 0 0 3.17,14.08 L3,14.08 A2,2 0 1 1 3,10.08 L3.09,10.08 A1.65,1.65 0 0 0 4.6,9 A1.65,1.65 0 0 0 4.27,7.18 L4.21,7.12 A2,2 0 1 1 7.04,4.29 L7.1,4.35 A1.65,1.65 0 0 0 8.92,4.68 L9,4.68 A1.65,1.65 0 0 0 10,3.17 L10,3 A2,2 0 1 1 14,3 L14,3.09 A1.65,1.65 0 0 0 15,4.6 A1.65,1.65 0 0 0 16.82,4.27 L16.88,4.21 A2,2 0 1 1 19.71,7.04 L19.65,7.1 A1.65,1.65 0 0 0 19.32,8.92 L19.32,9 A1.65,1.65 0 0 0 20.83,10 L21,10 A2,2 0 1 1 21,14 L20.91,14 A1.65,1.65 0 0 0 19.4,15 Z"
+                                                  Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                  StrokeThickness="1.75"
+                                                  StrokeLineJoin="Round"
+                                                  Fill="Transparent" />
+                                        </Canvas>
+                                    </Viewbox>
+                                </Button>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
+                </Grid>
+            </Border>
+        </Grid>
+    </Grid>
+</Window>

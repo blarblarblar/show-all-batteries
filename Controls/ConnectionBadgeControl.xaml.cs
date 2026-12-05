@@ -1,18 +1,20 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using ShowAllBatteries.Models;
+using ShowAllBatteries.Services;
 using Color = System.Windows.Media.Color;
 using Pen = System.Windows.Media.Pen;
 using Point = System.Windows.Point;
 using Image = System.Windows.Controls.Image;
-using ShowAllBatteries.Models;
 
 namespace ShowAllBatteries.Controls;
 
 /// <summary>
-/// Lightweight, zero-BAML vector connection badge using shared frozen DrawingImages.
+/// Lightweight, zero-BAML, zero-ControlTemplate vector connection badge using shared frozen DrawingImages
+/// for both Dark and Light Windows 11 themes.
 /// </summary>
-public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
+public sealed class ConnectionBadgeControl : Grid
 {
     public static readonly DependencyProperty ConnectionTypeProperty =
         DependencyProperty.Register(nameof(ConnectionType), typeof(ConnectionType), typeof(ConnectionBadgeControl),
@@ -63,15 +65,21 @@ public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
         return pen;
     }
 
-    private static readonly SolidColorBrush ActiveFg = FrozenBrush(0xC2, 0xCC, 0xDC);
-    private static readonly SolidColorBrush InactiveFg = FrozenBrush(0x5E, 0x67, 0x78);
-    private static readonly SolidColorBrush BoltAccent = FrozenBrush(0x38, 0xBD, 0xF8);
-    private static readonly SolidColorBrush UnifyingAccent = FrozenBrush(0xF9, 0x73, 0x16);
-    private static readonly SolidColorBrush RazerAccent = FrozenBrush(0x44, 0xD6, 0x2C);
-    private static readonly SolidColorBrush KeychronAccent = FrozenBrush(0xF4, 0x3F, 0x5E);
-    private static readonly SolidColorBrush BluetoothAccent = FrozenBrush(0x60, 0xA5, 0xFA);
+    private static readonly SolidColorBrush ActiveFgDark = FrozenBrush(0xC2, 0xCC, 0xDC);
+    private static readonly SolidColorBrush InactiveFgDark = FrozenBrush(0x5E, 0x67, 0x78);
+    private static readonly SolidColorBrush ActiveFgLight = FrozenBrush(0x46, 0x50, 0x61);
+    private static readonly SolidColorBrush InactiveFgLight = FrozenBrush(0x98, 0xA2, 0xB3);
 
-    private static readonly Dictionary<(ConnectionType, bool), DrawingImage> IconCache = BuildIconCache();
+    private static readonly SolidColorBrush BoltAccent = FrozenBrush(0x02, 0x84, 0xC7);
+    private static readonly SolidColorBrush BoltAccentDark = FrozenBrush(0x38, 0xBD, 0xF8);
+    private static readonly SolidColorBrush UnifyingAccent = FrozenBrush(0xEA, 0x58, 0x0C);
+    private static readonly SolidColorBrush RazerAccent = FrozenBrush(0x22, 0xB5, 0x1A);
+    private static readonly SolidColorBrush RazerAccentDark = FrozenBrush(0x44, 0xD6, 0x2C);
+    private static readonly SolidColorBrush KeychronAccent = FrozenBrush(0xE1, 0x1D, 0x48);
+    private static readonly SolidColorBrush BluetoothAccent = FrozenBrush(0x00, 0x67, 0xC0);
+    private static readonly SolidColorBrush BluetoothAccentDark = FrozenBrush(0x60, 0xA5, 0xFA);
+
+    private static readonly Dictionary<(ConnectionType, bool, bool), DrawingImage> IconCache = BuildIconCache();
 
     private readonly Image _badgeIcon;
 
@@ -92,9 +100,11 @@ public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
             VerticalAlignment = VerticalAlignment.Center
         };
 
-        Content = _badgeIcon;
+        Children.Add(_badgeIcon);
         UpdateVisual();
     }
+
+    public void RefreshVisual() => UpdateVisual();
 
     private static void OnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
@@ -104,9 +114,10 @@ public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
     private void UpdateVisual()
     {
         bool inactive = IsInactive;
-        _badgeIcon.Source = IconCache.TryGetValue((ConnectionType, inactive), out var img)
+        bool light = ThemeManager.IsLightTheme;
+        _badgeIcon.Source = IconCache.TryGetValue((ConnectionType, inactive, light), out var img)
             ? img
-            : IconCache[(ConnectionType.WirelessReceiver, inactive)];
+            : IconCache[(ConnectionType.WirelessReceiver, inactive, light)];
 
         double size = ConnectionType == ConnectionType.Bluetooth ? 16 : 18;
         _badgeIcon.Width = size;
@@ -115,30 +126,35 @@ public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
         ToolTip = string.IsNullOrWhiteSpace(ConnectionLabel) ? ConnectionType.ToString() : $"Connected via {ConnectionLabel}";
     }
 
-    private static Dictionary<(ConnectionType, bool), DrawingImage> BuildIconCache()
+    private static Dictionary<(ConnectionType, bool, bool), DrawingImage> BuildIconCache()
     {
-        var cache = new Dictionary<(ConnectionType, bool), DrawingImage>(14);
+        var cache = new Dictionary<(ConnectionType, bool, bool), DrawingImage>(28);
         foreach (ConnectionType ct in Enum.GetValues<ConnectionType>())
         {
-            cache[(ct, false)] = CreateIcon(ct, ActiveFg);
-            cache[(ct, true)] = CreateIcon(ct, InactiveFg);
+            cache[(ct, false, false)] = CreateIcon(ct, ActiveFgDark, light: false);
+            cache[(ct, true, false)] = CreateIcon(ct, InactiveFgDark, light: false);
+            cache[(ct, false, true)] = CreateIcon(ct, ActiveFgLight, light: true);
+            cache[(ct, true, true)] = CreateIcon(ct, InactiveFgLight, light: true);
         }
         return cache;
     }
 
-    private static DrawingImage CreateIcon(ConnectionType type, SolidColorBrush fg)
+    private static DrawingImage CreateIcon(ConnectionType type, SolidColorBrush fg, bool light)
     {
         var group = new DrawingGroup();
         group.Children.Add(new GeometryDrawing(System.Windows.Media.Brushes.Transparent, null, new RectangleGeometry(new Rect(0, 0, 24, 24))));
 
         var stroke18 = FrozenPen(fg, 1.8, PenLineCap.Round, PenLineJoin.Round);
+        var boltBrush = light ? BoltAccent : BoltAccentDark;
+        var razerBrush = light ? RazerAccent : RazerAccentDark;
+        var btBrush = light ? BluetoothAccent : BluetoothAccentDark;
 
         switch (type)
         {
             case ConnectionType.LogiBolt:
                 group.Children.Add(new GeometryDrawing(null, stroke18, new RectangleGeometry(new Rect(4, 2, 16, 16), 4, 4)));
                 group.Children.Add(new GeometryDrawing(fg, null, new RectangleGeometry(new Rect(8, 18, 8, 4), 1.2, 1.2)));
-                group.Children.Add(new GeometryDrawing(BoltAccent, null, Geometry.Parse("M13.2,5.2 L8.8,10.8 L11.8,10.8 L10.8,14.8 L15.2,9.2 L12.2,9.2 Z")));
+                group.Children.Add(new GeometryDrawing(boltBrush, null, Geometry.Parse("M13.2,5.2 L8.8,10.8 L11.8,10.8 L10.8,14.8 L15.2,9.2 L12.2,9.2 Z")));
                 break;
 
             case ConnectionType.LogiUnifying:
@@ -149,11 +165,11 @@ public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
                 break;
 
             case ConnectionType.RazerHyperPolling:
-                var razerPen = FrozenPen(RazerAccent, 1.8, PenLineCap.Round, PenLineJoin.Round);
+                var razerPen = FrozenPen(razerBrush, 1.8, PenLineCap.Round, PenLineJoin.Round);
                 group.Children.Add(new GeometryDrawing(null, razerPen, Geometry.Parse("M7.5,7.2 A6.8,6.8 0 0 1 16.5,7.2")));
                 group.Children.Add(new GeometryDrawing(null, razerPen, Geometry.Parse("M9.8,9.8 A3.6,3.6 0 0 1 14.2,9.8")));
                 group.Children.Add(new GeometryDrawing(null, stroke18, Geometry.Parse("M5.5,19.5 L7.5,12.5 L16.5,12.5 L18.5,19.5 Z")));
-                group.Children.Add(new GeometryDrawing(RazerAccent, null, new EllipseGeometry(new Point(12.0, 16.4), 1.2, 1.2)));
+                group.Children.Add(new GeometryDrawing(razerBrush, null, new EllipseGeometry(new Point(12.0, 16.4), 1.2, 1.2)));
                 break;
 
             case ConnectionType.KeychronUltraLink:
@@ -165,7 +181,7 @@ public sealed class ConnectionBadgeControl : System.Windows.Controls.UserControl
                 break;
 
             case ConnectionType.Bluetooth:
-                group.Children.Add(new GeometryDrawing(null, FrozenPen(BluetoothAccent, 2.1, PenLineCap.Round, PenLineJoin.Round),
+                group.Children.Add(new GeometryDrawing(null, FrozenPen(btBrush, 2.1, PenLineCap.Round, PenLineJoin.Round),
                     Geometry.Parse("M7,7 L17,17 L12,21.5 L12,2.5 L17,7 L7,17")));
                 break;
 

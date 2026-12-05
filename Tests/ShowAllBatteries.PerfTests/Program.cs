@@ -84,11 +84,13 @@ internal static class Program
         RunTest(results, "5. GPU Hygiene & Adaptive Background Polling (15 Dev / 5 Chg)", TestGpuHygieneAndAdaptivePolling);
         RunTest(results, "6. Tray Restore / Window Open Latency < 50ms", TestWindowOpenAndTrayRestoreLatency);
         RunTest(results, "7. Steady-State Memory Stability (20 Polls + 15 Detail Cycles)", TestSteadyStateMemoryStability);
+        RunTest(results, "8. Settings Persistence, Dynamic Tray Icon, Flyout & Alert Gates", TestSettingsFlyoutAndAlerts);
+        RunTest(results, "9. Battery History Persistence, Discharge ETA & Chart Ranges", TestBatteryHistoryAndDischargeEta);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "8. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "9. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "10. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "11. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
@@ -454,6 +456,191 @@ internal static class Program
         finally
         {
             win.CloseForTest();
+        }
+    }
+
+    private static string TestSettingsFlyoutAndAlerts()
+    {
+        // 1. Settings JSON round-trip & normalization
+        string tempSettingsPath = Path.Combine(Path.GetTempPath(), $"sab_settings_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var svc = new SettingsService(tempSettingsPath);
+            var custom = new AppSettings
+            {
+                DynamicTrayIconEnabled = true,
+                LowBatteryNoticesEnabled = true,
+                GentleThresholdPercent = 30,
+                CriticalThresholdPercent = 12,
+                GentleCooldownMinutes = 30,
+                CriticalCooldownMinutes = 5,
+                FullChargeNoticesEnabled = true,
+                FullChargeTargetPercent = 85,
+                SuppressAlertsInFullscreen = true,
+                PlayCriticalAlertSound = false
+            };
+            Assert(svc.Save(custom), "SettingsService.Save failed");
+            var loaded = svc.Load();
+            Assert(loaded.GentleThresholdPercent == 30 && loaded.CriticalThresholdPercent == 12 && loaded.FullChargeTargetPercent == 85,
+                "SettingsService round-trip mismatch");
+
+            // 2. Dynamic Tray Icon state & rendering
+            var devices = BuildSimulatedDevices(connectedCount: 4, chargingCount: 1, inactiveCount: 0);
+            devices[1].BatteryPercent = 10; // below custom critical 12%
+            var critState = TrayIconRenderer.ComputeState(devices, loaded);
+            Assert(critState.DynamicEnabled && critState.Tier == TrayIconAlertTier.Critical && critState.AnyCharging,
+                $"Expected Critical dynamic tray state, got {critState}");
+            var (renderedIcon, hIcon) = TrayIconRenderer.RenderIcon(critState);
+            Assert(renderedIcon != null && hIcon != IntPtr.Zero, "Failed to render dynamic tray icon");
+            renderedIcon!.Dispose();
+            DestroyIcon(hIcon);
+
+            // 3. Lazy instantiation of SettingsView & TrayFlyoutWindow + UI open latency
+            var provider = new SimulatedDeviceProvider { NextDevices = devices };
+            using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+            var win = new MainWindow(monitor, autoStartMonitor: false, createTrayIcon: false, initialSettings: loaded, settingsService: svc)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false,
+                ShowInTaskbar = false
+            };
+            try
+            {
+                win.Show();
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+
+                Assert(win.SettingsPanelView == null, "SettingsView must be lazily unallocated at startup");
+                Assert(win.TrayFlyout == null, "TrayFlyoutWindow must be lazily unallocated at startup");
+
+                var swSettings = Stopwatch.StartNew();
+                win.OpenSettings();
+                PumpWpfLayout(win);
+                swSettings.Stop();
+                Assert(win.IsSettingsOpen && win.SettingsPanelView != null, "SettingsView did not open");
+                win.NavigateBackToAllDevices();
+                PumpWpfLayout(win);
+
+                // Reset static thresholds back to default after test
+                DeviceInfo.ConfigureThresholds(AppSettings.DefaultGentleThresholdPercent, AppSettings.DefaultCriticalThresholdPercent);
+
+                return $"settings-roundtrip=OK, tray-icon=Critical/render OK, settings-open={swSettings.Elapsed.TotalMilliseconds:F1} ms (lazy)";
+            }
+            finally
+            {
+                win.CloseForTest();
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
+    private static string TestBatteryHistoryAndDischargeEta()
+    {
+        string tempHistoryPath = Path.Combine(Path.GetTempPath(), $"sab_history_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var t0 = new DateTime(2026, 11, 20, 12, 0, 0, DateTimeKind.Utc);
+            var dev = new DeviceInfo
+            {
+                Id = "hist:mx4",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Charging,
+                IsCharging = true,
+                BatteryPercent = 100
+            };
+
+            // Simulate 2 charge cycles + realistic ~1% / hr discharge over 24 hours
+            using (var writer = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath))
+            {
+                // Charge session 1 at t0
+                writer.RecordReading(dev, t0);
+
+                // Discharging for 4 days (~1%/hr -> drops 96% -> 20% in 76h)
+                dev.State = DeviceConnectionState.Connected;
+                dev.IsCharging = false;
+                dev.BatteryPercent = 96;
+                writer.RecordReading(dev, t0.AddHours(4));
+                dev.BatteryPercent = 20;
+                writer.RecordReading(dev, t0.AddHours(80));
+
+                // Charge session 2 at t0 + 81h
+                dev.State = DeviceConnectionState.Charging;
+                dev.IsCharging = true;
+                dev.BatteryPercent = 100;
+                writer.RecordReading(dev, t0.AddHours(81));
+
+                // Discharging over next 20 hours (100% -> 80% = 1.0%/hr -> ~80 hrs = ~3.3 days left)
+                dev.State = DeviceConnectionState.Connected;
+                dev.IsCharging = false;
+                for (int h = 1; h <= 20; h++)
+                {
+                    dev.BatteryPercent = 100 - h;
+                    writer.RecordReading(dev, t0.AddHours(81 + h));
+                }
+
+                // Duplicate sample 1 minute later should be deduplicated
+                writer.RecordReading(dev, t0.AddHours(101).AddMinutes(1));
+                writer.Flush();
+            }
+
+            // Reload from disk in a fresh service instance
+            using var reader = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath);
+            DateTime nowUtc = t0.AddHours(101);
+            var samples24h = reader.GetSamples(dev, BatteryHistoryRange.Hours24, nowUtc);
+            var samples7d = reader.GetSamples(dev, BatteryHistoryRange.Days7, nowUtc);
+            var insights = reader.GetInsights(dev, nowUtc);
+
+            Assert(samples24h.Count >= 18, $"Expected >= 18 samples in 24H window, got {samples24h.Count}");
+            Assert(samples7d.Count > samples24h.Count, "7D window should include earlier charge cycle samples");
+            Assert(insights.DrainPercentPerHour is > 0.85 and < 1.15,
+                $"Expected observed drain rate ~1.0%/hr, got {insights.DrainPercentPerHour:F3}%/hr");
+            Assert(!string.IsNullOrWhiteSpace(insights.DischargeEtaText) && insights.DischargeEtaText.Contains("days left"),
+                $"Expected multi-day discharge ETA, got '{insights.DischargeEtaText}'");
+            Assert(insights.LastChargedUtc.HasValue, "Expected LastChargedUtc to be recorded");
+            Assert(insights.AverageHoursBetweenCharges is > 70 and < 90,
+                $"Expected ~81h charge cadence, got {insights.AverageHoursBetweenCharges:F1}h");
+
+            // Render detail view with history chart and switch ranges (24H -> 7D -> 30D)
+            var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { dev } };
+            using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true, historyService: reader);
+            var win = CreateOffscreenWindow(monitor);
+            try
+            {
+                win.Show();
+                monitor.RefreshNowAsync(nowUtc).GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+
+                var swChart = Stopwatch.StartNew();
+                win.OpenDeviceDetail(monitor.Devices[0]);
+                PumpWpfLayout(win);
+                win.DetailView!.SelectHistoryRange(BatteryHistoryRange.Days7);
+                PumpWpfLayout(win);
+                win.DetailView!.SelectHistoryRange(BatteryHistoryRange.Days30);
+                PumpWpfLayout(win);
+                swChart.Stop();
+
+                Assert(swChart.Elapsed.TotalMilliseconds < MaxDetailNavBudgetMs * 2,
+                    $"Detail + 3 chart range renders took {swChart.Elapsed.TotalMilliseconds:F1} ms");
+
+                return $"disk-roundtrip=OK ({samples7d.Count} pts), drain={insights.DrainPercentPerHour:F2}%/hr, ETA='{insights.DischargeEtaText}', 3-range render={swChart.Elapsed.TotalMilliseconds:F1} ms";
+            }
+            finally
+            {
+                win.CloseForTest();
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
         }
     }
 

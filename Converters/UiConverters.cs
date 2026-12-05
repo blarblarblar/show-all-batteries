@@ -11,8 +11,9 @@ namespace ShowAllBatteries.Converters;
 
 /// <summary>
 /// Converts (IconKey, IsInactive, IsChargingState) into a crisp full-color BitmapSource:
-/// top-down view when connected, three-quarter view when charging, or a desaturated
-/// grayscale BitmapSource when Inactive.
+/// top-down view when connected on the dashboard, three-quarter view when charging or when
+/// ConverterParameter="ThreeQuarter" is specified (Device Details hero stage), or a
+/// desaturated grayscale BitmapSource when Inactive.
 /// </summary>
 public sealed class DeviceImageMultiConverter : IMultiValueConverter
 {
@@ -24,34 +25,66 @@ public sealed class DeviceImageMultiConverter : IMultiValueConverter
         if (values.Length < 2 || values[0] is not string iconKey) return null;
         bool isInactive = values[1] is bool b && b;
         bool isCharging = values.Length >= 3 && values[2] is bool c && c;
+        bool forceThreeQuarter = parameter is string p
+            && p.Equals("ThreeQuarter", StringComparison.OrdinalIgnoreCase);
 
-        string? sourceStr = DeviceIconResolver.GetImageSourceUri(iconKey, isCharging: isCharging && !isInactive);
+        bool useThreeQuarter = forceThreeQuarter || (isCharging && !isInactive);
+        return ResolveBitmap(iconKey, isInactive, useThreeQuarter);
+    }
+
+    public static BitmapSource? ResolveBitmap(string iconKey, bool isInactive, bool useThreeQuarter)
+    {
+        string? sourceStr = DeviceIconResolver.GetImageSourceUri(iconKey, isCharging: useThreeQuarter);
         if (sourceStr == null) return null;
+
+        BitmapSource? colorBmp = TryLoadColorBitmap(sourceStr);
+        if (colorBmp == null)
+        {
+            if (sourceStr.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+            {
+                DeviceIconResolver.MarkWebpUnsupported();
+            }
+
+            // Fallback to embedded PNG if an external LogiOptionsPlus .webp cannot be decoded (e.g. missing WIC WebP codec)
+            string? fallbackUri = DeviceIconResolver.GetBundledFallbackUri(iconKey, isCharging: useThreeQuarter);
+            if (!string.IsNullOrEmpty(fallbackUri) && !fallbackUri.Equals(sourceStr, StringComparison.OrdinalIgnoreCase))
+            {
+                colorBmp = TryLoadColorBitmap(fallbackUri);
+                if (colorBmp != null)
+                {
+                    ColorCache[sourceStr] = colorBmp;
+                }
+            }
+        }
+
+        if (colorBmp == null) return null;
+        if (!isInactive) return colorBmp;
+
+        if (!GrayCache.TryGetValue(sourceStr, out var grayBmp))
+        {
+            grayBmp = CreateDesaturatedTransparentBitmap(colorBmp);
+            GrayCache[sourceStr] = grayBmp;
+        }
+
+        return grayBmp;
+    }
+
+    private static BitmapSource? TryLoadColorBitmap(string sourceStr)
+    {
+        if (ColorCache.TryGetValue(sourceStr, out var cached))
+            return cached;
 
         try
         {
-            if (!ColorCache.TryGetValue(sourceStr, out var colorBmp))
-            {
-                var bi = new BitmapImage();
-                bi.BeginInit();
-                bi.UriSource = new Uri(sourceStr, UriKind.Absolute);
-                bi.CacheOption = BitmapCacheOption.OnLoad;
-                bi.DecodePixelHeight = 240;
-                bi.EndInit();
-                bi.Freeze();
-                colorBmp = bi;
-                ColorCache[sourceStr] = colorBmp;
-            }
-
-            if (!isInactive) return colorBmp;
-
-            if (!GrayCache.TryGetValue(sourceStr, out var grayBmp))
-            {
-                grayBmp = CreateDesaturatedTransparentBitmap(colorBmp);
-                GrayCache[sourceStr] = grayBmp;
-            }
-
-            return grayBmp;
+            var bi = new BitmapImage();
+            bi.BeginInit();
+            bi.UriSource = new Uri(sourceStr, UriKind.Absolute);
+            bi.CacheOption = BitmapCacheOption.OnLoad;
+            bi.DecodePixelHeight = 240;
+            bi.EndInit();
+            bi.Freeze();
+            ColorCache[sourceStr] = bi;
+            return bi;
         }
         catch
         {
@@ -131,22 +164,27 @@ internal static class FrozenBrushes
 
 public sealed class DeviceStateBrushConverter : IValueConverter
 {
-    private static readonly SolidColorBrush ConnectedBrush = FrozenBrushes.Create(0x9C, 0xA6, 0xB8);
-    private static readonly SolidColorBrush ChargingBrush = FrozenBrushes.Create(0x34, 0xD3, 0x99);
-    private static readonly SolidColorBrush InactiveBrush = FrozenBrushes.Create(0x6E, 0x76, 0x87);
+    private static readonly SolidColorBrush ConnectedDark = FrozenBrushes.Create(0xA0, 0xAA, 0xBF);
+    private static readonly SolidColorBrush ChargingDark = FrozenBrushes.Create(0x5E, 0xEA, 0xD4);
+    private static readonly SolidColorBrush InactiveDark = FrozenBrushes.Create(0x78, 0x82, 0x96);
+
+    private static readonly SolidColorBrush ConnectedLight = FrozenBrushes.Create(0x57, 0x60, 0x71);
+    private static readonly SolidColorBrush ChargingLight = FrozenBrushes.Create(0x0B, 0x87, 0x62);
+    private static readonly SolidColorBrush InactiveLight = FrozenBrushes.Create(0x86, 0x90, 0xA2);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
+        bool light = ThemeManager.IsLightTheme;
         if (value is DeviceConnectionState state)
         {
             return state switch
             {
-                DeviceConnectionState.Charging => ChargingBrush,
-                DeviceConnectionState.Inactive => InactiveBrush,
-                _ => ConnectedBrush
+                DeviceConnectionState.Charging => light ? ChargingLight : ChargingDark,
+                DeviceConnectionState.Inactive => light ? InactiveLight : InactiveDark,
+                _ => light ? ConnectedLight : ConnectedDark
             };
         }
-        return ConnectedBrush;
+        return light ? ConnectedLight : ConnectedDark;
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
@@ -156,21 +194,24 @@ public sealed class DeviceStateBrushConverter : IValueConverter
 public sealed class DeviceDotBrushConverter : IValueConverter
 {
     private static readonly SolidColorBrush ConnectedDot = FrozenBrushes.Create(0x22, 0xC5, 0x5E);
-    private static readonly SolidColorBrush ChargingDot = FrozenBrushes.Create(0x34, 0xD3, 0x99);
-    private static readonly SolidColorBrush InactiveDot = FrozenBrushes.Create(0x52, 0x59, 0x69);
+    private static readonly SolidColorBrush ChargingDotDark = FrozenBrushes.Create(0x34, 0xD3, 0x99);
+    private static readonly SolidColorBrush ChargingDotLight = FrozenBrushes.Create(0x0F, 0x9D, 0x71);
+    private static readonly SolidColorBrush InactiveDotDark = FrozenBrushes.Create(0x52, 0x59, 0x69);
+    private static readonly SolidColorBrush InactiveDotLight = FrozenBrushes.Create(0x9A, 0xA4, 0xB5);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
+        bool light = ThemeManager.IsLightTheme;
         if (value is DeviceConnectionState state)
         {
             return state switch
             {
-                DeviceConnectionState.Charging => ChargingDot,
-                DeviceConnectionState.Inactive => InactiveDot,
+                DeviceConnectionState.Charging => light ? ChargingDotLight : ChargingDotDark,
+                DeviceConnectionState.Inactive => light ? InactiveDotLight : InactiveDotDark,
                 _ => ConnectedDot
             };
         }
-        return InactiveDot;
+        return light ? InactiveDotLight : InactiveDotDark;
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
@@ -179,24 +220,30 @@ public sealed class DeviceDotBrushConverter : IValueConverter
 
 public sealed class BatteryHealthBrushConverter : IValueConverter
 {
-    private static readonly SolidColorBrush GoodBrush = FrozenBrushes.Create(0x34, 0xD3, 0x99);
-    private static readonly SolidColorBrush FairBrush = FrozenBrushes.Create(0xF5, 0xA6, 0x23);
-    private static readonly SolidColorBrush PoorBrush = FrozenBrushes.Create(0xEF, 0x44, 0x44);
-    private static readonly SolidColorBrush UnavailableBrush = FrozenBrushes.Create(0x7C, 0x86, 0x9A);
+    private static readonly SolidColorBrush GoodDark = FrozenBrushes.Create(0x34, 0xD3, 0x99);
+    private static readonly SolidColorBrush FairDark = FrozenBrushes.Create(0xF5, 0xA6, 0x23);
+    private static readonly SolidColorBrush PoorDark = FrozenBrushes.Create(0xF8, 0x71, 0x71);
+    private static readonly SolidColorBrush UnavailableDark = FrozenBrushes.Create(0x88, 0x93, 0xA8);
+
+    private static readonly SolidColorBrush GoodLight = FrozenBrushes.Create(0x0F, 0x7B, 0x58);
+    private static readonly SolidColorBrush FairLight = FrozenBrushes.Create(0xC2, 0x6A, 0x00);
+    private static readonly SolidColorBrush PoorLight = FrozenBrushes.Create(0xC4, 0x2B, 0x1C);
+    private static readonly SolidColorBrush UnavailableLight = FrozenBrushes.Create(0x64, 0x6E, 0x80);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
+        bool light = ThemeManager.IsLightTheme;
         if (value is BatteryHealthLevel health)
         {
             return health switch
             {
-                BatteryHealthLevel.Good => GoodBrush,
-                BatteryHealthLevel.Fair => FairBrush,
-                BatteryHealthLevel.Poor => PoorBrush,
-                _ => UnavailableBrush
+                BatteryHealthLevel.Good => light ? GoodLight : GoodDark,
+                BatteryHealthLevel.Fair => light ? FairLight : FairDark,
+                BatteryHealthLevel.Poor => light ? PoorLight : PoorDark,
+                _ => light ? UnavailableLight : UnavailableDark
             };
         }
-        return UnavailableBrush;
+        return light ? UnavailableLight : UnavailableDark;
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
@@ -205,24 +252,30 @@ public sealed class BatteryHealthBrushConverter : IValueConverter
 
 public sealed class BatteryHealthBadgeBackgroundConverter : IValueConverter
 {
-    private static readonly SolidColorBrush GoodBg = FrozenBrushes.Create(0x14, 0x2F, 0x27);
-    private static readonly SolidColorBrush FairBg = FrozenBrushes.Create(0x30, 0x24, 0x13);
-    private static readonly SolidColorBrush PoorBg = FrozenBrushes.Create(0x33, 0x19, 0x1D);
-    private static readonly SolidColorBrush UnavailableBg = FrozenBrushes.Create(0x1A, 0x1E, 0x26);
+    private static readonly SolidColorBrush GoodDark = FrozenBrushes.Create(0x14, 0x2F, 0x27);
+    private static readonly SolidColorBrush FairDark = FrozenBrushes.Create(0x30, 0x24, 0x13);
+    private static readonly SolidColorBrush PoorDark = FrozenBrushes.Create(0x33, 0x19, 0x1D);
+    private static readonly SolidColorBrush UnavailableDark = FrozenBrushes.Create(0x1E, 0x22, 0x2B);
+
+    private static readonly SolidColorBrush GoodLight = FrozenBrushes.Create(0xE7, 0xF7, 0xF0);
+    private static readonly SolidColorBrush FairLight = FrozenBrushes.Create(0xFF, 0xF5, 0xE5);
+    private static readonly SolidColorBrush PoorLight = FrozenBrushes.Create(0xFD, 0xEC, 0xEE);
+    private static readonly SolidColorBrush UnavailableLight = FrozenBrushes.Create(0xF1, 0xF4, 0xF8);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
+        bool light = ThemeManager.IsLightTheme;
         if (value is BatteryHealthLevel health)
         {
             return health switch
             {
-                BatteryHealthLevel.Good => GoodBg,
-                BatteryHealthLevel.Fair => FairBg,
-                BatteryHealthLevel.Poor => PoorBg,
-                _ => UnavailableBg
+                BatteryHealthLevel.Good => light ? GoodLight : GoodDark,
+                BatteryHealthLevel.Fair => light ? FairLight : FairDark,
+                BatteryHealthLevel.Poor => light ? PoorLight : PoorDark,
+                _ => light ? UnavailableLight : UnavailableDark
             };
         }
-        return UnavailableBg;
+        return light ? UnavailableLight : UnavailableDark;
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
@@ -231,24 +284,30 @@ public sealed class BatteryHealthBadgeBackgroundConverter : IValueConverter
 
 public sealed class BatteryHealthBadgeBorderConverter : IValueConverter
 {
-    private static readonly SolidColorBrush GoodBorder = FrozenBrushes.Create(0x24, 0x63, 0x4E);
-    private static readonly SolidColorBrush FairBorder = FrozenBrushes.Create(0x6B, 0x4B, 0x19);
-    private static readonly SolidColorBrush PoorBorder = FrozenBrushes.Create(0x6E, 0x28, 0x30);
-    private static readonly SolidColorBrush UnavailableBorder = FrozenBrushes.Create(0x2D, 0x33, 0x40);
+    private static readonly SolidColorBrush GoodDark = FrozenBrushes.Create(0x24, 0x63, 0x4E);
+    private static readonly SolidColorBrush FairDark = FrozenBrushes.Create(0x6B, 0x4B, 0x19);
+    private static readonly SolidColorBrush PoorDark = FrozenBrushes.Create(0x6E, 0x28, 0x30);
+    private static readonly SolidColorBrush UnavailableDark = FrozenBrushes.Create(0x31, 0x37, 0x45);
+
+    private static readonly SolidColorBrush GoodLight = FrozenBrushes.Create(0x8E, 0xD6, 0xBC);
+    private static readonly SolidColorBrush FairLight = FrozenBrushes.Create(0xF0, 0xC4, 0x78);
+    private static readonly SolidColorBrush PoorLight = FrozenBrushes.Create(0xF2, 0xA9, 0xAF);
+    private static readonly SolidColorBrush UnavailableLight = FrozenBrushes.Create(0xD5, 0xDC, 0xE6);
 
     public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
     {
+        bool light = ThemeManager.IsLightTheme;
         if (value is BatteryHealthLevel health)
         {
             return health switch
             {
-                BatteryHealthLevel.Good => GoodBorder,
-                BatteryHealthLevel.Fair => FairBorder,
-                BatteryHealthLevel.Poor => PoorBorder,
-                _ => UnavailableBorder
+                BatteryHealthLevel.Good => light ? GoodLight : GoodDark,
+                BatteryHealthLevel.Fair => light ? FairLight : FairDark,
+                BatteryHealthLevel.Poor => light ? PoorLight : PoorDark,
+                _ => light ? UnavailableLight : UnavailableDark
             };
         }
-        return UnavailableBorder;
+        return light ? UnavailableLight : UnavailableDark;
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Media;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
@@ -10,10 +11,14 @@ using System.Windows.Threading;
 using ShowAllBatteries.Converters;
 using ShowAllBatteries.Models;
 using ShowAllBatteries.Services;
-using Color = System.Windows.Media.Color;
 
 namespace ShowAllBatteries.Controls;
 
+/// <summary>
+/// Simplified, focused Windows 11 Acrylic toast notification for low battery, critical battery,
+/// and charge-target reached events. Non-focus-stealing, single-glance, and automatically themed
+/// for both Windows 11 Light and Dark modes.
+/// </summary>
 public partial class LowBatteryNoticeWindow : Window
 {
     private const int GWL_EXSTYLE = -20;
@@ -28,36 +33,9 @@ public partial class LowBatteryNoticeWindow : Window
 
     private static readonly DeviceImageMultiConverter ImageConverter = new();
 
-    private static SolidColorBrush Frozen(byte r, byte g, byte b)
-    {
-        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
-        brush.Freeze();
-        return brush;
-    }
-
-    private static readonly SolidColorBrush CriticalCardBg = Frozen(0x25, 0x18, 0x1C);
-    private static readonly SolidColorBrush CriticalBorder = Frozen(0xDC, 0x26, 0x26);
-    private static readonly SolidColorBrush CriticalAccent = Frozen(0xEF, 0x44, 0x44);
-    private static readonly SolidColorBrush CriticalPillBorder = Frozen(0xF8, 0x71, 0x71);
-    private static readonly SolidColorBrush CriticalCadenceFg = Frozen(0xE0, 0xA3, 0xAC);
-    private static readonly SolidColorBrush CriticalThumbBg = Frozen(0x2F, 0x1B, 0x20);
-    private static readonly SolidColorBrush CriticalThumbBorder = Frozen(0x5B, 0x2A, 0x33);
-    private static readonly SolidColorBrush CriticalPercentFg = Frozen(0xFF, 0x6B, 0x6B);
-    private static readonly SolidColorBrush CriticalMsgFg = Frozen(0xEB, 0xD2, 0xD6);
-    private static readonly SolidColorBrush CriticalTrackBg = Frozen(0x1B, 0x11, 0x14);
-
-    private static readonly SolidColorBrush GentleCardBg = Frozen(0x1E, 0x22, 0x2B);
-    private static readonly SolidColorBrush GentleBorder = Frozen(0x6B, 0x4B, 0x19);
-    private static readonly SolidColorBrush GentleAccent = Frozen(0xF5, 0xA6, 0x23);
-    private static readonly SolidColorBrush GentlePillBg = Frozen(0x30, 0x24, 0x13);
-    private static readonly SolidColorBrush GentleCadenceFg = Frozen(0x7E, 0x88, 0x9B);
-    private static readonly SolidColorBrush GentleMsgFg = Frozen(0xA8, 0xB3, 0xC6);
-    private static readonly SolidColorBrush GentleTrackBg = Frozen(0x15, 0x18, 0x20);
-
     private readonly LowBatteryAlert _alert;
     private readonly Action<DeviceInfo>? _onInspectDevice;
     private readonly DispatcherTimer _dismissTimer;
-    private readonly double _totalDurationSeconds;
     private double _remainingSeconds;
     private bool _isHovered;
     private bool _isClosing;
@@ -78,15 +56,18 @@ public partial class LowBatteryNoticeWindow : Window
         _playSound = playSound;
         DeviceCanonicalKey = DeviceMonitorService.CanonicalDeviceKey(alert.Device);
 
-        bool isCritical = alert.Severity == LowBatteryAlertSeverity.Critical;
-        _totalDurationSeconds = isCritical ? 16.0 : 10.0;
-        _remainingSeconds = _totalDurationSeconds;
+        _remainingSeconds = alert.Severity switch
+        {
+            LowBatteryAlertSeverity.Critical => 14.0,
+            LowBatteryAlertSeverity.FullCharge => 8.0,
+            _ => 9.0
+        };
 
-        ApplyAlertVisuals(alert, isCritical);
+        ApplyAlertVisuals(alert);
 
         _dismissTimer = new DispatcherTimer
         {
-            Interval = TimeSpan.FromMilliseconds(100)
+            Interval = TimeSpan.FromMilliseconds(200)
         };
         _dismissTimer.Tick += OnDismissTick;
 
@@ -94,16 +75,24 @@ public partial class LowBatteryNoticeWindow : Window
         Loaded += OnLoaded;
     }
 
-    private void ApplyAlertVisuals(LowBatteryAlert alert, bool isCritical)
+    public void ApplyThemeBackdrop()
     {
+        bool acrylicActive = ThemeManager.ApplyWindowBackdrop(this, enableAcrylic: true, roundCorners: true);
+        CardBorder.SetResourceReference(
+            Border.BackgroundProperty,
+            acrylicActive ? "NoticeTintBrush" : "NoticeSolidBrush");
+    }
+
+    private void ApplyAlertVisuals(LowBatteryAlert alert)
+    {
+        bool isFullCharge = alert.Severity == LowBatteryAlertSeverity.FullCharge;
+        bool isCritical = alert.Severity == LowBatteryAlertSeverity.Critical;
+
         DeviceNameText.Text = alert.Device.Name;
         PercentText.Text = $"{alert.BatteryPercent}%";
-        NoticeBatteryMeter.BatteryPercent = alert.BatteryPercent;
-        NoticeBatteryMeter.IsCharging = false;
-        NoticeBatteryMeter.IsInactive = false;
 
         var imgSource = ImageConverter.Convert(
-            new object[] { alert.Device.IconKey, false, false },
+            new object[] { alert.Device.IconKey, false, isFullCharge },
             typeof(ImageSource),
             string.Empty,
             CultureInfo.InvariantCulture) as ImageSource;
@@ -118,61 +107,26 @@ public partial class LowBatteryNoticeWindow : Window
             FallbackIcon.Visibility = Visibility.Visible;
         }
 
-        if (isCritical)
+        if (isFullCharge)
         {
-            CardBorder.Background = CriticalCardBg;
-            CardBorder.BorderBrush = CriticalBorder;
-            CardBorder.BorderThickness = new Thickness(1.6);
-            CardShadow.Color = Color.FromRgb(0xB9, 0x1C, 0x1C);
-            CardShadow.Opacity = 0.45;
-            CardShadow.BlurRadius = 26;
-
-            AccentStrip.Background = CriticalAccent;
-            SeverityPill.Background = CriticalBorder;
-            SeverityPill.BorderBrush = CriticalPillBorder;
-            GentleIcon.Visibility = Visibility.Collapsed;
-            CriticalIcon.Visibility = Visibility.Visible;
-
-            SeverityTitleText.Text = "CRITICAL BATTERY";
-            SeverityTitleText.Foreground = System.Windows.Media.Brushes.White;
-            CadenceText.Text = "•  Every 15 min";
-            CadenceText.Foreground = CriticalCadenceFg;
-
-            ThumbFrame.Background = CriticalThumbBg;
-            ThumbFrame.BorderBrush = CriticalThumbBorder;
-
-            PercentText.Foreground = CriticalPercentFg;
-            MessageText.Text = "Battery is under 10%! Connect a charger right away to avoid losing connection.";
-            MessageText.Foreground = CriticalMsgFg;
-
-            CriticalActionRow.Visibility = Visibility.Visible;
-            CountdownTrack.Background = CriticalTrackBg;
-            CountdownBar.Background = CriticalAccent;
+            int target = alert.ThresholdPercent ?? AppSettings.DefaultFullChargeTargetPercent;
+            AccentStrip.SetResourceReference(Border.BackgroundProperty, "ChargingAccentBrush");
+            PercentText.SetResourceReference(TextBlock.ForegroundProperty, "ChargingAccentBrush");
+            MessageText.Text = target >= 100
+                ? "Fully charged — ready to unplug"
+                : $"Reached {target}% — ready to unplug";
+        }
+        else if (isCritical)
+        {
+            AccentStrip.SetResourceReference(Border.BackgroundProperty, "CriticalAccentBrush");
+            PercentText.SetResourceReference(TextBlock.ForegroundProperty, "CriticalAccentBrush");
+            MessageText.Text = "Critically low — plug in now";
         }
         else
         {
-            CardBorder.Background = GentleCardBg;
-            CardBorder.BorderBrush = GentleBorder;
-            CardBorder.BorderThickness = new Thickness(1.2);
-
-            AccentStrip.Background = GentleAccent;
-            SeverityPill.Background = GentlePillBg;
-            SeverityPill.BorderBrush = GentleBorder;
-            GentleIcon.Visibility = Visibility.Visible;
-            CriticalIcon.Visibility = Visibility.Collapsed;
-
-            SeverityTitleText.Text = "LOW BATTERY";
-            SeverityTitleText.Foreground = GentleAccent;
-            CadenceText.Text = "•  Hourly notice";
-            CadenceText.Foreground = GentleCadenceFg;
-
-            PercentText.Foreground = GentleAccent;
-            MessageText.Text = "Battery is under 25%. Consider charging soon — click to view details.";
-            MessageText.Foreground = GentleMsgFg;
-
-            CriticalActionRow.Visibility = Visibility.Collapsed;
-            CountdownTrack.Background = GentleTrackBg;
-            CountdownBar.Background = GentleAccent;
+            AccentStrip.SetResourceReference(Border.BackgroundProperty, "WarningAccentBrush");
+            PercentText.SetResourceReference(TextBlock.ForegroundProperty, "WarningAccentBrush");
+            MessageText.Text = "Low battery — charge soon";
         }
     }
 
@@ -181,16 +135,20 @@ public partial class LowBatteryNoticeWindow : Window
         var hwnd = new WindowInteropHelper(this).Handle;
         int exStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
         SetWindowLong(hwnd, GWL_EXSTYLE, exStyle | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+        ApplyThemeBackdrop();
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        // Calm Fluent entrance (decelerate upward slide + fade)
         RootContainer.Opacity = 0;
-        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
-        };
+        NoticeSlideTransform.Y = 18;
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var fadeIn = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease };
+        var slideIn = new DoubleAnimation(18, 0, TimeSpan.FromMilliseconds(240)) { EasingFunction = ease };
         RootContainer.BeginAnimation(OpacityProperty, fadeIn);
+        NoticeSlideTransform.BeginAnimation(TranslateTransform.YProperty, slideIn);
 
         if (_alert.Severity == LowBatteryAlertSeverity.Critical)
         {
@@ -199,8 +157,8 @@ public partial class LowBatteryNoticeWindow : Window
                 try { SystemSounds.Exclamation.Play(); } catch { }
             }
 
-            // Subtle pulsing red accent bar for critical alerts (capped at 24fps for low GPU impact)
-            var pulse = new DoubleAnimation(1.0, 0.48, TimeSpan.FromMilliseconds(850))
+            // Gentle low-FPS pulse on the left semantic bar for urgent visibility without clutter
+            var pulse = new DoubleAnimation(1.0, 0.42, TimeSpan.FromMilliseconds(900))
             {
                 AutoReverse = true,
                 RepeatBehavior = RepeatBehavior.Forever,
@@ -210,7 +168,6 @@ public partial class LowBatteryNoticeWindow : Window
             AccentStrip.BeginAnimation(OpacityProperty, pulse);
         }
 
-        UpdateCountdownBar();
         _dismissTimer.Start();
     }
 
@@ -218,21 +175,11 @@ public partial class LowBatteryNoticeWindow : Window
     {
         if (_isHovered || _isClosing) return;
 
-        _remainingSeconds -= 0.1;
+        _remainingSeconds -= 0.2;
         if (_remainingSeconds <= 0)
         {
             DismissAnimated();
-            return;
         }
-        UpdateCountdownBar();
-    }
-
-    private void UpdateCountdownBar()
-    {
-        double trackWidth = CountdownTrack.ActualWidth;
-        if (trackWidth <= 0) trackWidth = Width - 54;
-        double ratio = Math.Clamp(_remainingSeconds / _totalDurationSeconds, 0.0, 1.0);
-        CountdownBar.Width = trackWidth * ratio;
     }
 
     public void DismissAnimated()
@@ -241,15 +188,15 @@ public partial class LowBatteryNoticeWindow : Window
         _isClosing = true;
         _dismissTimer.Stop();
 
-        var fadeOut = new DoubleAnimation(RootContainer.Opacity, 0, TimeSpan.FromMilliseconds(180))
-        {
-            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn }
-        };
+        var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+        var fadeOut = new DoubleAnimation(RootContainer.Opacity, 0, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
+        var slideOut = new DoubleAnimation(0, 14, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease };
         fadeOut.Completed += (_, _) =>
         {
             try { Close(); } catch { }
         };
         RootContainer.BeginAnimation(OpacityProperty, fadeOut);
+        NoticeSlideTransform.BeginAnimation(TranslateTransform.YProperty, slideOut);
     }
 
     public void DismissImmediately()
@@ -273,13 +220,6 @@ public partial class LowBatteryNoticeWindow : Window
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
-        DismissAnimated();
-    }
-
-    private void ViewDeviceButton_Click(object sender, RoutedEventArgs e)
-    {
-        e.Handled = true;
-        _onInspectDevice?.Invoke(_alert.Device);
         DismissAnimated();
     }
 

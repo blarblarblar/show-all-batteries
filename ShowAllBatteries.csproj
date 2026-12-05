@@ -9,9 +9,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ShowAllBatteries</AssemblyName>
     <RootNamespace>ShowAllBatteries</RootNamespace>
-    <Version>1.0.0</Version>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Version>1.1.0</Version>
+    <AssemblyVersion>1.1.0.0</AssemblyVersion>
+    <FileVersion>1.1.0.0</FileVersion>
     <Product>Show All Batteries</Product>
     <Description>Windows 11 wireless peripheral battery monitor for Logitech, Razer, Keychron, and Bluetooth devices</Description>
     <ApplicationIcon Condition="Exists('Assets\app_icon.ico')">Assets\app_icon.ico</ApplicationIcon>
@@ -32,6 +32,13 @@
     <Resource Include="Assets\app_icon.ico" Condition="Exists('Assets\app_icon.ico')" />
     <Resource Include="Assets\app_icon.png" Condition="Exists('Assets\app_icon.png')" />
   </ItemGroup>
+
+  <!-- Ensure self-contained publishes never reuse a stale framework-dependent runtimeconfig.json from a prior build -->
+  <Target Name="InvalidateStaleRuntimeConfigOnSelfContainedPublish"
+          BeforeTargets="GenerateBuildRuntimeConfigurationFiles"
+          Condition="'$(SelfContained)' == 'true'">
+    <Delete Files="$(ProjectRuntimeConfigFilePath)" Condition="Exists('$(ProjectRuntimeConfigFilePath)')" />
+  </Target>
 
   <!-- Run End-to-End Performance Tests automatically on Release builds (opt-out via -p:RunPerfTests=false) -->
   <Target Name="RunE2EPerfTests"

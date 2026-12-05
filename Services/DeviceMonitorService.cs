@@ -42,6 +42,8 @@ public sealed class DeviceMonitorService : IDisposable
     private List<IDeviceProvider>? _providers;
     private readonly Func<List<IDeviceProvider>> _providerFactory;
     private readonly ChargingEtaEstimator _etaEstimator = new();
+    private readonly BatteryHistoryService _historyService;
+    private readonly bool _ownsHistoryService;
     private readonly Dictionary<string, DeviceStabilityRecord> _stabilityByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _pollLock = new(1, 1);
     private readonly System.Threading.Timer _pollTimer;
@@ -61,21 +63,26 @@ public sealed class DeviceMonitorService : IDisposable
     public bool HideInactiveDevices => _hideInactiveDevices;
     public bool IsForegroundActive => _isForegroundActive;
     public TimeSpan CurrentPollInterval => _isForegroundActive ? ForegroundPollInterval : BackgroundPollInterval;
+    public BatteryHistoryService History => _historyService;
 
     public event Action? PollCompleted;
 
     public DeviceMonitorService()
-        : this(providers: null, activeToInactiveGracePeriod: null, hideInactiveDevices: true)
+        : this(providers: null, activeToInactiveGracePeriod: null, hideInactiveDevices: true, historyService: null)
     {
     }
 
     public DeviceMonitorService(
         IEnumerable<IDeviceProvider>? providers,
         TimeSpan? activeToInactiveGracePeriod = null,
-        bool hideInactiveDevices = true)
+        bool hideInactiveDevices = true,
+        BatteryHistoryService? historyService = null)
     {
         _activeToInactiveGracePeriod = activeToInactiveGracePeriod ?? DefaultActiveToInactiveGracePeriod;
         _hideInactiveDevices = hideInactiveDevices;
+        _ownsHistoryService = historyService == null;
+        // Persist history automatically for live monitoring; keep simulated test monitors in-memory unless supplied
+        _historyService = historyService ?? new BatteryHistoryService(persistToDisk: providers == null);
 
         if (providers != null)
         {
@@ -194,6 +201,8 @@ public sealed class DeviceMonitorService : IDisposable
             foreach (var dev in visible)
             {
                 dev.ChargingEtaTooltip = _etaEstimator.GetChargingTooltip(dev);
+                var insights = _historyService.RecordReading(dev, nowUtc);
+                dev.DischargeEtaText = insights.DischargeEtaText;
             }
 
             var dispatcher = System.Windows.Application.Current?.Dispatcher;
@@ -534,6 +543,7 @@ public sealed class DeviceMonitorService : IDisposable
                            || existing.ConnectionLabel != incoming.ConnectionLabel
                            || existing.IconKey != incoming.IconKey
                            || existing.ChargingEtaTooltip != incoming.ChargingEtaTooltip
+                           || existing.DischargeEtaText != incoming.DischargeEtaText
                            || existing.StatusDetail != incoming.StatusDetail
                            || existing.RelativeMaxCapacityPercent != incoming.RelativeMaxCapacityPercent
                            || existing.ChargeCycleCount != incoming.ChargeCycleCount
@@ -552,6 +562,7 @@ public sealed class DeviceMonitorService : IDisposable
             existing.ConnectionLabel = incoming.ConnectionLabel;
             existing.IconKey = incoming.IconKey;
             existing.ChargingEtaTooltip = incoming.ChargingEtaTooltip;
+            existing.DischargeEtaText = incoming.DischargeEtaText;
             existing.StatusDetail = incoming.StatusDetail;
             existing.RelativeMaxCapacityPercent = incoming.RelativeMaxCapacityPercent;
             existing.ChargeCycleCount = incoming.ChargeCycleCount;
@@ -576,6 +587,10 @@ public sealed class DeviceMonitorService : IDisposable
             {
                 try { p.Dispose(); } catch { }
             }
+        }
+        if (_ownsHistoryService)
+        {
+            _historyService.Dispose();
         }
         _pollLock.Dispose();
     }

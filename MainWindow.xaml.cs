@@ -1,12 +1,13 @@
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
-using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
 using ShowAllBatteries.Controls;
 using ShowAllBatteries.Models;
 using ShowAllBatteries.Services;
@@ -17,33 +18,77 @@ namespace ShowAllBatteries;
 
 public partial class MainWindow : Window
 {
+    private const int WM_SETTINGCHANGE = 0x001A;
     private const int WM_DEVICECHANGE = 0x0219;
-    private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
 
-    [DllImport("dwmapi.dll")]
-    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+    // Microsoft Fluent Motion constants (Directionality & Gravity)
+    private const double ForwardInOffsetY = 92.0;
+    private const double BackwardOutOffsetY = 88.0;
+    private static readonly TimeSpan ForwardInDuration = TimeSpan.FromMilliseconds(300);
+    private static readonly TimeSpan ForwardInFadeDuration = TimeSpan.FromMilliseconds(220);
+    private static readonly TimeSpan BackwardOutDuration = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan BackwardInDuration = TimeSpan.FromMilliseconds(240);
+
+    private static readonly IEasingFunction DecelerateEase = CreateDecelerateEase();
+    private static readonly IEasingFunction AccelerateEase = CreateAccelerateEase();
+
+    private static IEasingFunction CreateDecelerateEase()
+    {
+        var ease = new PowerEase { Power = 3.2, EasingMode = EasingMode.EaseOut };
+        ease.Freeze();
+        return ease;
+    }
+
+    private static IEasingFunction CreateAccelerateEase()
+    {
+        var ease = new PowerEase { Power = 2.4, EasingMode = EasingMode.EaseIn };
+        ease.Freeze();
+        return ease;
+    }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
     private readonly DeviceMonitorService _monitor;
+    private readonly SettingsService _settingsService;
+    private readonly StartupRegistrationService _startupService;
+    private readonly UserNotificationStateService _notificationStateService;
     private readonly LowBatteryAlertService _alertService = new();
     private readonly LowBatteryNoticeManager _noticeManager;
     private readonly bool _ownsMonitor;
     private readonly bool _autoStartMonitor;
+    private readonly bool _persistSettings;
     private readonly ObservableCollection<DeviceInfo> _previewDevices = new();
+
+    private AppSettings _settings;
     private DeviceDetailView? _deviceDetailView;
+    private SettingsView? _settingsView;
+    private TrayFlyoutWindow? _trayFlyout;
     private DeviceInfo? _selectedDevice;
+    private bool _isSettingsOpen;
+    private bool _isNavPaneExpanded = true;
+    private int _navTransitionGeneration;
+
     private Forms.NotifyIcon? _trayIcon;
+    private Forms.ToolStripMenuItem? _lowNoticesMenuItem;
+    private Forms.ToolStripMenuItem? _fullChargeNoticesMenuItem;
+    private bool _syncingTrayMenu;
     private IntPtr _trayIconHandle;
+    private TrayIconState _lastTrayIconState = TrayIconState.StaticDefault;
+
     private bool _monitoringStarted;
     private bool _wasInBackground;
     private bool _reallyExiting;
     private bool _resourcesCleanedUp;
+    private HwndSource? _hwndSource;
 
     public DeviceMonitorService Monitor => _monitor;
     public DeviceInfo? SelectedDevice => _selectedDevice;
     public DeviceDetailView? DetailView => _deviceDetailView;
+    public SettingsView? SettingsPanelView => _settingsView;
+    public TrayFlyoutWindow? TrayFlyout => _trayFlyout;
+    public AppSettings CurrentSettings => _settings;
+    public bool IsSettingsOpen => _isSettingsOpen;
     public ItemsControl DevicesListControl => DevicesItemsControl;
 
     public MainWindow()
@@ -51,21 +96,48 @@ public partial class MainWindow : Window
     {
     }
 
-    public MainWindow(DeviceMonitorService? monitor, bool autoStartMonitor = true, bool createTrayIcon = true, bool? enableLowBatteryNotices = null)
+    public MainWindow(
+        DeviceMonitorService? monitor,
+        bool autoStartMonitor = true,
+        bool createTrayIcon = true,
+        bool? enableLowBatteryNotices = null,
+        AppSettings? initialSettings = null,
+        SettingsService? settingsService = null,
+        UserNotificationStateService? notificationStateService = null)
     {
         InitializeComponent();
 
         _monitor = monitor ?? new DeviceMonitorService();
+        _settingsService = settingsService ?? new SettingsService();
+        _startupService = new StartupRegistrationService();
+        _notificationStateService = notificationStateService ?? new UserNotificationStateService();
+        _ownsMonitor = monitor == null;
+        _autoStartMonitor = autoStartMonitor;
+        _persistSettings = createTrayIcon || settingsService != null;
+
+        _settings = initialSettings != null
+            ? initialSettings.Clone().Normalize()
+            : (createTrayIcon || settingsService != null ? _settingsService.Load() : AppSettings.CreateDefaults());
+
+        if (enableLowBatteryNotices.HasValue)
+        {
+            _settings.LowBatteryNoticesEnabled = enableLowBatteryNotices.Value;
+        }
+
         _noticeManager = new LowBatteryNoticeManager(OnNoticeInspectDevice)
         {
             IsEnabled = enableLowBatteryNotices ?? createTrayIcon
         };
-        _ownsMonitor = monitor == null;
-        _autoStartMonitor = autoStartMonitor;
+
+        ApplySettings(_settings, persist: false);
 
         DevicesItemsControl.ItemsSource = _monitor.Devices;
+        NavDevicesItemsControl.ItemsSource = _monitor.Devices;
+
         _monitor.Devices.CollectionChanged += OnDevicesCollectionChanged;
         _monitor.PollCompleted += OnPollCompleted;
+
+        ThemeManager.ThemeChanged += OnThemeChanged;
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
@@ -91,19 +163,53 @@ public partial class MainWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
+        ApplyWindowBackdrop();
+
+        // Hook WM_DEVICECHANGE (instant USB/BT hardware refresh) & WM_SETTINGCHANGE (live Windows theme sync)
         var hwnd = new WindowInteropHelper(this).Handle;
+        _hwndSource = HwndSource.FromHwnd(hwnd);
+        _hwndSource?.AddHook(WndProc);
+    }
 
-        // Enable native Windows 11 dark title bar
-        int useDark = 1;
-        DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref useDark, sizeof(int));
+    private void ApplyWindowBackdrop()
+    {
+        bool acrylicActive = ThemeManager.ApplyWindowBackdrop(
+            this,
+            enableAcrylic: true,
+            roundCorners: true,
+            hideNativeCaptionButtons: true);
+        RootBackdropGrid.SetResourceReference(
+            System.Windows.Controls.Panel.BackgroundProperty,
+            acrylicActive ? "AppBackdropTintBrush" : "AppBackdropSolidBrush");
+    }
 
-        // Hook WM_DEVICECHANGE for instant plug/unplug & automatic device removal
-        var source = HwndSource.FromHwnd(hwnd);
-        source?.AddHook(WndProc);
+    private void OnThemeChanged(object? sender, EventArgs e)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+
+        void RefreshThemeVisuals()
+        {
+            ApplyWindowBackdrop();
+            DeviceCardControl.RefreshSharedThemeResources();
+            NavDeviceItemControl.RefreshSharedThemeResources();
+            if (IsLoaded)
+            {
+                RefreshThemeDependentControls(this);
+            }
+            _deviceDetailView?.RefreshThemeVisuals();
+            _trayFlyout?.ApplyThemeBackdrop();
+            _noticeManager.ApplyThemeToActiveNotices();
+        }
+
+        if (Dispatcher.CheckAccess())
+            RefreshThemeVisuals();
+        else
+            Dispatcher.BeginInvoke(RefreshThemeVisuals);
     }
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        UpdateWindowChromeForState();
         if (_autoStartMonitor)
         {
             StartMonitoring(startInForeground: IsVisible && WindowState != WindowState.Minimized);
@@ -117,7 +223,46 @@ public partial class MainWindow : Window
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
+        UpdateWindowChromeForState();
         UpdateForegroundMonitoringState();
+    }
+
+    private void UpdateWindowChromeForState()
+    {
+        bool maximized = WindowState == WindowState.Maximized;
+        RootChromeContainer.Margin = maximized ? new Thickness(7) : new Thickness(0);
+        MaximizeIconPath.Visibility = maximized ? Visibility.Collapsed : Visibility.Visible;
+        RestoreIconPath.Visibility = maximized ? Visibility.Visible : Visibility.Collapsed;
+        MaximizeButton.ToolTip = maximized ? "Restore" : "Maximize";
+    }
+
+    private void MinimizeButton_Click(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState.Minimized;
+    }
+
+    private void MaximizeButton_Click(object sender, RoutedEventArgs e)
+    {
+        WindowState = WindowState == WindowState.Maximized
+            ? WindowState.Normal
+            : WindowState.Maximized;
+    }
+
+    private void CloseButton_Click(object sender, RoutedEventArgs e)
+    {
+        Close();
+    }
+
+    private void PaneToggleButton_Click(object sender, RoutedEventArgs e)
+    {
+        _isNavPaneExpanded = !_isNavPaneExpanded;
+        NavPaneColumn.Width = new GridLength(_isNavPaneExpanded ? 224 : 56);
+
+        Visibility labelVis = _isNavPaneExpanded ? Visibility.Visible : Visibility.Collapsed;
+        NavAllDevicesLabel.Visibility = labelVis;
+        NavDevicesSectionHeader.Visibility = labelVis;
+        NavDevicesScrollViewer.Visibility = labelVis;
+        NavSettingsLabel.Visibility = labelVis;
     }
 
     private void UpdateForegroundMonitoringState()
@@ -133,6 +278,14 @@ public partial class MainWindow : Window
         if (msg == WM_DEVICECHANGE)
         {
             _monitor.NotifyHardwareChanged();
+        }
+        else if (msg == WM_SETTINGCHANGE && lParam != IntPtr.Zero)
+        {
+            string? area = Marshal.PtrToStringUni(lParam);
+            if (string.Equals(area, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
+            {
+                Dispatcher.BeginInvoke(ThemeManager.NotifySystemThemeChanged);
+            }
         }
         return IntPtr.Zero;
     }
@@ -156,31 +309,42 @@ public partial class MainWindow : Window
             UpdateSummaryUi();
             if (_selectedDevice != null)
             {
-                DetailHeaderTitleText.Text = _selectedDevice.Name;
-                DetailHeaderSubtitleText.Text = $"{_selectedDevice.Brand} • {_selectedDevice.ConnectionLabel}";
+                _deviceDetailView?.RefreshHistory();
             }
             LastUpdatedText.Text = $"Updated {DateTime.Now:h:mm:ss tt}";
             UpdateTrayTooltip();
+            UpdateDynamicTrayIcon();
+            _trayFlyout?.UpdateSummary();
 
             if (_noticeManager.IsEnabled)
             {
-                // Dismiss any open low-battery notice if a device starts charging, disconnects, or recovers
+                // Dismiss stale notices as soon as hardware state resolves
                 if (_noticeManager.HasActiveNotices)
                 {
+                    int gentleThreshold = _alertService.ActiveGentleThresholdPercent;
                     foreach (var d in _monitor.Devices)
                     {
-                        if (d.IsChargingState || d.IsInactive || !d.HasBatteryReading || d.BatteryPercent >= LowBatteryAlertService.GentleThresholdPercent)
+                        if (d.IsChargingState || d.IsInactive || !d.HasBatteryReading || d.BatteryPercent >= gentleThreshold)
                         {
-                            _noticeManager.DismissForDevice(d);
+                            _noticeManager.DismissLowBatteryForDevice(d);
+                        }
+
+                        if (!d.IsChargingState || d.IsInactive)
+                        {
+                            _noticeManager.DismissForDevice(d, LowBatteryAlertSeverity.FullCharge);
                         }
                     }
                 }
 
-                // Evaluate live connected devices for low (<25%, hourly) and critical (<10%, every 15 min) notices
-                var alerts = _alertService.Evaluate(_monitor.Devices);
+                // Respect fullscreen games, videos, presentations, and Windows Focus Assist / DND
+                bool suppressedByDnd = _settings.SuppressAlertsInFullscreen
+                    && _notificationStateService.ShouldSuppressNotifications();
+
+                var alerts = _alertService.Evaluate(_monitor.Devices, suppressDueToFullscreenOrDnd: suppressedByDnd);
                 foreach (var alert in alerts)
                 {
-                    _noticeManager.ShowNotice(alert);
+                    bool playSound = alert.Severity == LowBatteryAlertSeverity.Critical && _settings.PlayCriticalAlertSound;
+                    _noticeManager.ShowNotice(alert, playSound: playSound);
                 }
             }
         }
@@ -189,6 +353,108 @@ public partial class MainWindow : Window
             UpdateUi();
         else
             Dispatcher.BeginInvoke(UpdateUi);
+    }
+
+    public void ApplySettings(AppSettings updatedSettings, bool persist = true)
+    {
+        var normalized = updatedSettings.Clone().Normalize();
+        bool thresholdsChanged = _settings == null
+            || _settings.GentleThresholdPercent != normalized.GentleThresholdPercent
+            || _settings.CriticalThresholdPercent != normalized.CriticalThresholdPercent;
+
+        _settings = normalized;
+        _alertService.ApplySettings(_settings);
+        DeviceInfo.ConfigureThresholds(_settings.GentleThresholdPercent, _settings.CriticalThresholdPercent);
+
+        if (persist)
+        {
+            ThemeManager.SetPreference(ThemeManager.ParsePreference(_settings.ThemeMode));
+        }
+
+        if (!_settings.LowBatteryNoticesEnabled)
+        {
+            _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.Gentle);
+            _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.Critical);
+        }
+
+        if (!_settings.FullChargeNoticesEnabled)
+        {
+            _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.FullCharge);
+        }
+
+        SyncTrayMenuChecks();
+        UpdateDynamicTrayIcon();
+
+        if (thresholdsChanged)
+        {
+            RefreshDeviceThresholdVisuals();
+        }
+
+        if (persist && _persistSettings)
+        {
+            _settingsService.Save(_settings);
+        }
+    }
+
+    private void RefreshDeviceThresholdVisuals()
+    {
+        foreach (var d in _monitor.Devices)
+        {
+            d.NotifyThresholdStateChanged();
+        }
+        foreach (var d in _previewDevices)
+        {
+            d.NotifyThresholdStateChanged();
+        }
+
+        if (IsLoaded)
+        {
+            RefreshThemeDependentControls(this);
+        }
+        if (_trayFlyout != null && _trayFlyout.IsLoaded)
+        {
+            RefreshThemeDependentControls(_trayFlyout);
+        }
+    }
+
+    private static void RefreshThemeDependentControls(DependencyObject root)
+    {
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(root);
+        while (queue.Count > 0)
+        {
+            var current = queue.Dequeue();
+            if (current is DeviceCardControl card)
+            {
+                card.RefreshThemeBrushes();
+            }
+            else if (current is NavDeviceItemControl navItem)
+            {
+                navItem.RefreshThemeBrushes();
+                continue;
+            }
+            if (current is BatteryMeterControl meter)
+            {
+                meter.RefreshVisual();
+                continue;
+            }
+            if (current is ConnectionBadgeControl badge)
+            {
+                badge.RefreshVisual();
+                continue;
+            }
+            if (current is BatteryHistoryChartControl chart)
+            {
+                chart.RefreshTheme();
+                continue;
+            }
+
+            int count = VisualTreeHelper.GetChildrenCount(current);
+            for (int i = 0; i < count; i++)
+            {
+                queue.Enqueue(VisualTreeHelper.GetChild(current, i));
+            }
+        }
     }
 
     private void OnNoticeInspectDevice(DeviceInfo device)
@@ -214,14 +480,43 @@ public partial class MainWindow : Window
         }
     }
 
+    private void NavDeviceItem_Clicked(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is DeviceInfo device)
+        {
+            if (ReferenceEquals(_selectedDevice, device)) return;
+            OpenDeviceDetail(device);
+        }
+    }
+
+    private void NavAllDevicesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_selectedDevice != null || _isSettingsOpen)
+        {
+            NavigateBackToAllDevices();
+        }
+    }
+
     private void BackButton_Click(object sender, RoutedEventArgs e)
     {
         NavigateBackToAllDevices();
     }
 
+    private void SettingsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isSettingsOpen)
+        {
+            NavigateBackToAllDevices();
+        }
+        else
+        {
+            OpenSettings();
+        }
+    }
+
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_selectedDevice == null) return;
+        if (_selectedDevice == null && !_isSettingsOpen) return;
 
         bool isAltLeft = e.Key == Key.System && e.SystemKey == Key.Left && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
         if (e.Key == Key.Escape || e.Key == Key.BrowserBack || isAltLeft)
@@ -233,47 +528,229 @@ public partial class MainWindow : Window
 
     private void OnWindowMouseDown(object sender, MouseButtonEventArgs e)
     {
-        if (_selectedDevice != null && e.ChangedButton == MouseButton.XButton1)
+        if ((_selectedDevice != null || _isSettingsOpen) && e.ChangedButton == MouseButton.XButton1)
         {
             NavigateBackToAllDevices();
             e.Handled = true;
         }
     }
 
+    private bool ShouldAnimateNavigation() =>
+        ShowInTaskbar && IsLoaded && IsVisible && Left > -10000 && Top > -10000;
+
+    private void UpdateNavigationIndicators()
+    {
+        bool isDashboard = _selectedDevice == null && !_isSettingsOpen;
+        TitleBarBackButton.IsEnabled = !isDashboard;
+
+        NavAllDevicesPill.Visibility = isDashboard ? Visibility.Visible : Visibility.Collapsed;
+        NavAllDevicesSelectedBg.Visibility = isDashboard ? Visibility.Visible : Visibility.Collapsed;
+
+        NavSettingsPill.Visibility = _isSettingsOpen ? Visibility.Visible : Visibility.Collapsed;
+        NavSettingsSelectedBg.Visibility = _isSettingsOpen ? Visibility.Visible : Visibility.Collapsed;
+
+        // Highlight the matching device shortcut in the left NavigationView rail
+        UpdateNavDeviceSelection();
+    }
+
+    private void UpdateNavDeviceSelection()
+    {
+        if (!IsLoaded) return;
+        var queue = new Queue<DependencyObject>();
+        queue.Enqueue(NavDevicesItemsControl);
+        while (queue.Count > 0)
+        {
+            var cur = queue.Dequeue();
+            if (cur is NavDeviceItemControl item)
+            {
+                item.SetSelected(_selectedDevice != null && ReferenceEquals(item.DataContext, _selectedDevice));
+                continue;
+            }
+            int count = VisualTreeHelper.GetChildrenCount(cur);
+            for (int i = 0; i < count; i++)
+            {
+                queue.Enqueue(VisualTreeHelper.GetChild(cur, i));
+            }
+        }
+    }
+
+    private static void PlayForwardInMotion(UIElement target, TranslateTransform transform)
+    {
+        target.BeginAnimation(OpacityProperty, null);
+        transform.BeginAnimation(TranslateTransform.YProperty, null);
+
+        target.Opacity = 0;
+        transform.Y = ForwardInOffsetY;
+
+        var slideIn = new DoubleAnimation(ForwardInOffsetY, 0, ForwardInDuration)
+        {
+            EasingFunction = DecelerateEase
+        };
+        var fadeIn = new DoubleAnimation(0, 1, ForwardInFadeDuration)
+        {
+            EasingFunction = DecelerateEase
+        };
+
+        transform.BeginAnimation(TranslateTransform.YProperty, slideIn);
+        target.BeginAnimation(OpacityProperty, fadeIn);
+    }
+
+    private static void SnapMotionToRest(UIElement target, TranslateTransform transform)
+    {
+        target.BeginAnimation(OpacityProperty, null);
+        transform.BeginAnimation(TranslateTransform.YProperty, null);
+        target.Opacity = 1.0;
+        transform.Y = 0.0;
+    }
+
     public void OpenDeviceDetail(DeviceInfo device)
     {
+        _navTransitionGeneration++;
+
         if (_deviceDetailView == null)
         {
             _deviceDetailView = new DeviceDetailView();
+            _deviceDetailView.AttachHistoryService(_monitor.History);
+            _deviceDetailView.BackRequested += (_, _) => NavigateBackToAllDevices();
             DeviceDetailHost.Content = _deviceDetailView;
         }
 
+        _isSettingsOpen = false;
+        SettingsHost.Visibility = Visibility.Collapsed;
+
         _selectedDevice = device;
         _deviceDetailView.DataContext = device;
+        _deviceDetailView.RefreshHistory();
 
-        DetailHeaderTitleText.Text = device.Name;
-        DetailHeaderSubtitleText.Text = $"{device.Brand} • {device.ConnectionLabel}";
-
-        AllDevicesHeaderPanel.Visibility = Visibility.Collapsed;
-        DetailHeaderPanel.Visibility = Visibility.Visible;
-
-        AllDevicesScrollViewer.Visibility = Visibility.Collapsed;
+        // Collapse dashboard synchronously so background card pulse animations pause immediately (Gate 4 GPU hygiene)
+        DashboardContainer.Visibility = Visibility.Collapsed;
         DeviceDetailHost.Visibility = Visibility.Visible;
+        UpdateNavigationIndicators();
+
+        if (ShouldAnimateNavigation())
+        {
+            PlayForwardInMotion(DeviceDetailHost, DetailSlideTransform);
+        }
+        else
+        {
+            SnapMotionToRest(DeviceDetailHost, DetailSlideTransform);
+        }
     }
 
-    public void NavigateBackToAllDevices()
+    public void OpenSettings()
     {
+        _navTransitionGeneration++;
+
+        if (_settingsView == null)
+        {
+            _settingsView = new SettingsView(_startupService, updated => ApplySettings(updated, persist: true));
+            SettingsHost.Content = _settingsView;
+        }
+
         _selectedDevice = null;
         if (_deviceDetailView != null)
         {
             _deviceDetailView.DataContext = null;
         }
-
-        DetailHeaderPanel.Visibility = Visibility.Collapsed;
-        AllDevicesHeaderPanel.Visibility = Visibility.Visible;
-
         DeviceDetailHost.Visibility = Visibility.Collapsed;
-        AllDevicesScrollViewer.Visibility = Visibility.Visible;
+
+        _isSettingsOpen = true;
+        _settingsView.LoadSettings(_settings);
+
+        DashboardContainer.Visibility = Visibility.Collapsed;
+        SettingsHost.Visibility = Visibility.Visible;
+        UpdateNavigationIndicators();
+
+        if (ShouldAnimateNavigation())
+        {
+            PlayForwardInMotion(SettingsHost, SettingsSlideTransform);
+        }
+        else
+        {
+            SnapMotionToRest(SettingsHost, SettingsSlideTransform);
+        }
+    }
+
+    public void NavigateBackToAllDevices()
+    {
+        int generation = ++_navTransitionGeneration;
+
+        bool wasDetailVisible = DeviceDetailHost.Visibility == Visibility.Visible;
+        bool wasSettingsVisible = SettingsHost.Visibility == Visibility.Visible;
+
+        _selectedDevice = null;
+        _isSettingsOpen = false;
+        UpdateNavigationIndicators();
+
+        if (!ShouldAnimateNavigation() || (!wasDetailVisible && !wasSettingsVisible))
+        {
+            if (_deviceDetailView != null)
+            {
+                _deviceDetailView.DataContext = null;
+            }
+            SnapMotionToRest(DeviceDetailHost, DetailSlideTransform);
+            SnapMotionToRest(SettingsHost, SettingsSlideTransform);
+            SnapMotionToRest(DashboardContainer, DashboardSlideTransform);
+
+            DeviceDetailHost.Visibility = Visibility.Collapsed;
+            SettingsHost.Visibility = Visibility.Collapsed;
+            DashboardContainer.Visibility = Visibility.Visible;
+            return;
+        }
+
+        // Microsoft Fluent "Backward-out" motion (accelerates downward following gravity over 150ms),
+        // followed by gentle "Backward-in" reveal of the All Devices dashboard.
+        UIElement outgoingHost = wasDetailVisible ? DeviceDetailHost : SettingsHost;
+        TranslateTransform outgoingTransform = wasDetailVisible ? DetailSlideTransform : SettingsSlideTransform;
+
+        if (wasDetailVisible && _deviceDetailView != null)
+        {
+            // Stop charging halo immediately while keeping visual snapshot intact for the 150ms slide-down
+            _deviceDetailView.StopAnimationsForExit();
+        }
+
+        outgoingHost.BeginAnimation(OpacityProperty, null);
+        outgoingTransform.BeginAnimation(TranslateTransform.YProperty, null);
+
+        var slideOut = new DoubleAnimation(0, BackwardOutOffsetY, BackwardOutDuration)
+        {
+            EasingFunction = AccelerateEase
+        };
+        var fadeOut = new DoubleAnimation(outgoingHost.Opacity, 0, BackwardOutDuration)
+        {
+            EasingFunction = AccelerateEase
+        };
+
+        fadeOut.Completed += (_, _) =>
+        {
+            if (_navTransitionGeneration != generation) return;
+
+            outgoingHost.Visibility = Visibility.Collapsed;
+            SnapMotionToRest(outgoingHost, outgoingTransform);
+
+            if (wasDetailVisible && _deviceDetailView != null)
+            {
+                _deviceDetailView.DataContext = null;
+            }
+
+            DashboardContainer.Visibility = Visibility.Visible;
+            DashboardContainer.Opacity = 0;
+            DashboardSlideTransform.Y = -14;
+
+            var dashFade = new DoubleAnimation(0, 1, BackwardInDuration)
+            {
+                EasingFunction = DecelerateEase
+            };
+            var dashSettle = new DoubleAnimation(-14, 0, BackwardInDuration)
+            {
+                EasingFunction = DecelerateEase
+            };
+            DashboardContainer.BeginAnimation(OpacityProperty, dashFade);
+            DashboardSlideTransform.BeginAnimation(TranslateTransform.YProperty, dashSettle);
+        };
+
+        outgoingTransform.BeginAnimation(TranslateTransform.YProperty, slideOut);
+        outgoingHost.BeginAnimation(OpacityProperty, fadeOut);
     }
 
     public bool OpenDeviceDetailByIndex(int index)
@@ -332,10 +809,12 @@ public partial class MainWindow : Window
         {
             PopulatePreviewDevices();
             DevicesItemsControl.ItemsSource = _previewDevices;
+            NavDevicesItemsControl.ItemsSource = _previewDevices;
         }
         else
         {
             DevicesItemsControl.ItemsSource = _monitor.Devices;
+            NavDevicesItemsControl.ItemsSource = _monitor.Devices;
         }
         UpdateSummaryUi();
     }
@@ -354,6 +833,7 @@ public partial class MainWindow : Window
             IsCharging = false,
             ConnectionType = ConnectionType.LogiBolt,
             ConnectionLabel = "Logi Bolt Receiver",
+            DischargeEtaText = "~5.7 days left",
             IconKey = "mx_master_4",
             RelativeMaxCapacityPercent = 96,
             ChargeCycleCount = 42,
@@ -442,8 +922,9 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        var (icon, hIcon) = CreateBatteryTrayIcon();
+        var (icon, hIcon) = TrayIconRenderer.CreateStaticAppIcon();
         _trayIconHandle = hIcon;
+        _lastTrayIconState = TrayIconState.StaticDefault;
         _trayIcon = new Forms.NotifyIcon
         {
             Icon = icon,
@@ -452,30 +933,129 @@ public partial class MainWindow : Window
         };
 
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Show Devices", null, (_, _) => RestoreFromTray());
+        menu.Items.Add("Show Devices", null, (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            _trayFlyout?.HideFlyout();
+            RestoreFromTray();
+        }));
         menu.Items.Add("Refresh Now", null, (_, _) => _ = _monitor.RefreshNowAsync());
         menu.Items.Add(new Forms.ToolStripSeparator());
 
-        var noticesToggleItem = new Forms.ToolStripMenuItem("Low Battery Notices")
+        _lowNoticesMenuItem = new Forms.ToolStripMenuItem("Low Battery Notices")
         {
-            Checked = true,
+            Checked = _settings.LowBatteryNoticesEnabled,
             CheckOnClick = true
         };
-        noticesToggleItem.CheckedChanged += (_, _) =>
+        _lowNoticesMenuItem.CheckedChanged += (_, _) =>
         {
-            _noticeManager.IsEnabled = noticesToggleItem.Checked;
-            if (!_noticeManager.IsEnabled)
+            if (_syncingTrayMenu) return;
+            var updated = _settings.Clone();
+            updated.LowBatteryNoticesEnabled = _lowNoticesMenuItem.Checked;
+            Dispatcher.BeginInvoke(() =>
             {
-                Dispatcher.Invoke(() => _noticeManager.CloseAll());
-            }
+                ApplySettings(updated, persist: true);
+                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings);
+            });
         };
-        menu.Items.Add(noticesToggleItem);
+        menu.Items.Add(_lowNoticesMenuItem);
+
+        _fullChargeNoticesMenuItem = new Forms.ToolStripMenuItem("Full Charge Notices")
+        {
+            Checked = _settings.FullChargeNoticesEnabled,
+            CheckOnClick = true
+        };
+        _fullChargeNoticesMenuItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTrayMenu) return;
+            var updated = _settings.Clone();
+            updated.FullChargeNoticesEnabled = _fullChargeNoticesMenuItem.Checked;
+            Dispatcher.BeginInvoke(() =>
+            {
+                ApplySettings(updated, persist: true);
+                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings);
+            });
+        };
+        menu.Items.Add(_fullChargeNoticesMenuItem);
+
+        menu.Items.Add("Settings...", null, (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            _trayFlyout?.HideFlyout();
+            RestoreFromTray();
+            OpenSettings();
+        }));
 
         menu.Items.Add(new Forms.ToolStripSeparator());
-        menu.Items.Add("Exit", null, (_, _) => ExitApplication());
+        menu.Items.Add("Exit", null, (_, _) => Dispatcher.BeginInvoke(ExitApplication));
 
         _trayIcon.ContextMenuStrip = menu;
-        _trayIcon.DoubleClick += (_, _) => RestoreFromTray();
+        _trayIcon.MouseClick += OnTrayIconMouseClick;
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            _trayFlyout?.HideFlyout();
+            RestoreFromTray();
+        });
+    }
+
+    private void SyncTrayMenuChecks()
+    {
+        if (_lowNoticesMenuItem == null && _fullChargeNoticesMenuItem == null) return;
+        _syncingTrayMenu = true;
+        try
+        {
+            if (_lowNoticesMenuItem != null)
+            {
+                _lowNoticesMenuItem.Checked = _settings.LowBatteryNoticesEnabled;
+            }
+            if (_fullChargeNoticesMenuItem != null)
+            {
+                _fullChargeNoticesMenuItem.Checked = _settings.FullChargeNoticesEnabled;
+            }
+        }
+        finally
+        {
+            _syncingTrayMenu = false;
+        }
+    }
+
+    private void OnTrayIconMouseClick(object? sender, Forms.MouseEventArgs e)
+    {
+        if (e.Button != Forms.MouseButtons.Left) return;
+        Dispatcher.BeginInvoke(ToggleTrayFlyout);
+    }
+
+    public void ToggleTrayFlyout()
+    {
+        if (_trayFlyout != null && _trayFlyout.IsVisible)
+        {
+            _trayFlyout.HideFlyout(animate: true);
+            return;
+        }
+
+        // If user clicked the tray icon while flyout was open, Deactivated just hid it moments ago
+        if (_trayFlyout != null && _trayFlyout.WasRecentlyDeactivated)
+        {
+            return;
+        }
+
+        EnsureTrayFlyoutCreated();
+        _trayFlyout!.ShowNearTray();
+    }
+
+    private void EnsureTrayFlyoutCreated()
+    {
+        if (_trayFlyout != null) return;
+
+        _trayFlyout = new TrayFlyoutWindow(
+            _monitor.Devices,
+            onSelectDevice: OnNoticeInspectDevice,
+            onOpenDashboard: RestoreFromTray,
+            onOpenSettings: () =>
+            {
+                RestoreFromTray();
+                OpenSettings();
+            },
+            onRefresh: () => _monitor.RefreshNowAsync(),
+            onExit: ExitApplication);
     }
 
     private void UpdateTrayTooltip()
@@ -491,6 +1071,31 @@ public partial class MainWindow : Window
         _trayIcon.Text = tip.Length > 63 ? tip[..63] : tip;
     }
 
+    private void UpdateDynamicTrayIcon()
+    {
+        if (_trayIcon == null) return;
+
+        var nextState = TrayIconRenderer.ComputeState(_monitor.Devices, _settings);
+        if (nextState == _lastTrayIconState)
+        {
+            return;
+        }
+
+        var (newIcon, newHandle) = TrayIconRenderer.RenderIcon(nextState);
+        var oldIcon = _trayIcon.Icon;
+        IntPtr oldHandle = _trayIconHandle;
+
+        _trayIcon.Icon = newIcon;
+        _trayIconHandle = newHandle;
+        _lastTrayIconState = nextState;
+
+        oldIcon?.Dispose();
+        if (oldHandle != IntPtr.Zero)
+        {
+            DestroyIcon(oldHandle);
+        }
+    }
+
     private static string ShortName(string name)
     {
         if (name.Contains("MX Master 4", StringComparison.OrdinalIgnoreCase)) return "MX4";
@@ -503,43 +1108,9 @@ public partial class MainWindow : Window
         return name.Length > 10 ? name[..10] : name;
     }
 
-    private static (Icon icon, IntPtr handle) CreateBatteryTrayIcon()
-    {
-        try
-        {
-            var res = System.Windows.Application.GetResourceStream(
-                new Uri("pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.ico", UriKind.Absolute));
-            if (res?.Stream != null)
-            {
-                using (res.Stream)
-                {
-                    return (new Icon(res.Stream, new System.Drawing.Size(32, 32)), IntPtr.Zero);
-                }
-            }
-        }
-        catch
-        {
-            // Fall back to procedural battery tray icon
-        }
-
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-            g.Clear(Color.Transparent);
-            using var pen = new Pen(Color.FromArgb(240, 244, 250), 2.5f);
-            g.DrawRectangle(pen, 3, 8, 22, 16);
-            using var capBrush = new SolidBrush(Color.FromArgb(240, 244, 250));
-            g.FillRectangle(capBrush, 26, 12, 3, 8);
-            using var fillBrush = new SolidBrush(Color.FromArgb(52, 211, 153));
-            g.FillRectangle(fillBrush, 6, 11, 16, 10);
-        }
-        IntPtr hIcon = bmp.GetHicon();
-        return (System.Drawing.Icon.FromHandle(hIcon), hIcon);
-    }
-
     public void RestoreFromTray()
     {
+        _trayFlyout?.HideFlyout();
         if (!IsVisible)
         {
             Show();
@@ -570,9 +1141,22 @@ public partial class MainWindow : Window
         if (_resourcesCleanedUp) return;
         _resourcesCleanedUp = true;
 
+        ThemeManager.ThemeChanged -= OnThemeChanged;
+        if (_hwndSource != null)
+        {
+            _hwndSource.RemoveHook(WndProc);
+            _hwndSource = null;
+        }
         _noticeManager.CloseAll();
         _monitor.Devices.CollectionChanged -= OnDevicesCollectionChanged;
         _monitor.PollCompleted -= OnPollCompleted;
+
+        if (_trayFlyout != null)
+        {
+            _trayFlyout.Detach();
+            try { _trayFlyout.Close(); } catch { }
+            _trayFlyout = null;
+        }
 
         if (_ownsMonitor)
         {
@@ -606,6 +1190,13 @@ public partial class MainWindow : Window
         _reallyExiting = true;
         Close();
         CleanupResources();
+        // Flush deferred WPF/DWM window teardown messages before returning so subsequent test windows start clean
+        var frame = new System.Windows.Threading.DispatcherFrame();
+        Dispatcher.BeginInvoke(
+            System.Windows.Threading.DispatcherPriority.ApplicationIdle,
+            new System.Windows.Threading.DispatcherOperationCallback(_ => { frame.Continue = false; return null; }),
+            null);
+        System.Windows.Threading.Dispatcher.PushFrame(frame);
     }
 
     private void ExitApplication()
