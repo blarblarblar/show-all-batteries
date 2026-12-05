@@ -13,6 +13,8 @@ public static class DeviceIconResolver
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string IconKey, bool IsCharging), string?> ImageUriCache = new();
     private static volatile bool _webpUnsupported;
 
+    public static bool IsWebpUnsupported => _webpUnsupported;
+
     public static void MarkWebpUnsupported()
     {
         if (_webpUnsupported) return;
@@ -26,8 +28,15 @@ public static class DeviceIconResolver
         DeviceCategory category,
         ushort? logiPid = null,
         byte? logiExtModel = null,
-        string? deviceIdOrMac = null)
+        string? deviceIdOrMac = null,
+        string? explicitIconKey = null)
     {
+        if (!string.IsNullOrWhiteSpace(explicitIconKey)
+            && !explicitIconKey.StartsWith("generic", StringComparison.OrdinalIgnoreCase))
+        {
+            return explicitIconKey;
+        }
+
         string n = name.ToLowerInvariant();
         bool isLogitech = brand.Equals("Logitech", StringComparison.OrdinalIgnoreCase)
                           || logiPid.HasValue
@@ -54,7 +63,8 @@ public static class DeviceIconResolver
 
         if (n.Contains("deathadder")) return "deathadder_v4_pro";
         if (n.Contains("keychron") || n.Contains("q11")) return "keychron_q11_ultra";
-        if (n.Contains("airpods max")) return "airpods_max";
+        if (n.Contains("airpods max")) return "airpods_max:silver";
+        if (n.Contains("airpods pro")) return "airpods_pro_3";
 
         return category switch
         {
@@ -65,6 +75,12 @@ public static class DeviceIconResolver
             _ => "generic_wireless"
         };
     }
+
+    /// <summary>
+    /// Extracts a Logitech (PID, ExtendedModel) identity from C:\ProgramData\LogiOptionsPlus\devio_cache if available.
+    /// </summary>
+    public static (ushort? Pid, byte? ExtendedModel) LookupLogiCachedIdentity(string deviceName, ushort? pid, string? deviceIdOrMac) =>
+        LogiCatalog.Value.LookupCachedIdentity(deviceName, pid, deviceIdOrMac);
 
     public static string? GetImagePackUri(string iconKey) => GetImageSourceUri(iconKey, isCharging: false);
 
@@ -107,7 +123,7 @@ public static class DeviceIconResolver
 
             string? localPath = LogiCatalog.Value.FindImageFile(depot, ext, isCharging);
             if (localPath != null)
-                return localPath;
+                return ResolveLocalAssetPath(localPath);
 
             // If charging 3/4 image isn't present in LogiOptionsPlus for this depot,
             // try bundled 3/4 fallback first, then fall back to LogiOptionsPlus top-down.
@@ -117,20 +133,44 @@ public static class DeviceIconResolver
                 if (bundled3Q != null) return bundled3Q;
 
                 string? localTopDown = LogiCatalog.Value.FindImageFile(depot, ext, isCharging: false);
-                if (localTopDown != null) return localTopDown;
+                if (localTopDown != null) return ResolveLocalAssetPath(localTopDown);
             }
 
             return GetBundledPackUri(fallbackKey, isCharging)
                    ?? GetBundledPackUri(fallbackKey, isCharging: false);
         }
 
+        // Apple AirPods Max color-variant keys (e.g. "airpods_max:space_gray", "airpods_max:sky_blue", "airpods_max:midnight")
+        if (iconKey.StartsWith("airpods_max:", StringComparison.OrdinalIgnoreCase))
+        {
+            string colorway = iconKey["airpods_max:".Length..].Trim();
+            string? colorPng = DeviceArtworkCache.EnsureAirPodsMaxColorPng(colorway, isCharging);
+            if (!string.IsNullOrEmpty(colorPng))
+                return colorPng;
+
+            return GetBundledPackUri("airpods_max", isCharging)
+                   ?? (isCharging ? GetBundledPackUri("airpods_max", isCharging: false) : null);
+        }
+
         // Bundled keys: if it's a known MX Master key (e.g. from Preview Mode), prefer live LogiOptionsPlus assets too!
         string? logiPreviewPath = TryResolveBundledKeyFromLogiOptions(iconKey, isCharging);
         if (logiPreviewPath != null)
-            return logiPreviewPath;
+            return ResolveLocalAssetPath(logiPreviewPath);
 
         return GetBundledPackUri(iconKey, isCharging)
                ?? (isCharging ? GetBundledPackUri(iconKey, isCharging: false) : null);
+    }
+
+    private static string ResolveLocalAssetPath(string localPath)
+    {
+        if (localPath.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
+        {
+            // Fast path: reuse an already-transcoded local PNG immediately (avoids WIC WebP exceptions on cold launch)
+            string? existingPng = DeviceArtworkCache.TryGetExistingCachedPng(localPath);
+            if (!string.IsNullOrEmpty(existingPng))
+                return existingPng;
+        }
+        return localPath;
     }
 
     public static string? GetBundledFallbackUri(string iconKey, bool isCharging)
@@ -142,6 +182,10 @@ public static class DeviceIconResolver
         {
             int pipeIdx = key.IndexOf('|');
             key = pipeIdx >= 0 ? key[(pipeIdx + 1)..] : string.Empty;
+        }
+        else if (key.StartsWith("airpods_max:", StringComparison.OrdinalIgnoreCase))
+        {
+            key = "airpods_max";
         }
 
         return GetBundledPackUri(key, isCharging)
@@ -179,6 +223,7 @@ public static class DeviceIconResolver
                 "deathadder_v4_pro" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/deathadder_v4_pro_charging.png",
                 "keychron_q11_ultra" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/keychron_q11_ultra_charging.png",
                 "airpods_max" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/airpods_max_charging.png",
+                "airpods_pro_3" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/airpods_pro_3_charging.png",
                 _ => null
             };
         }
@@ -191,6 +236,7 @@ public static class DeviceIconResolver
             "deathadder_v4_pro" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/deathadder_v4_pro.png",
             "keychron_q11_ultra" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/keychron_q11_ultra.png",
             "airpods_max" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/airpods_max.png",
+            "airpods_pro_3" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/airpods_pro_3.png",
             _ => null
         };
     }
@@ -240,9 +286,9 @@ public static class DeviceIconResolver
             return catalog;
         }
 
-        public ResolvedDevice? Resolve(string deviceName, ushort? pid, byte? extModel, string? deviceIdOrMac)
+        public (ushort? Pid, byte? ExtendedModel) LookupCachedIdentity(string deviceName, ushort? pid, string? deviceIdOrMac)
         {
-            // 1. Enrich missing PID or extendedModel from LogiOptionsPlus devio_cache (especially for BLE devices)
+            byte? extModel = null;
             string? mac = ExtractMacHex(deviceIdOrMac);
             if (mac != null && _cacheByMac.TryGetValue(mac, out var macHit))
             {
@@ -263,6 +309,16 @@ public static class DeviceIconResolver
                     extModel ??= pidHit.ExtendedModel;
                 }
             }
+
+            return (pid, extModel);
+        }
+
+        public ResolvedDevice? Resolve(string deviceName, ushort? pid, byte? extModel, string? deviceIdOrMac)
+        {
+            // 1. Enrich missing PID or extendedModel from LogiOptionsPlus devio_cache (especially for BLE devices)
+            var (cachedPid, cachedExt) = LookupCachedIdentity(deviceName, pid, deviceIdOrMac);
+            pid ??= cachedPid;
+            extModel ??= cachedExt;
 
             // 2. Look up device entry by PID first
             if (pid.HasValue && _byPid.TryGetValue(pid.Value, out var byPidEntry))
@@ -323,15 +379,15 @@ public static class DeviceIconResolver
                 {
                     string? extFile = FirstExisting(
                         Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.png"),
-                        _webpUnsupported ? null : Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.webp"));
+                        Path.Combine(deviceDir, $"{prefix}_ext_{ext.Value}.webp"));
                     if (extFile != null) return extFile;
                 }
 
                 string? coreFile = FirstExisting(
                     Path.Combine(deviceDir, $"{prefix}_core.png"),
                     Path.Combine(deviceDir, $"{prefix}.png"),
-                    _webpUnsupported ? null : Path.Combine(deviceDir, $"{prefix}_core.webp"),
-                    _webpUnsupported ? null : Path.Combine(deviceDir, $"{prefix}.webp"));
+                    Path.Combine(deviceDir, $"{prefix}_core.webp"),
+                    Path.Combine(deviceDir, $"{prefix}.webp"));
                 if (coreFile != null) return coreFile;
             }
 
@@ -342,12 +398,12 @@ public static class DeviceIconResolver
                 if (ext.HasValue && entry.DerivativeThumbnails.TryGetValue(ext.Value, out var derivThumb))
                 {
                     string p = Path.Combine(thumbDir, derivThumb);
-                    if ((!_webpUnsupported || !p.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) && File.Exists(p)) return p;
+                    if (File.Exists(p)) return p;
                 }
                 if (!string.IsNullOrEmpty(entry.DefaultThumbnail))
                 {
                     string p = Path.Combine(thumbDir, entry.DefaultThumbnail);
-                    if ((!_webpUnsupported || !p.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)) && File.Exists(p)) return p;
+                    if (File.Exists(p)) return p;
                 }
             }
 

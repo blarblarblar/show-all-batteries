@@ -4,15 +4,18 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)
 ![.NET](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
-![Version](https://img.shields.io/badge/version-1.1.0-10B981)
+![Version](https://img.shields.io/badge/version-1.2.0-10B981)
 
 ## Features
 
-- **Unified Multi-Protocol Hardware Monitoring**
-  - **Logitech HID++ 2.0**: Logi Bolt (`0xC548`), Unifying (`0xC52B`/`0xC532`), Lightspeed receivers, and direct USB connections — reads receiver pairing tables (`0xB5`) and caches resolved identities so sleep cycles or Logi Options+ contention never fall back to generic names or icons.
+- **Unified Multi-Protocol Hardware Monitoring & Colorway Identity**
+  - **Logitech HID++ 2.0**: Logi Bolt (`0xC548`), Unifying (`0xC52B`/`0xC532`), Lightspeed receivers, and direct USB connections — reads receiver pairing tables (`0xB5`) and `extendedModelId` SKU/colorways, caching resolved identities and color-matched artwork cleanly across sleep cycles and Logi Options+ contention.
   - **Razer 90-Byte HID Protocol**: Razer HyperPolling Wireless Dongles and USB-C wired modes (DeathAdder V4 Pro, DeathAdder V3 Pro, Viper V3 Pro, Viper V2 Pro, Basilisk V3 Pro, and standalone HyperPolling dongles) with strict transaction/command/CRC validation to prevent Razer Synapse contention glitches.
   - **Keychron Ultra-Link 8K & Raw HID**: Instant paired-device identification and Connected/Inactive detection over `0xFFC1` (`0xB5/0x03`) without colliding with Keychron Launcher (`0xFF60`), plus optional `0xA4` keyboard battery and `0xB3/0x06` wireless mouse battery queries. Includes `Scripts/Set-KeychronSleepTimers.ps1` to view or adjust Keychron wireless idle/sleep timers over Raw HID.
-  - **Bluetooth Classic & Bluetooth LE**: Standard Windows PnP (`DEVPKEY_Bluetooth_Battery`) and BLE GATT Battery Service (`0x180F` / `0x2A19`), BLE Battery Health telemetry (`0x2BEA` / `0x2BEB`), plus passive Apple Continuity BLE beacon decoding (`0x004C` / `0x07`) for **Apple AirPods Max** (Lightning & USB-C) and AirPods models correlated with paired Windows Bluetooth devices.
+  - **Bluetooth Classic, BLE GATT & Apple Continuity**: Windows PnP (`DEVPKEY_Bluetooth_Battery`), BLE GATT Battery Service (`0x180F` / `0x2A19`), plus passive Apple Continuity BLE beacon decoding (`0x004C` / `0x07`) for **Apple AirPods Pro 3** (with **Left / Right / Charging Case** multi-component readouts), **Apple AirPods Max** (Lightning & USB-C with hardware colorway grading), and AirPods models correlated with paired Windows Bluetooth devices.
+- **Duplicate Companion-App Alert Silencing**
+  - Automatically detects installed companion apps and system alert sources per device (**Logi Options+**, **Logitech G HUB**, **Razer Synapse**, **Keychron Launcher**, **Corsair iCUE**, **SteelSeries GG**, **MagicPods**, and **Windows Bluetooth Alerts**).
+  - Provides a one-click, reversible **Other App Alerts** section inside each Device Detail View—plus a dismissible InfoBar when a newly added device has unmuted companion alerts—so only Show All Batteries notifies you.
 - **Windows 11 Fluent Light & Dark Themes + Acrylic Backdrop**
   - Automatically follows your Windows Light/Dark mode preference by default (`System`, `Dark`, or `Light` selectable in Settings).
   - Native Windows 11 DWM Acrylic backdrops (`DWMWA_SYSTEMBACKDROP_TYPE`) with clean solid fallback when transparency effects are disabled.
@@ -42,7 +45,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 ## Installation
 
 ### Download Prebuilt Executable (Recommended)
-1. Download `ShowAllBatteries-v1.1.0-win-x64.zip` from the [Releases](../../releases) page.
+1. Download `ShowAllBatteries-v1.2.0-win-x64.zip` from the [Releases](../../releases) page.
 2. Extract and run `ShowAllBatteries.exe` (self-contained .NET 8 `win-x64` ReadyToRun single-file executable — no separate .NET runtime installation required).
 
 ### Build from Source
@@ -77,7 +80,7 @@ The published executable will be created in `publish\ShowAllBatteries.exe`.
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 11 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 13 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -87,17 +90,20 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 7. Steady-state memory stability across repeated poll and detail navigation cycles
 8. Settings persistence, dynamic tray icon, flyout & alert gates
 9. Battery history persistence, discharge ETA & chart ranges
-10. Real-process low startup CPU impact
-11. Real-process single-instance enforcement
+10. Companion app alert detection, 1-click mute & newly-detected device banner
+11. Apple AirPods Pro 3 BLE multi-component (`L / R / Case`) decoding & hardware identity
+12. Real-process low startup CPU impact
+13. Real-process single-instance enforcement
 
 ## Project Structure
 
 - `App.xaml` / `App.xaml.cs` — Single-instance activation, CLI modes, and shared resources
-- `MainWindow.xaml` / `MainWindow.xaml.cs` — Navigation shell, device grid, Preview Mode, tray flyout host, `WM_DEVICECHANGE` hook, and detail/settings views
+- `MainWindow.xaml` / `MainWindow.xaml.cs` — Navigation shell, device grid, duplicate-alert InfoBar, Preview Mode, tray flyout host, `WM_DEVICECHANGE` hook, and detail/settings views
 - `Themes/` — Windows 11 Fluent Dark (`FluentDark.xaml`) and Fluent Light (`FluentLight.xaml`) resource dictionaries
 - `Controls/` — `TrayFlyoutWindow`, `SettingsView`, `DeviceDetailView`, `BatteryHistoryChartControl`, `BatteryHealthSection`, `DeviceCardControl`, `NavDeviceItemControl`, `BatteryMeterControl`, `ConnectionBadgeControl`, `ChargingPulseHelper`, and `LowBatteryNoticeWindow`
-- `Models/` — `DeviceInfo`, `AppSettings`, `BatteryHistoryModels`, and enums
-- `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
+- `Models/` — `DeviceInfo`, `AppSettings`, `BatteryHistoryModels`, `CompanionAlertModels`, and enums
+- `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and device artwork (standard & charging variants)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 11-gate E2E WPF performance and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 13-gate E2E WPF performance and stability test suite
+- `ROADMAP.md` — Planned wireless headphone expansion and feature backlog

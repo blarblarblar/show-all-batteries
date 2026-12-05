@@ -37,22 +37,41 @@ public sealed class DeviceImageMultiConverter : IMultiValueConverter
         string? sourceStr = DeviceIconResolver.GetImageSourceUri(iconKey, isCharging: useThreeQuarter);
         if (sourceStr == null) return null;
 
-        BitmapSource? colorBmp = TryLoadColorBitmap(sourceStr);
+        BitmapSource? colorBmp = (sourceStr.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) && DeviceIconResolver.IsWebpUnsupported)
+            ? null
+            : TryLoadColorBitmap(sourceStr);
         if (colorBmp == null)
         {
             if (sourceStr.EndsWith(".webp", StringComparison.OrdinalIgnoreCase))
             {
-                DeviceIconResolver.MarkWebpUnsupported();
+                if (ColorCache.TryGetValue(sourceStr, out var cachedWebp))
+                {
+                    colorBmp = cachedWebp;
+                }
+                else
+                {
+                    // PC lacks the optional Windows WebP WIC codec: decode in-memory via libwebp immediately
+                    // and persist a cached local PNG asynchronously so EVERY manufacturer colorway asset renders fast!
+                    DeviceIconResolver.MarkWebpUnsupported();
+                    colorBmp = DeviceArtworkCache.DecodeWebpToBitmapAndCacheAsync(sourceStr);
+                    if (colorBmp != null)
+                    {
+                        ColorCache[sourceStr] = colorBmp;
+                    }
+                }
             }
 
-            // Fallback to embedded PNG if an external LogiOptionsPlus .webp cannot be decoded (e.g. missing WIC WebP codec)
-            string? fallbackUri = DeviceIconResolver.GetBundledFallbackUri(iconKey, isCharging: useThreeQuarter);
-            if (!string.IsNullOrEmpty(fallbackUri) && !fallbackUri.Equals(sourceStr, StringComparison.OrdinalIgnoreCase))
+            // Final safety fallback to embedded PNG if external file is unreadable
+            if (colorBmp == null)
             {
-                colorBmp = TryLoadColorBitmap(fallbackUri);
-                if (colorBmp != null)
+                string? fallbackUri = DeviceIconResolver.GetBundledFallbackUri(iconKey, isCharging: useThreeQuarter);
+                if (!string.IsNullOrEmpty(fallbackUri) && !fallbackUri.Equals(sourceStr, StringComparison.OrdinalIgnoreCase))
                 {
-                    ColorCache[sourceStr] = colorBmp;
+                    colorBmp = TryLoadColorBitmap(fallbackUri);
+                    if (colorBmp != null)
+                    {
+                        ColorCache[sourceStr] = colorBmp;
+                    }
                 }
             }
         }

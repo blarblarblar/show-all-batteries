@@ -27,8 +27,16 @@ public sealed class DeviceMonitorService : IDisposable
     {
         public string? BestName { get; set; }
         public string? BestIconKey { get; set; }
+        public string? BestColorName { get; set; }
+        public string? BestHardwareModelCode { get; set; }
         public DeviceCategory BestCategory { get; set; } = DeviceCategory.Generic;
         public int? LastBatteryPercent { get; set; }
+        public int? LastLeftBatteryPercent { get; set; }
+        public bool LastIsLeftCharging { get; set; }
+        public int? LastRightBatteryPercent { get; set; }
+        public bool LastIsRightCharging { get; set; }
+        public int? LastCaseBatteryPercent { get; set; }
+        public bool LastIsCaseCharging { get; set; }
         public int? LastRelativeMaxCapacityPercent { get; set; }
         public int? LastChargeCycleCount { get; set; }
         public int? LastDesignedCycleCount { get; set; }
@@ -273,7 +281,7 @@ public sealed class DeviceMonitorService : IDisposable
                 rec.BestCategory = dev.Category;
             }
 
-            if (!IsGenericIconKey(dev.IconKey))
+            if (ScoreIconKeySpecificity(dev.IconKey) >= ScoreIconKeySpecificity(rec.BestIconKey) && !IsGenericIconKey(dev.IconKey))
             {
                 rec.BestIconKey = dev.IconKey;
             }
@@ -288,6 +296,16 @@ public sealed class DeviceMonitorService : IDisposable
                 if (!IsGenericIconKey(resolvedIcon))
                     rec.BestIconKey = resolvedIcon;
             }
+
+            if (!string.IsNullOrWhiteSpace(dev.ColorName))
+                rec.BestColorName = dev.ColorName;
+            else if (!string.IsNullOrWhiteSpace(rec.BestColorName))
+                dev.ColorName = rec.BestColorName;
+
+            if (!string.IsNullOrWhiteSpace(dev.HardwareModelCode))
+                rec.BestHardwareModelCode = dev.HardwareModelCode;
+            else if (!string.IsNullOrWhiteSpace(rec.BestHardwareModelCode))
+                dev.HardwareModelCode = rec.BestHardwareModelCode;
 
             // 2. Preserve health metrics if a poll temporarily omits them
             if (dev.RelativeMaxCapacityPercent.HasValue)
@@ -319,6 +337,39 @@ public sealed class DeviceMonitorService : IDisposable
                 else if (rec.LastBatteryPercent.HasValue)
                     dev.BatteryPercent = rec.LastBatteryPercent;
 
+                if (dev.LeftBatteryPercent.HasValue)
+                {
+                    rec.LastLeftBatteryPercent = dev.LeftBatteryPercent;
+                    rec.LastIsLeftCharging = dev.IsLeftCharging;
+                }
+                else if (rec.LastLeftBatteryPercent.HasValue)
+                {
+                    dev.LeftBatteryPercent = rec.LastLeftBatteryPercent;
+                    dev.IsLeftCharging = rec.LastIsLeftCharging;
+                }
+
+                if (dev.RightBatteryPercent.HasValue)
+                {
+                    rec.LastRightBatteryPercent = dev.RightBatteryPercent;
+                    rec.LastIsRightCharging = dev.IsRightCharging;
+                }
+                else if (rec.LastRightBatteryPercent.HasValue)
+                {
+                    dev.RightBatteryPercent = rec.LastRightBatteryPercent;
+                    dev.IsRightCharging = rec.LastIsRightCharging;
+                }
+
+                if (dev.CaseBatteryPercent.HasValue)
+                {
+                    rec.LastCaseBatteryPercent = dev.CaseBatteryPercent;
+                    rec.LastIsCaseCharging = dev.IsCaseCharging;
+                }
+                else if (rec.LastCaseBatteryPercent.HasValue)
+                {
+                    dev.CaseBatteryPercent = rec.LastCaseBatteryPercent;
+                    dev.IsCaseCharging = rec.LastIsCaseCharging;
+                }
+
                 if (dev.State == DeviceConnectionState.Charging)
                 {
                     rec.LastChargingUtc = nowUtc;
@@ -345,6 +396,21 @@ public sealed class DeviceMonitorService : IDisposable
 
                     if (rec.LastBatteryPercent.HasValue)
                         dev.BatteryPercent = rec.LastBatteryPercent;
+                    if (rec.LastLeftBatteryPercent.HasValue)
+                    {
+                        dev.LeftBatteryPercent = rec.LastLeftBatteryPercent;
+                        dev.IsLeftCharging = rec.LastIsLeftCharging;
+                    }
+                    if (rec.LastRightBatteryPercent.HasValue)
+                    {
+                        dev.RightBatteryPercent = rec.LastRightBatteryPercent;
+                        dev.IsRightCharging = rec.LastIsRightCharging;
+                    }
+                    if (rec.LastCaseBatteryPercent.HasValue)
+                    {
+                        dev.CaseBatteryPercent = rec.LastCaseBatteryPercent;
+                        dev.IsCaseCharging = rec.LastIsCaseCharging;
+                    }
 
                     if (string.IsNullOrWhiteSpace(dev.StatusDetail) && !string.IsNullOrWhiteSpace(rec.LastStatusDetail))
                         dev.StatusDetail = rec.LastStatusDetail;
@@ -355,7 +421,19 @@ public sealed class DeviceMonitorService : IDisposable
                     dev.State = DeviceConnectionState.Inactive;
                     dev.IsCharging = false;
                     dev.BatteryPercent = null;
+                    dev.LeftBatteryPercent = null;
+                    dev.IsLeftCharging = false;
+                    dev.RightBatteryPercent = null;
+                    dev.IsRightCharging = false;
+                    dev.CaseBatteryPercent = null;
+                    dev.IsCaseCharging = false;
                     rec.LastBatteryPercent = null;
+                    rec.LastLeftBatteryPercent = null;
+                    rec.LastIsLeftCharging = false;
+                    rec.LastRightBatteryPercent = null;
+                    rec.LastIsRightCharging = false;
+                    rec.LastCaseBatteryPercent = null;
+                    rec.LastIsCaseCharging = false;
                     rec.LastChargingUtc = null;
                 }
             }
@@ -406,6 +484,22 @@ public sealed class DeviceMonitorService : IDisposable
         string.IsNullOrWhiteSpace(iconKey)
         || iconKey.StartsWith("generic", StringComparison.OrdinalIgnoreCase);
 
+    private static int ScoreIconKeySpecificity(string? iconKey)
+    {
+        if (IsGenericIconKey(iconKey)) return 0;
+        if (iconKey!.StartsWith("logi:", StringComparison.OrdinalIgnoreCase))
+        {
+            // logi:<depot>:<ext>|<fallback> with non-empty ext has highest specificity
+            int pipe = iconKey.IndexOf('|');
+            string core = pipe >= 0 ? iconKey[5..pipe] : iconKey[5..];
+            int colon = core.IndexOf(':');
+            return (colon >= 0 && colon + 1 < core.Length) ? 30 : 20;
+        }
+        if (iconKey.StartsWith("airpods_max:", StringComparison.OrdinalIgnoreCase))
+            return 30;
+        return 10;
+    }
+
     private static List<DeviceInfo> DeduplicateAndOrder(List<DeviceInfo> discovered)
     {
         // Deduplicate devices that appear on multiple transports simultaneously
@@ -449,6 +543,12 @@ public sealed class DeviceMonitorService : IDisposable
 
     private static void MergeHealthTelemetry(DeviceInfo target, DeviceInfo source)
     {
+        if (ScoreIconKeySpecificity(source.IconKey) > ScoreIconKeySpecificity(target.IconKey))
+            target.IconKey = source.IconKey;
+        if (string.IsNullOrWhiteSpace(target.ColorName) && !string.IsNullOrWhiteSpace(source.ColorName))
+            target.ColorName = source.ColorName;
+        if (string.IsNullOrWhiteSpace(target.HardwareModelCode) && !string.IsNullOrWhiteSpace(source.HardwareModelCode))
+            target.HardwareModelCode = source.HardwareModelCode;
         if (!target.RelativeMaxCapacityPercent.HasValue && source.RelativeMaxCapacityPercent.HasValue)
             target.RelativeMaxCapacityPercent = source.RelativeMaxCapacityPercent;
         if (!target.ChargeCycleCount.HasValue && source.ChargeCycleCount.HasValue)
@@ -539,9 +639,17 @@ public sealed class DeviceMonitorService : IDisposable
                            || existing.State != incoming.State
                            || existing.BatteryPercent != incoming.BatteryPercent
                            || existing.IsCharging != incoming.IsCharging
+                           || existing.LeftBatteryPercent != incoming.LeftBatteryPercent
+                           || existing.IsLeftCharging != incoming.IsLeftCharging
+                           || existing.RightBatteryPercent != incoming.RightBatteryPercent
+                           || existing.IsRightCharging != incoming.IsRightCharging
+                           || existing.CaseBatteryPercent != incoming.CaseBatteryPercent
+                           || existing.IsCaseCharging != incoming.IsCaseCharging
                            || existing.ConnectionType != incoming.ConnectionType
                            || existing.ConnectionLabel != incoming.ConnectionLabel
                            || existing.IconKey != incoming.IconKey
+                           || existing.ColorName != incoming.ColorName
+                           || existing.HardwareModelCode != incoming.HardwareModelCode
                            || existing.ChargingEtaTooltip != incoming.ChargingEtaTooltip
                            || existing.DischargeEtaText != incoming.DischargeEtaText
                            || existing.StatusDetail != incoming.StatusDetail
@@ -558,9 +666,17 @@ public sealed class DeviceMonitorService : IDisposable
             existing.State = incoming.State;
             existing.BatteryPercent = incoming.BatteryPercent;
             existing.IsCharging = incoming.IsCharging;
+            existing.LeftBatteryPercent = incoming.LeftBatteryPercent;
+            existing.IsLeftCharging = incoming.IsLeftCharging;
+            existing.RightBatteryPercent = incoming.RightBatteryPercent;
+            existing.IsRightCharging = incoming.IsRightCharging;
+            existing.CaseBatteryPercent = incoming.CaseBatteryPercent;
+            existing.IsCaseCharging = incoming.IsCaseCharging;
             existing.ConnectionType = incoming.ConnectionType;
             existing.ConnectionLabel = incoming.ConnectionLabel;
             existing.IconKey = incoming.IconKey;
+            existing.ColorName = incoming.ColorName;
+            existing.HardwareModelCode = incoming.HardwareModelCode;
             existing.ChargingEtaTooltip = incoming.ChargingEtaTooltip;
             existing.DischargeEtaText = incoming.DischargeEtaText;
             existing.StatusDetail = incoming.StatusDetail;

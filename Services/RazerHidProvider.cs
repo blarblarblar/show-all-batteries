@@ -120,6 +120,8 @@ public sealed class RazerHidProvider : IDeviceProvider
                     ? DeviceConnectionState.Charging
                     : DeviceConnectionState.Connected;
 
+            var variant = HardwareIdentityCatalog.ResolveRazer(endpoint.ProductId, displayName);
+
             results.Add(new DeviceInfo
             {
                 Id = $"razer:{displayName.ToLowerInvariant().Replace(' ', '_')}",
@@ -131,7 +133,9 @@ public sealed class RazerHidProvider : IDeviceProvider
                 IsCharging = finalCharging,
                 ConnectionType = connType,
                 ConnectionLabel = connLabel,
-                IconKey = DeviceIconResolver.ResolveIconKey(displayName, "Razer", DeviceCategory.Mouse),
+                IconKey = DeviceIconResolver.ResolveIconKey(displayName, "Razer", DeviceCategory.Mouse, explicitIconKey: variant.IconVariantKey),
+                ColorName = variant.ColorName,
+                HardwareModelCode = variant.ModelCode,
                 SortPriority = 20,
                 LastUpdated = DateTime.UtcNow
             });

@@ -86,11 +86,13 @@ internal static class Program
         RunTest(results, "7. Steady-State Memory Stability (20 Polls + 15 Detail Cycles)", TestSteadyStateMemoryStability);
         RunTest(results, "8. Settings Persistence, Dynamic Tray Icon, Flyout & Alert Gates", TestSettingsFlyoutAndAlerts);
         RunTest(results, "9. Battery History Persistence, Discharge ETA & Chart Ranges", TestBatteryHistoryAndDischargeEta);
+        RunTest(results, "10. Companion App Alert Detection, 1-Click Mute & New-Device Banner", TestCompanionAppAlertSilencing);
+        RunTest(results, "11. AirPods Pro 3 BLE Multi-Component (L/R/Case) & Hardware Identity", TestAirPodsPro3MultiComponent);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "10. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "11. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "12. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "13. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
@@ -738,6 +740,203 @@ internal static class Program
             second?.Dispose();
             first?.Dispose();
         }
+    }
+
+    private sealed class SimulatedCompanionBackend : ICompanionNotificationBackend
+    {
+        private readonly HashSet<string> _installedTokens = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, bool> _mutedByAppId = new(StringComparer.OrdinalIgnoreCase);
+
+        public SimulatedCompanionBackend(params string[] installedTokens)
+        {
+            foreach (var t in installedTokens) _installedTokens.Add(t);
+        }
+
+        public IReadOnlyList<string> GetExistingNotificationAppIds() => _mutedByAppId.Keys.ToList();
+
+        public bool IsAppMuted(IReadOnlyList<string> appIds) =>
+            appIds.Count > 0 && appIds.All(id => _mutedByAppId.TryGetValue(id, out bool m) && m);
+
+        public bool SetAppMuted(IReadOnlyList<string> appIds, bool muted, out string? errorMessage)
+        {
+            errorMessage = null;
+            foreach (var id in appIds)
+            {
+                _mutedByAppId[id] = muted;
+            }
+            return true;
+        }
+
+        public bool IsInstalled(
+            IEnumerable<string> directoryOrFileCandidates,
+            IEnumerable<string> uninstallNameTokens,
+            IEnumerable<string> processNameTokens,
+            out string? launchExePath)
+        {
+            launchExePath = null;
+            foreach (var token in uninstallNameTokens.Concat(processNameTokens))
+            {
+                if (_installedTokens.Any(x => x.Contains(token, StringComparison.OrdinalIgnoreCase) || token.Contains(x, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private static string TestCompanionAppAlertSilencing()
+    {
+        var backend = new SimulatedCompanionBackend("Logi Options+", "Razer Synapse");
+        var companionSvc = new CompanionAlertService(backend);
+
+        var mx4 = new DeviceInfo
+        {
+            Id = "comp:mx4",
+            Name = "MX Master 4",
+            Brand = "Logitech",
+            Category = DeviceCategory.Mouse,
+            State = DeviceConnectionState.Connected,
+            BatteryPercent = 78,
+            ConnectionType = ConnectionType.LogiBolt,
+            ConnectionLabel = "Logi Bolt Receiver",
+            IconKey = "mx_master_4"
+        };
+        var btAirpods = new DeviceInfo
+        {
+            Id = "comp:apm",
+            Name = "AirPods Max",
+            Brand = "Apple",
+            Category = DeviceCategory.Headphones,
+            State = DeviceConnectionState.Connected,
+            BatteryPercent = 91,
+            ConnectionType = ConnectionType.Bluetooth,
+            ConnectionLabel = "Bluetooth",
+            IconKey = "airpods_max"
+        };
+
+        var logiSources = companionSvc.DetectForDevice(mx4);
+        Assert(logiSources.Any(s => s.DisplayName == "Logi Options+" && !s.IsMuted),
+            "Expected unmuted Logi Options+ companion source for Logitech device");
+
+        var btSources = companionSvc.DetectForDevice(btAirpods);
+        Assert(btSources.Any(s => s.DisplayName == "Windows Bluetooth Alerts" && !s.IsMuted),
+            "Expected unmuted Windows Bluetooth Alerts source for Bluetooth device");
+
+        var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { mx4 } };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+        var win = new MainWindow(
+            monitor,
+            autoStartMonitor: false,
+            createTrayIcon: false,
+            companionAlertService: companionSvc)
+        {
+            Left = -20000,
+            Top = -20000,
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+        try
+        {
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+
+            // Newly detected Logitech device with unmuted Logi Options+ should surface the Dashboard InfoBar
+            Assert(win.IsCompanionBannerVisible, "Expected duplicate-alert banner when newly detected device has unmuted Logi Options+");
+
+            // Open Device Detail View -> verify companion card lists Logi Options+
+            win.OpenDeviceDetail(monitor.Devices[0]);
+            PumpWpfLayout(win);
+
+            Assert(win.DetailView != null && win.DetailView.CompanionSources.Count == 1,
+                $"Expected 1 companion source in DeviceDetailView, got {win.DetailView?.CompanionSources.Count ?? 0}");
+
+            var src = win.DetailView!.CompanionSources[0];
+            Assert(companionSvc.SetSourceMuted(src, muted: true, out _), "Failed to mute Logi Options+");
+            Assert(src.IsMuted && backend.IsAppMuted(src.NotificationAppIds), "Companion source should now be muted");
+
+            win.RefreshCompanionBanner(onlyCheckNewDevices: false);
+            PumpWpfLayout(win);
+            Assert(!win.IsCompanionBannerVisible, "Dashboard banner should disappear once all companion apps for the device are muted");
+
+            // Reversibility check: re-enable notifications cleanly
+            Assert(companionSvc.SetSourceMuted(src, muted: false, out _), "Failed to re-enable Logi Options+");
+            Assert(!src.IsMuted && !backend.IsAppMuted(src.NotificationAppIds), "Companion source should cleanly re-enable");
+
+            return "detected Logi Options+ & Windows BT, banner shown -> 1-click muted -> banner cleared -> reversible OK";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestAirPodsPro3MultiComponent()
+    {
+        // 1. Hardware catalog resolution from Windows PnP PID 0x2027 & Apple BLE model 0x2720
+        var byPid = HardwareIdentityCatalog.ResolveAppleAudio(null, 0x2027, null);
+        Assert(byPid != null && byPid.DisplayModelName == "AirPods Pro 3" && byPid.IconVariantKey == "airpods_pro_3",
+            $"Expected AirPods Pro 3 catalog match for PnP PID 0x2027, got {byPid}");
+
+        // 2. Normal orientation (data[5] bit 5 = 1): Left=90% (hi=9), Right=80% (lo=8), Case=70% charging (flags=0x4, case=7)
+        byte[] pktNormal = new byte[27];
+        pktNormal[0] = 0x07;
+        pktNormal[1] = 0x19;
+        pktNormal[3] = 0x27;
+        pktNormal[4] = 0x20;
+        pktNormal[5] = 0x20; // bit 5 set -> normal orientation
+        pktNormal[6] = 0x98; // Left=9 (90%), Right=8 (80%)
+        pktNormal[7] = 0x47; // Case charging (0x4) + Case=7 (70%)
+        var normal = BluetoothBatteryProvider.ParseAppleAudioPayloadFull(pktNormal, 0x2720);
+        Assert(normal.LeftBatteryPercent == 90 && !normal.IsLeftCharging
+               && normal.RightBatteryPercent == 80 && !normal.IsRightCharging
+               && normal.CaseBatteryPercent == 70 && normal.IsCaseCharging
+               && normal.BatteryPercent == 80 && !normal.IsCharging,
+            $"Unexpected normal AirPods Pro 3 decode: {normal}");
+
+        // 3. Flipped orientation (data[5] bit 5 = 0): Left=60% (lo=6) charging (bit 1), Right=100% (hi=10), Case=50%
+        byte[] pktFlipped = new byte[27];
+        pktFlipped[0] = 0x07;
+        pktFlipped[1] = 0x19;
+        pktFlipped[3] = 0x27;
+        pktFlipped[4] = 0x20;
+        pktFlipped[5] = 0x00; // flipped orientation
+        pktFlipped[6] = 0xA6; // hi=10 (Right=100%), lo=6 (Left=60%)
+        pktFlipped[7] = 0x25; // bit 1 = Left charging in flipped mode, Case=5 (50%)
+        var flipped = BluetoothBatteryProvider.ParseAppleAudioPayloadFull(pktFlipped, 0x2720);
+        Assert(flipped.LeftBatteryPercent == 60 && flipped.IsLeftCharging
+               && flipped.RightBatteryPercent == 100 && !flipped.IsRightCharging
+               && flipped.CaseBatteryPercent == 50 && !flipped.IsCaseCharging
+               && flipped.BatteryPercent == 60 && flipped.IsCharging,
+            $"Unexpected flipped AirPods Pro 3 decode: {flipped}");
+
+        // 4. Verify DeviceInfo sub-battery formatting & bundled standard + charging artwork URIs
+        var dev = new DeviceInfo
+        {
+            Id = "test:app3",
+            Name = "AirPods Pro 3",
+            Brand = "Apple",
+            Category = DeviceCategory.Headphones,
+            State = DeviceConnectionState.Connected,
+            BatteryPercent = normal.BatteryPercent,
+            LeftBatteryPercent = normal.LeftBatteryPercent,
+            RightBatteryPercent = normal.RightBatteryPercent,
+            CaseBatteryPercent = normal.CaseBatteryPercent,
+            IsCaseCharging = normal.IsCaseCharging,
+            ConnectionType = ConnectionType.Bluetooth,
+            ConnectionLabel = "Bluetooth",
+            IconKey = "airpods_pro_3"
+        };
+        Assert(dev.HasSubBatteries && dev.SubBatteryCompactSummary == "L 90% · R 80% · Case 70%⚡",
+            $"Unexpected sub-battery summary: '{dev.SubBatteryCompactSummary}'");
+
+        string? stdUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", isCharging: false);
+        string? chgUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", isCharging: true);
+        Assert(!string.IsNullOrEmpty(stdUri) && !string.IsNullOrEmpty(chgUri),
+            $"AirPods Pro 3 artwork URIs missing: std='{stdUri}', chg='{chgUri}'");
+
+        return "PID 0x2027/BLE 0x2720 OK, L/R/Case normal+flipped decode OK, artwork & sub-battery summary OK";
     }
 
     private static MainWindow CreateOffscreenWindow(DeviceMonitorService monitor)

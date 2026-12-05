@@ -84,7 +84,8 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto"
+    <ScrollViewer x:Name="DetailScrollViewer"
+                  VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="28,20,28,26">
         <StackPanel MaxWidth="920"
@@ -253,7 +254,7 @@
 
                         <!-- Right: Device Identity & Live Battery Summary -->
                         <StackPanel Grid.Column="2" VerticalAlignment="Center">
-                            <!-- Brand & Category -->
+                            <!-- Brand, Category & Manufacturer Variant -->
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
                                 <TextBlock Text="{Binding Brand}"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
@@ -269,6 +270,18 @@
                                            FontSize="12.5"
                                            FontWeight="Medium"
                                            Foreground="{DynamicResource TextSecondaryBrush}" />
+                                <StackPanel Orientation="Horizontal"
+                                            Visibility="{Binding VariantSummaryText, Converter={StaticResource NullToVis}}">
+                                    <TextBlock Text="  •  "
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}" />
+                                    <TextBlock Text="{Binding VariantSummaryText}"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               FontWeight="Medium"
+                                               Foreground="{DynamicResource TextTertiaryBrush}" />
+                                </StackPanel>
                             </StackPanel>
 
                             <!-- Device Title -->
@@ -440,6 +453,98 @@
                                             </Border.Style>
                                         </Border>
                                     </Border>
+
+                                    <!-- Multi-Component Battery Breakdown (Left / Right / Charging Case for AirPods Pro & Earbuds) -->
+                                    <UniformGrid Columns="3"
+                                                 Margin="-4,12,-4,0"
+                                                 Visibility="{Binding HasSubBatteries, Converter={StaticResource BoolToVis}}">
+                                        <!-- Left Earbud -->
+                                        <Border Margin="4,0"
+                                                CornerRadius="7"
+                                                Background="{DynamicResource CardBackgroundBrush}"
+                                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                                BorderThickness="1"
+                                                Padding="10,8">
+                                            <StackPanel>
+                                                <TextBlock Text="LEFT"
+                                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextTertiaryBrush}" />
+                                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                                                    <controls:BatteryMeterControl BatteryPercent="{Binding LeftBatteryPercent}"
+                                                                                  IsCharging="{Binding IsLeftCharging}"
+                                                                                  IsInactive="{Binding IsInactive}"
+                                                                                  VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding LeftBatteryDisplayText}"
+                                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                               FontSize="14"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                                               Margin="7,0,0,0"
+                                                               VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Right Earbud -->
+                                        <Border Margin="4,0"
+                                                CornerRadius="7"
+                                                Background="{DynamicResource CardBackgroundBrush}"
+                                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                                BorderThickness="1"
+                                                Padding="10,8">
+                                            <StackPanel>
+                                                <TextBlock Text="RIGHT"
+                                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextTertiaryBrush}" />
+                                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                                                    <controls:BatteryMeterControl BatteryPercent="{Binding RightBatteryPercent}"
+                                                                                  IsCharging="{Binding IsRightCharging}"
+                                                                                  IsInactive="{Binding IsInactive}"
+                                                                                  VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding RightBatteryDisplayText}"
+                                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                               FontSize="14"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                                               Margin="7,0,0,0"
+                                                               VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+
+                                        <!-- Charging Case -->
+                                        <Border Margin="4,0"
+                                                CornerRadius="7"
+                                                Background="{DynamicResource CardBackgroundBrush}"
+                                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                                BorderThickness="1"
+                                                Padding="10,8">
+                                            <StackPanel>
+                                                <TextBlock Text="CASE"
+                                                           FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                           FontSize="10"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextTertiaryBrush}" />
+                                                <StackPanel Orientation="Horizontal" Margin="0,4,0,0" VerticalAlignment="Center">
+                                                    <controls:BatteryMeterControl BatteryPercent="{Binding CaseBatteryPercent}"
+                                                                                  IsCharging="{Binding IsCaseCharging}"
+                                                                                  IsInactive="{Binding IsInactive}"
+                                                                                  VerticalAlignment="Center" />
+                                                    <TextBlock Text="{Binding CaseBatteryDisplayText}"
+                                                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                               FontSize="14"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                                               Margin="7,0,0,0"
+                                                               VerticalAlignment="Center" />
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </Border>
+                                    </UniformGrid>
 
                                     <!-- Optional Status Detail Note -->
                                     <TextBlock Text="{Binding StatusDetail}"
@@ -619,6 +724,247 @@
                             </StackPanel>
                         </Border>
                     </UniformGrid>
+                </StackPanel>
+            </Border>
+
+            <!-- Other App Alerts (Duplicate Notification Prevention) Section -->
+            <Grid x:Name="CompanionAlertsHeader" Margin="2,24,2,12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Margin="0,0,16,0">
+                    <TextBlock Text="Other App Alerts"
+                               FontFamily="Segoe UI Variable Display, Segoe UI"
+                               FontSize="16"
+                               FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextPrimaryBrush}" />
+                    <TextBlock Text="Silence duplicate battery &amp; charging alerts from vendor software or Windows so only Show All Batteries notifies you"
+                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                               FontSize="12.5"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               TextWrapping="Wrap"
+                               Margin="0,2,0,0" />
+                </StackPanel>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border x:Name="CompanionStatusBadge"
+                            CornerRadius="6"
+                            Padding="10,4"
+                            BorderThickness="1"
+                            Background="{DynamicResource SuccessSoftBgBrush}"
+                            BorderBrush="{DynamicResource SuccessSoftBorderBrush}"
+                            VerticalAlignment="Center">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Ellipse x:Name="CompanionStatusDot"
+                                     Width="6.5" Height="6.5"
+                                     Margin="0,0,6,0"
+                                     VerticalAlignment="Center"
+                                     Fill="{DynamicResource SuccessAccentBrush}" />
+                            <TextBlock x:Name="CompanionStatusText"
+                                       Text="No Duplicate Apps Detected"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="11.5"
+                                       FontWeight="SemiBold"
+                                       Foreground="{DynamicResource SuccessAccentBrush}" />
+                        </StackPanel>
+                    </Border>
+
+                    <Button x:Name="MuteAllCompanionButton"
+                            Content="Mute All"
+                            Style="{StaticResource HeaderActionButton}"
+                            Padding="12,5"
+                            Margin="8,0,0,0"
+                            Visibility="Collapsed"
+                            Click="MuteAllCompanionButton_Click" />
+                </StackPanel>
+            </Grid>
+
+            <Border CornerRadius="12"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1"
+                    Padding="20,16">
+                <Border.Effect>
+                    <StaticResource ResourceKey="MetricCardShadowEffect" />
+                </Border.Effect>
+
+                <StackPanel>
+                    <!-- Detected Companion Apps List -->
+                    <ItemsControl x:Name="CompanionSourcesList">
+                        <ItemsControl.ItemTemplate>
+                            <DataTemplate>
+                                <Border CornerRadius="8"
+                                        Background="{DynamicResource StatusPillBgBrush}"
+                                        BorderBrush="{DynamicResource StatusPillBorderBrush}"
+                                        BorderThickness="1"
+                                        Padding="14,12"
+                                        Margin="0,0,0,10">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                            <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                                <TextBlock Text="{Binding DisplayName}"
+                                                           FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                           FontSize="14"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="{DynamicResource TextPrimaryBrush}"
+                                                           VerticalAlignment="Center" />
+
+                                                <Border CornerRadius="5"
+                                                        Padding="7,2"
+                                                        Margin="8,0,0,0"
+                                                        Background="{DynamicResource ControlFillBrush}"
+                                                        BorderBrush="{DynamicResource ControlBorderBrush}"
+                                                        BorderThickness="1"
+                                                        VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding CategoryLabel}"
+                                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                               FontSize="10.5"
+                                                               FontWeight="Medium"
+                                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                </Border>
+
+                                                <Border CornerRadius="5"
+                                                        Padding="7,2"
+                                                        Margin="6,0,0,0"
+                                                        BorderThickness="1"
+                                                        VerticalAlignment="Center">
+                                                    <Border.Style>
+                                                        <Style TargetType="Border">
+                                                            <Setter Property="Background" Value="{DynamicResource WarningSoftBgBrush}" />
+                                                            <Setter Property="BorderBrush" Value="{DynamicResource WarningSoftBorderBrush}" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsMuted}" Value="True">
+                                                                    <Setter Property="Background" Value="{DynamicResource SuccessSoftBgBrush}" />
+                                                                    <Setter Property="BorderBrush" Value="{DynamicResource SuccessSoftBorderBrush}" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Border.Style>
+                                                    <TextBlock Text="{Binding StatusBadgeText}"
+                                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                               FontSize="10.5"
+                                                               FontWeight="SemiBold">
+                                                        <TextBlock.Style>
+                                                            <Style TargetType="TextBlock">
+                                                                <Setter Property="Foreground" Value="{DynamicResource WarningAccentBrush}" />
+                                                                <Style.Triggers>
+                                                                    <DataTrigger Binding="{Binding IsMuted}" Value="True">
+                                                                        <Setter Property="Foreground" Value="{DynamicResource SuccessAccentBrush}" />
+                                                                    </DataTrigger>
+                                                                </Style.Triggers>
+                                                            </Style>
+                                                        </TextBlock.Style>
+                                                    </TextBlock>
+                                                </Border>
+                                            </WrapPanel>
+
+                                            <TextBlock Text="{Binding Description}"
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="12"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,5,0,0" />
+
+                                            <TextBlock Text="{Binding InAppGuidance}"
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="11.5"
+                                                       Foreground="{DynamicResource TextTertiaryBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,3,0,0" />
+
+                                            <TextBlock Text="{Binding StatusMessage}"
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="11.5"
+                                                       FontWeight="Medium"
+                                                       Foreground="{DynamicResource AccentTextBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,4,0,0"
+                                                       Visibility="{Binding StatusMessage, Converter={StaticResource NullToVis}}" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button Content="Open App"
+                                                    Style="{StaticResource HeaderActionButton}"
+                                                    Padding="10,6"
+                                                    Margin="0,0,8,0"
+                                                    ToolTip="Open companion app to adjust any custom in-app overlays"
+                                                    Visibility="{Binding CanLaunchApp, Converter={StaticResource BoolToVis}}"
+                                                    Click="OpenCompanionAppButton_Click" />
+
+                                            <Button Content="{Binding ActionButtonText}"
+                                                    MinWidth="104"
+                                                    Padding="12,6"
+                                                    Cursor="Hand"
+                                                    Click="ToggleCompanionMuteButton_Click">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource HeaderActionButton}">
+                                                        <Setter Property="Background" Value="{DynamicResource AccentSoftBgBrush}" />
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBorderBrush}" />
+                                                        <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+                                                        <Style.Triggers>
+                                                            <DataTrigger Binding="{Binding IsMuted}" Value="True">
+                                                                <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+                                                                <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+                                                                <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+                                                            </DataTrigger>
+                                                        </Style.Triggers>
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+                            </DataTemplate>
+                        </ItemsControl.ItemTemplate>
+                    </ItemsControl>
+
+                    <!-- Empty State when no companion apps are installed for this device -->
+                    <Border x:Name="CompanionEmptyPanel"
+                            CornerRadius="8"
+                            Background="{DynamicResource StatusPillBgBrush}"
+                            BorderBrush="{DynamicResource StatusPillBorderBrush}"
+                            BorderThickness="1"
+                            Padding="14,11"
+                            Margin="0,0,0,10"
+                            Visibility="Collapsed">
+                        <TextBlock Text="No conflicting vendor companion apps were detected for this device. Only Show All Batteries will alert you for low battery and full charge."
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap" />
+                    </Border>
+
+                    <!-- Card Footer: Reversibility note + Windows Notifications shortcut -->
+                    <Grid Margin="2,2,2,0">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <TextBlock Grid.Column="0"
+                                   Text="Updates your Windows 11 per-app notification settings directly — reversible anytime."
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="11.5"
+                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                   VerticalAlignment="Center"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,12,0" />
+
+                        <Button Grid.Column="1"
+                                Content="Windows Notifications"
+                                Style="{StaticResource HeaderActionButton}"
+                                Padding="11,5"
+                                FontSize="11.5"
+                                ToolTip="Open Windows Settings → System → Notifications"
+                                Click="OpenWindowsNotificationsButton_Click" />
+                    </Grid>
                 </StackPanel>
             </Border>
 

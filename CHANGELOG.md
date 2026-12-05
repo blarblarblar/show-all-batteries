@@ -2,6 +2,31 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [1.2.0] - 2026-12-04
+
+Hardware identity & colorway matching, one-click companion-app alert silencing, and Apple AirPods Pro 3 multi-component (Left / Right / Charging Case) support.
+
+### Added
+- **Apple AirPods Pro 3 & Multi-Component Earbud Battery Support**:
+  - Added Apple AirPods Pro 3 hardware recognition (`VID 0x004C` / PnP `PID 0x2027` → Apple Continuity BLE model `0x2720`) with full **Left Earbud**, **Right Earbud**, and **Charging Case** percentage and per-component charging-state decoding (supporting both normal and flipped Continuity byte orientations).
+  - Added a 3-column **LEFT / RIGHT / CASE** battery meter breakdown inside `DeviceDetailView`, compact `L · R · Case` summaries on device cards, tooltips, and the quick-glance tray flyout, calibrated 60-minute charging ETA curves, and bundled studio artwork (`airpods_pro_3.png` / `airpods_pro_3_charging.png`).
+  - Added strict AirPods family isolation so nearby AirPods Max and AirPods Pro models never cross-bleed beacon battery readings.
+- **Duplicate Companion-App Alert Silencing**:
+  - Added `CompanionAlertService` and `CompanionAppAlertSource` to detect installed companion software and Windows notification sources per device (**Logi Options+**, **Logitech G HUB**, **Razer Synapse**, **Keychron Launcher**, **Corsair iCUE**, **SteelSeries GG**, **MagicPods**, and **Windows Bluetooth Alerts**).
+  - Added the **Other App Alerts** card in `DeviceDetailView` with one-click, reversible Windows 11 per-app notification muting (`HKCU\...\Notifications\Settings\<AppId>`), **Mute All**, **Open App**, and **Windows Notifications** shortcuts.
+  - Added a dismissible Fluent 2 InfoBar on the dashboard when a newly detected device has an unmuted companion app installed, persisted via `DismissedCompanionBannerDeviceKeys` in `AppSettings`.
+- **Hardware Colorway & Model Identity Catalog**:
+  - Added `HardwareIdentityCatalog`, `DeviceIdentityStore`, and `DeviceArtworkCache` to resolve exact manufacturer SKUs/model codes and colorways across Apple AirPods Max (Lightning & USB-C color bytes), Logitech HID++ (`extendedModelId` + Logi Options+ WebP-to-PNG local asset caching), Razer, and Keychron hardware.
+- **Hardware & Feature Roadmap**:
+  - Added `ROADMAP.md` tracking upcoming flagship wireless headphones (`AirPods Max 3`, `Bose QC Ultra`, `Sony WH-1000XM6`, `Sennheiser HDB 630`, `Sennheiser Momentum 4`) and future feature priorities.
+- **Expanded E2E Test Suite (13 Gates)**:
+  - Added Gate 10 (Companion App Alert Detection, 1-Click Mute & New-Device Banner) and Gate 11 (AirPods Pro 3 BLE Multi-Component `L/R/Case` & Hardware Identity).
+
+### Fixed
+- Stripped full `" - Find My"` suffixes appended by Windows to paired Apple AirPods display names.
+
+---
+
 ## [1.1.0] - 2026-12-04
 
 Major UI, customization, and telemetry update introducing Fluent Light/Dark theming, a Windows 11 tray flyout, 30-day battery history charts, and full in-app Settings.

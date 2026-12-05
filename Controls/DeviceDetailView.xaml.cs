@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
 using ShowAllBatteries.Models;
@@ -8,18 +9,24 @@ namespace ShowAllBatteries.Controls;
 public partial class DeviceDetailView : System.Windows.Controls.UserControl
 {
     private readonly ChargingPulseController _pulseController;
+    private readonly ObservableCollection<CompanionAppAlertSource> _companionSources = new();
     private BatteryHistoryService? _historyService;
+    private CompanionAlertService? _companionAlertService;
     private BatteryHistoryRange _selectedRange = BatteryHistoryRange.Hours24;
+    private string? _lastCompanionDeviceKey;
 
     public event EventHandler? BackRequested;
+    public event EventHandler<DeviceInfo>? CompanionAlertsChanged;
 
     public bool IsChargingAnimationActive => _pulseController.IsAnimating;
     public bool HeroSurfaceHasEffect => HeroCardSurface.Effect != null;
+    public IReadOnlyList<CompanionAppAlertSource> CompanionSources => _companionSources;
 
     public DeviceDetailView()
     {
         InitializeComponent();
         _pulseController = new ChargingPulseController(this, DetailChargingGlowHalo);
+        CompanionSourcesList.ItemsSource = _companionSources;
         DataContextChanged += OnDataContextChanged;
     }
 
@@ -27,6 +34,22 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
     {
         _historyService = historyService;
         RefreshHistory();
+    }
+
+    public void AttachCompanionAlertService(CompanionAlertService companionAlertService)
+    {
+        _companionAlertService = companionAlertService;
+        RefreshCompanionAlerts(forceReload: true);
+    }
+
+    public void ScrollToTop()
+    {
+        DetailScrollViewer.ScrollToTop();
+    }
+
+    public void ScrollToCompanionAlerts()
+    {
+        DetailScrollViewer.ScrollToEnd();
     }
 
     public void StopAnimationsForExit()
@@ -38,6 +61,7 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
     {
         HistoryChart.RefreshTheme();
         RefreshHistory();
+        UpdateCompanionSummaryBadge();
     }
 
     private void BreadcrumbAllDevices_Click(object sender, RoutedEventArgs e)
@@ -66,6 +90,7 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         RefreshHistory();
+        RefreshCompanionAlerts(forceReload: true);
     }
 
     private void HistoryRange_Changed(object sender, RoutedEventArgs e)
@@ -80,6 +105,116 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
             _selectedRange = BatteryHistoryRange.Hours24;
 
         RefreshHistory();
+    }
+
+    public void RefreshCompanionAlerts(bool forceReload = false)
+    {
+        if (DataContext is not DeviceInfo device || _companionAlertService == null)
+        {
+            _companionSources.Clear();
+            _lastCompanionDeviceKey = null;
+            CompanionEmptyPanel.Visibility = Visibility.Collapsed;
+            MuteAllCompanionButton.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        string deviceKey = $"{device.Id}|{device.ConnectionType}";
+        if (!forceReload && string.Equals(deviceKey, _lastCompanionDeviceKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _lastCompanionDeviceKey = deviceKey;
+
+        var detected = _companionAlertService.DetectForDevice(device);
+        _companionSources.Clear();
+        foreach (var src in detected)
+        {
+            _companionSources.Add(src);
+        }
+
+        CompanionEmptyPanel.Visibility = _companionSources.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateCompanionSummaryBadge();
+    }
+
+    private void UpdateCompanionSummaryBadge()
+    {
+        int total = _companionSources.Count;
+        int unmuted = _companionSources.Count(s => !s.IsMuted);
+
+        if (total == 0)
+        {
+            CompanionStatusText.Text = "No Duplicate Apps Detected";
+            CompanionStatusBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSoftBgBrush");
+            CompanionStatusBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessSoftBorderBrush");
+            CompanionStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SuccessAccentBrush");
+            CompanionStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessAccentBrush");
+            MuteAllCompanionButton.Visibility = Visibility.Collapsed;
+        }
+        else if (unmuted == 0)
+        {
+            CompanionStatusText.Text = "Alerts Consolidated";
+            CompanionStatusBadge.SetResourceReference(Border.BackgroundProperty, "SuccessSoftBgBrush");
+            CompanionStatusBadge.SetResourceReference(Border.BorderBrushProperty, "SuccessSoftBorderBrush");
+            CompanionStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "SuccessAccentBrush");
+            CompanionStatusText.SetResourceReference(TextBlock.ForegroundProperty, "SuccessAccentBrush");
+            MuteAllCompanionButton.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            CompanionStatusText.Text = unmuted == 1
+                ? "1 App May Duplicate Alerts"
+                : $"{unmuted} Apps May Duplicate Alerts";
+            CompanionStatusBadge.SetResourceReference(Border.BackgroundProperty, "WarningSoftBgBrush");
+            CompanionStatusBadge.SetResourceReference(Border.BorderBrushProperty, "WarningSoftBorderBrush");
+            CompanionStatusDot.SetResourceReference(System.Windows.Shapes.Shape.FillProperty, "WarningAccentBrush");
+            CompanionStatusText.SetResourceReference(TextBlock.ForegroundProperty, "WarningAccentBrush");
+            MuteAllCompanionButton.Visibility = unmuted >= 2 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void ToggleCompanionMuteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_companionAlertService == null) return;
+        if (sender is FrameworkElement fe && fe.DataContext is CompanionAppAlertSource source)
+        {
+            bool targetMute = !source.IsMuted;
+            _companionAlertService.SetSourceMuted(source, targetMute, out _);
+            UpdateCompanionSummaryBadge();
+            if (DataContext is DeviceInfo device)
+            {
+                CompanionAlertsChanged?.Invoke(this, device);
+            }
+        }
+    }
+
+    private void MuteAllCompanionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_companionAlertService == null) return;
+        foreach (var source in _companionSources)
+        {
+            if (!source.IsMuted)
+            {
+                _companionAlertService.SetSourceMuted(source, muted: true, out _);
+            }
+        }
+        UpdateCompanionSummaryBadge();
+        if (DataContext is DeviceInfo device)
+        {
+            CompanionAlertsChanged?.Invoke(this, device);
+        }
+    }
+
+    private void OpenCompanionAppButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement fe && fe.DataContext is CompanionAppAlertSource source)
+        {
+            CompanionAlertService.LaunchCompanionApp(source);
+        }
+    }
+
+    private void OpenWindowsNotificationsButton_Click(object sender, RoutedEventArgs e)
+    {
+        CompanionAlertService.OpenWindowsNotificationSettings();
     }
 
     public void RefreshHistory()

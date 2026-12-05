@@ -122,6 +122,7 @@ public class ChargingEtaEstimator
         if (name.Contains("mx master")) return 120;      // ~2 hrs USB-C fast charge
         if (name.Contains("deathadder")) return 90;      // ~1.5 hrs lightweight esports mouse
         if (name.Contains("keychron") || name.Contains("q11")) return 180; // ~3 hrs dual-half / large keyboard battery
+        if (name.Contains("airpods pro")) return 60;     // ~1 hr fast charge in MagSafe case / USB-C
         if (name.Contains("airpods max")) return 120;    // ~2 hrs Apple AirPods Max
         return device.Category switch
         {

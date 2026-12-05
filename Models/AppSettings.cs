@@ -27,6 +27,12 @@ public sealed class AppSettings
     public bool SuppressAlertsInFullscreen { get; set; } = true;
 
     /// <summary>
+    /// Canonical device keys for which the user has already dismissed or handled the
+    /// "newly detected device has duplicate companion app alerts" banner.
+    /// </summary>
+    public List<string> DismissedCompanionBannerDeviceKeys { get; set; } = new();
+
+    /// <summary>
     /// App visual theme preference: "System" (default, follows Windows Light/Dark mode), "Dark", or "Light".
     /// </summary>
     public string ThemeMode { get; set; } = "System";
@@ -48,6 +54,7 @@ public sealed class AppSettings
         GentleCooldownMinutes = Math.Clamp(GentleCooldownMinutes, 5, 240);
         CriticalCooldownMinutes = Math.Clamp(CriticalCooldownMinutes, 5, 120);
         FullChargeTargetPercent = Math.Clamp(FullChargeTargetPercent, 70, 100);
+        DismissedCompanionBannerDeviceKeys ??= new List<string>();
 
         if (!string.Equals(ThemeMode, "Dark", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(ThemeMode, "Light", StringComparison.OrdinalIgnoreCase))
@@ -75,6 +82,7 @@ public sealed class AppSettings
         FullChargeNoticesEnabled = FullChargeNoticesEnabled,
         FullChargeTargetPercent = FullChargeTargetPercent,
         SuppressAlertsInFullscreen = SuppressAlertsInFullscreen,
+        DismissedCompanionBannerDeviceKeys = new List<string>(DismissedCompanionBannerDeviceKeys ?? new List<string>()),
         ThemeMode = ThemeMode
     };
 

@@ -134,6 +134,8 @@ public sealed class KeychronHidProvider : IDeviceProvider
                         ? DeviceConnectionState.Charging
                         : DeviceConnectionState.Connected;
 
+                var variant = HardwareIdentityCatalog.ResolveKeychron(slot.ProductId, meta.Name);
+
                 results.Add(new DeviceInfo
                 {
                     Id = $"keychron:{slot.ProductId:x4}:{meta.Name.ToLowerInvariant().Replace(' ', '_')}",
@@ -145,7 +147,9 @@ public sealed class KeychronHidProvider : IDeviceProvider
                     IsCharging = slot.IsConnected && isCharging,
                     ConnectionType = ConnectionType.KeychronUltraLink,
                     ConnectionLabel = "Keychron Ultra-Link 8K",
-                    IconKey = DeviceIconResolver.ResolveIconKey(meta.Name, "Keychron", meta.Category),
+                    IconKey = DeviceIconResolver.ResolveIconKey(meta.Name, "Keychron", meta.Category, explicitIconKey: variant.IconVariantKey),
+                    ColorName = variant.ColorName,
+                    HardwareModelCode = variant.ModelCode,
                     StatusDetail = detail,
                     SortPriority = meta.Category == DeviceCategory.Keyboard ? 30 : 25,
                     LastUpdated = DateTime.UtcNow
@@ -186,6 +190,8 @@ public sealed class KeychronHidProvider : IDeviceProvider
                     ? DeviceConnectionState.Charging
                     : DeviceConnectionState.Connected;
 
+            var fallbackVariant = HardwareIdentityCatalog.ResolveKeychron(endpoint.ProductId, meta.Name);
+
             results.Add(new DeviceInfo
             {
                 Id = $"keychron:{endpoint.ProductId:x4}:{meta.Name.ToLowerInvariant().Replace(' ', '_')}",
@@ -197,7 +203,9 @@ public sealed class KeychronHidProvider : IDeviceProvider
                 IsCharging = online && isCharging,
                 ConnectionType = connType,
                 ConnectionLabel = connLabel,
-                IconKey = DeviceIconResolver.ResolveIconKey(meta.Name, "Keychron", meta.Category),
+                IconKey = DeviceIconResolver.ResolveIconKey(meta.Name, "Keychron", meta.Category, explicitIconKey: fallbackVariant.IconVariantKey),
+                ColorName = fallbackVariant.ColorName,
+                HardwareModelCode = fallbackVariant.ModelCode,
                 StatusDetail = detail,
                 SortPriority = 30,
                 LastUpdated = DateTime.UtcNow

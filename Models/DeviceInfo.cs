@@ -11,9 +11,17 @@ public class DeviceInfo : INotifyPropertyChanged
     private DeviceConnectionState _state = DeviceConnectionState.Inactive;
     private int? _batteryPercent;
     private bool _isCharging;
+    private int? _leftBatteryPercent;
+    private bool _isLeftCharging;
+    private int? _rightBatteryPercent;
+    private bool _isRightCharging;
+    private int? _caseBatteryPercent;
+    private bool _isCaseCharging;
     private ConnectionType _connectionType = ConnectionType.WirelessReceiver;
     private string _connectionLabel = string.Empty;
     private string _iconKey = "generic";
+    private string? _colorName;
+    private string? _hardwareModelCode;
     private string? _chargingEtaTooltip;
     private string? _dischargeEtaText;
     private string? _statusDetail;
@@ -116,6 +124,45 @@ public class DeviceInfo : INotifyPropertyChanged
         set => SetField(ref _iconKey, value);
     }
 
+    /// <summary>
+    /// Official manufacturer colorway name when resolved from hardware IDs (e.g. "Space Gray", "Silver", "Black", "Creator Edition").
+    /// </summary>
+    public string? ColorName
+    {
+        get => _colorName;
+        set
+        {
+            if (SetField(ref _colorName, value))
+            {
+                OnPropertyChanged(nameof(VariantSummaryText));
+            }
+        }
+    }
+
+    /// <summary>
+    /// Manufacturer model / SKU / hardware identifier (e.g. "MGYH3AM", "910-007560", "MX2400SER", "PID 00BF").
+    /// </summary>
+    public string? HardwareModelCode
+    {
+        get => _hardwareModelCode;
+        set
+        {
+            if (SetField(ref _hardwareModelCode, value))
+            {
+                OnPropertyChanged(nameof(VariantSummaryText));
+            }
+        }
+    }
+
+    public string? VariantSummaryText =>
+        !string.IsNullOrWhiteSpace(ColorName) && !string.IsNullOrWhiteSpace(HardwareModelCode)
+            ? $"{ColorName} • {HardwareModelCode}"
+            : !string.IsNullOrWhiteSpace(ColorName)
+                ? ColorName
+                : !string.IsNullOrWhiteSpace(HardwareModelCode)
+                    ? HardwareModelCode
+                    : null;
+
     public string? ChargingEtaTooltip
     {
         get => _chargingEtaTooltip;
@@ -156,11 +203,141 @@ public class DeviceInfo : INotifyPropertyChanged
         }
     }
 
+    public int? LeftBatteryPercent
+    {
+        get => _leftBatteryPercent;
+        set
+        {
+            if (SetField(ref _leftBatteryPercent, value))
+            {
+                NotifySubBatteryPropertiesChanged();
+            }
+        }
+    }
+
+    public bool IsLeftCharging
+    {
+        get => _isLeftCharging;
+        set
+        {
+            if (SetField(ref _isLeftCharging, value))
+            {
+                NotifySubBatteryPropertiesChanged();
+            }
+        }
+    }
+
+    public int? RightBatteryPercent
+    {
+        get => _rightBatteryPercent;
+        set
+        {
+            if (SetField(ref _rightBatteryPercent, value))
+            {
+                NotifySubBatteryPropertiesChanged();
+            }
+        }
+    }
+
+    public bool IsRightCharging
+    {
+        get => _isRightCharging;
+        set
+        {
+            if (SetField(ref _isRightCharging, value))
+            {
+                NotifySubBatteryPropertiesChanged();
+            }
+        }
+    }
+
+    public int? CaseBatteryPercent
+    {
+        get => _caseBatteryPercent;
+        set
+        {
+            if (SetField(ref _caseBatteryPercent, value))
+            {
+                NotifySubBatteryPropertiesChanged();
+            }
+        }
+    }
+
+    public bool IsCaseCharging
+    {
+        get => _isCaseCharging;
+        set
+        {
+            if (SetField(ref _isCaseCharging, value))
+            {
+                NotifySubBatteryPropertiesChanged();
+            }
+        }
+    }
+
+    public bool HasSubBatteries =>
+        LeftBatteryPercent.HasValue || RightBatteryPercent.HasValue || CaseBatteryPercent.HasValue;
+
+    public bool HasCaseBattery => CaseBatteryPercent.HasValue;
+
+    public string LeftBatteryDisplayText => LeftBatteryPercent.HasValue ? $"{LeftBatteryPercent.Value}%" : "--";
+    public string RightBatteryDisplayText => RightBatteryPercent.HasValue ? $"{RightBatteryPercent.Value}%" : "--";
+    public string CaseBatteryDisplayText => CaseBatteryPercent.HasValue ? $"{CaseBatteryPercent.Value}%" : "--";
+
+    public string? SubBatteryCompactSummary
+    {
+        get
+        {
+            if (!HasSubBatteries) return null;
+            var parts = new List<string>(3);
+            if (LeftBatteryPercent.HasValue)
+                parts.Add($"L {LeftBatteryPercent.Value}%{(IsLeftCharging ? "⚡" : "")}");
+            if (RightBatteryPercent.HasValue)
+                parts.Add($"R {RightBatteryPercent.Value}%{(IsRightCharging ? "⚡" : "")}");
+            if (CaseBatteryPercent.HasValue)
+                parts.Add($"Case {CaseBatteryPercent.Value}%{(IsCaseCharging ? "⚡" : "")}");
+            return parts.Count > 0 ? string.Join(" · ", parts) : null;
+        }
+    }
+
+    private void NotifySubBatteryPropertiesChanged()
+    {
+        OnPropertyChanged(nameof(HasSubBatteries));
+        OnPropertyChanged(nameof(HasCaseBattery));
+        OnPropertyChanged(nameof(LeftBatteryDisplayText));
+        OnPropertyChanged(nameof(RightBatteryDisplayText));
+        OnPropertyChanged(nameof(CaseBatteryDisplayText));
+        OnPropertyChanged(nameof(SubBatteryCompactSummary));
+        OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+        OnPropertyChanged(nameof(FlyoutSubtitleText));
+    }
+
     public string? EffectiveEtaText => IsChargingState ? ChargingEtaTooltip : DischargeEtaText;
-    public string? EffectiveBatteryTooltip => IsChargingState ? ChargingEtaTooltip : (DischargeEtaText ?? StatusDetail);
-    public string FlyoutSubtitleText => IsChargingState
-        ? (ChargingEtaTooltip ?? "Charging")
-        : (!string.IsNullOrWhiteSpace(DischargeEtaText) ? $"{ConnectionLabel} • {DischargeEtaText}" : ConnectionLabel);
+    public string? EffectiveBatteryTooltip
+    {
+        get
+        {
+            string? primary = IsChargingState ? ChargingEtaTooltip : (DischargeEtaText ?? StatusDetail);
+            string? sub = SubBatteryCompactSummary;
+            if (!string.IsNullOrWhiteSpace(sub) && !string.IsNullOrWhiteSpace(primary))
+                return $"{sub}\n{primary}";
+            return !string.IsNullOrWhiteSpace(sub) ? sub : primary;
+        }
+    }
+
+    public string FlyoutSubtitleText
+    {
+        get
+        {
+            if (HasSubBatteries && !string.IsNullOrWhiteSpace(SubBatteryCompactSummary))
+            {
+                return SubBatteryCompactSummary!;
+            }
+            return IsChargingState
+                ? (ChargingEtaTooltip ?? "Charging")
+                : (!string.IsNullOrWhiteSpace(DischargeEtaText) ? $"{ConnectionLabel} • {DischargeEtaText}" : ConnectionLabel);
+        }
+    }
 
     public DateTime LastUpdated
     {

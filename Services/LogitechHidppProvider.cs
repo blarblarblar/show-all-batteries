@@ -52,6 +52,9 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         public bool HasResolvedName { get; set; }
         public DeviceCategory Category { get; set; } = DeviceCategory.Mouse;
         public bool HasResolvedCategory { get; set; }
+        public ushort? DevicePid { get; set; }
+        public byte? ExtendedModel { get; set; }
+        public bool HasQueriedIdentity { get; set; }
         public byte? UnifiedBatteryFeatureIdx { get; set; }
         public byte? LegacyBatteryFeatureIdx { get; set; }
         public int? LastBatteryPercent { get; set; }
@@ -369,7 +372,11 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             var (hwPid, extModel) = QueryDeviceIdentity(longHandle, slot);
             if (hwPid.HasValue && hwPid.Value != 0) cached.DevicePid = hwPid.Value;
             if (extModel.HasValue) cached.ExtendedModel = extModel.Value;
-            if (hwPid.HasValue || extModel.HasValue) cached.HasQueriedIdentity = true;
+            if (hwPid.HasValue || extModel.HasValue)
+            {
+                cached.HasQueriedIdentity = true;
+                RememberLogitechIdentity(cached.DevicePid, cached.ExtendedModel, cached.DeviceSignature, cached.Name);
+            }
         }
 
         if (!gotFreshBattery)
@@ -409,6 +416,18 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             ? cached.DeviceSignature.ToLowerInvariant()
             : $"slot{cached.Slot}";
 
+        ushort? resolvedPid = cached.DevicePid;
+        byte? resolvedExt = cached.ExtendedModel;
+        if (!resolvedExt.HasValue && resolvedPid.HasValue)
+        {
+            var remembered = DeviceIdentityStore.Instance.TryGet(
+                !string.IsNullOrEmpty(cached.DeviceSignature) ? $"logi:{cached.DeviceSignature.ToLowerInvariant()}" : null,
+                $"logi:pid:{resolvedPid.Value:x4}");
+            resolvedExt = remembered?.LogiExtendedModel;
+        }
+
+        var variant = HardwareIdentityCatalog.ResolveLogitech(resolvedPid, resolvedExt, cached.Name);
+
         return new DeviceInfo
         {
             Id = $"logi:{cached.ConnectionType}:{idSuffix}",
@@ -420,7 +439,9 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             IsCharging = isCharging,
             ConnectionType = cached.ConnectionType,
             ConnectionLabel = cached.ConnectionLabel,
-            IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category, cached.DevicePid, cached.ExtendedModel),
+            IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category, resolvedPid, resolvedExt),
+            ColorName = variant?.ColorName,
+            HardwareModelCode = variant?.ModelCode,
             StatusDetail = isOnline && cached.LastIsFull ? "Fully Charged" : null,
             SortPriority = 10 + cached.Slot,
             LastUpdated = DateTime.UtcNow
@@ -436,6 +457,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         {
             if (cached != null)
             {
+                var offVariant = HardwareIdentityCatalog.ResolveLogitech(cached.DevicePid, cached.ExtendedModel, cached.Name);
                 return new DeviceInfo
                 {
                     Id = $"logi:usb:{cached.Name.ToLowerInvariant().Replace(' ', '_')}",
@@ -447,7 +469,9 @@ public sealed class LogitechHidppProvider : IDeviceProvider
                     IsCharging = false,
                     ConnectionType = connType,
                     ConnectionLabel = connLabel,
-                    IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category),
+                    IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category, cached.DevicePid, cached.ExtendedModel),
+                    ColorName = offVariant?.ColorName,
+                    HardwareModelCode = offVariant?.ModelCode,
                     SortPriority = 10,
                     LastUpdated = DateTime.UtcNow
                 };
@@ -460,7 +484,8 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             DevicePath = desc.DevicePath,
             Name = IsValidDeviceName(desc.Product) ? desc.Product.Trim() : "Logitech Device",
             HasResolvedName = IsValidDeviceName(desc.Product),
-            Category = GuessCategory(desc.Product)
+            Category = GuessCategory(desc.Product),
+            DevicePid = desc.ProductId != 0 ? desc.ProductId : null
         });
 
         if (!cached.HasResolvedName)
@@ -480,6 +505,18 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             cached.HasResolvedCategory = true;
         }
 
+        if (!cached.HasQueriedIdentity)
+        {
+            var (hwPid, extModel) = QueryDeviceIdentity(handle, 0xFF);
+            if (hwPid.HasValue && hwPid.Value != 0) cached.DevicePid = hwPid.Value;
+            if (extModel.HasValue) cached.ExtendedModel = extModel.Value;
+            if (hwPid.HasValue || extModel.HasValue)
+            {
+                cached.HasQueriedIdentity = true;
+                RememberLogitechIdentity(cached.DevicePid, cached.ExtendedModel, null, cached.Name);
+            }
+        }
+
         var (batteryPct, isCharging, isFull) = QueryBatteryDirect(handle, cached);
         if (batteryPct.HasValue)
         {
@@ -489,6 +526,8 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         }
 
         if (!cached.LastBatteryPercent.HasValue) return null;
+
+        var directVariant = HardwareIdentityCatalog.ResolveLogitech(cached.DevicePid, cached.ExtendedModel, cached.Name);
 
         return new DeviceInfo
         {
@@ -501,11 +540,35 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             IsCharging = cached.LastIsCharging,
             ConnectionType = connType,
             ConnectionLabel = connLabel,
-            IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category),
+            IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category, cached.DevicePid, cached.ExtendedModel),
+            ColorName = directVariant?.ColorName,
+            HardwareModelCode = directVariant?.ModelCode,
             StatusDetail = cached.LastIsFull ? "Fully Charged" : null,
             SortPriority = 10,
             LastUpdated = DateTime.UtcNow
         };
+    }
+
+    private static void RememberLogitechIdentity(ushort? pid, byte? extModel, string? signature, string deviceName)
+    {
+        if (!pid.HasValue) return;
+        var variant = HardwareIdentityCatalog.ResolveLogitech(pid, extModel, deviceName);
+        string pidKey = $"logi:pid:{pid.Value:x4}";
+        string primaryKey = !string.IsNullOrWhiteSpace(signature)
+            ? $"logi:{signature.ToLowerInvariant()}"
+            : pidKey;
+
+        DeviceIdentityStore.Instance.Remember(
+            primaryKey,
+            new DeviceIdentityStore.PersistedDeviceIdentity
+            {
+                VendorId = LogitechVid,
+                ProductId = pid,
+                LogiExtendedModel = extModel,
+                ColorName = variant?.ColorName,
+                ModelCode = variant?.ModelCode
+            },
+            secondaryKey: pidKey);
     }
 
     private static string? QueryDeviceName(IntPtr handle, byte devIdx, CachedSlotDevice? cache)

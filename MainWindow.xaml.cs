@@ -53,18 +53,23 @@ public partial class MainWindow : Window
     private readonly SettingsService _settingsService;
     private readonly StartupRegistrationService _startupService;
     private readonly UserNotificationStateService _notificationStateService;
+    private readonly CompanionAlertService _companionAlertService;
     private readonly LowBatteryAlertService _alertService = new();
     private readonly LowBatteryNoticeManager _noticeManager;
     private readonly bool _ownsMonitor;
     private readonly bool _autoStartMonitor;
     private readonly bool _persistSettings;
+    private readonly bool _enableCompanionBannerProbing;
     private readonly ObservableCollection<DeviceInfo> _previewDevices = new();
+    private readonly HashSet<string> _companionProbedDeviceKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private AppSettings _settings;
     private DeviceDetailView? _deviceDetailView;
     private SettingsView? _settingsView;
     private TrayFlyoutWindow? _trayFlyout;
     private DeviceInfo? _selectedDevice;
+    private DeviceInfo? _bannerDevice;
+    private IReadOnlyList<CompanionAppAlertSource> _bannerUnmutedSources = Array.Empty<CompanionAppAlertSource>();
     private bool _isSettingsOpen;
     private bool _isNavPaneExpanded = true;
     private int _navTransitionGeneration;
@@ -89,6 +94,7 @@ public partial class MainWindow : Window
     public TrayFlyoutWindow? TrayFlyout => _trayFlyout;
     public AppSettings CurrentSettings => _settings;
     public bool IsSettingsOpen => _isSettingsOpen;
+    public bool IsCompanionBannerVisible => CompanionAlertBanner.Visibility == Visibility.Visible;
     public ItemsControl DevicesListControl => DevicesItemsControl;
 
     public MainWindow()
@@ -103,7 +109,8 @@ public partial class MainWindow : Window
         bool? enableLowBatteryNotices = null,
         AppSettings? initialSettings = null,
         SettingsService? settingsService = null,
-        UserNotificationStateService? notificationStateService = null)
+        UserNotificationStateService? notificationStateService = null,
+        CompanionAlertService? companionAlertService = null)
     {
         InitializeComponent();
 
@@ -111,9 +118,11 @@ public partial class MainWindow : Window
         _settingsService = settingsService ?? new SettingsService();
         _startupService = new StartupRegistrationService();
         _notificationStateService = notificationStateService ?? new UserNotificationStateService();
+        _companionAlertService = companionAlertService ?? new CompanionAlertService();
         _ownsMonitor = monitor == null;
         _autoStartMonitor = autoStartMonitor;
         _persistSettings = createTrayIcon || settingsService != null;
+        _enableCompanionBannerProbing = createTrayIcon || companionAlertService != null;
 
         _settings = initialSettings != null
             ? initialSettings.Clone().Normalize()
@@ -298,6 +307,7 @@ public partial class MainWindow : Window
             NavigateBackToAllDevices();
         }
         UpdateSummaryUi();
+        RefreshCompanionBanner(onlyCheckNewDevices: true);
     }
 
     private void OnPollCompleted()
@@ -611,7 +621,9 @@ public partial class MainWindow : Window
         {
             _deviceDetailView = new DeviceDetailView();
             _deviceDetailView.AttachHistoryService(_monitor.History);
+            _deviceDetailView.AttachCompanionAlertService(_companionAlertService);
             _deviceDetailView.BackRequested += (_, _) => NavigateBackToAllDevices();
+            _deviceDetailView.CompanionAlertsChanged += (_, _) => RefreshCompanionBanner(onlyCheckNewDevices: false);
             DeviceDetailHost.Content = _deviceDetailView;
         }
 
@@ -620,7 +632,9 @@ public partial class MainWindow : Window
 
         _selectedDevice = device;
         _deviceDetailView.DataContext = device;
+        _deviceDetailView.ScrollToTop();
         _deviceDetailView.RefreshHistory();
+        _deviceDetailView.RefreshCompanionAlerts(forceReload: true);
 
         // Collapse dashboard synchronously so background card pulse animations pause immediately (Gate 4 GPU hygiene)
         DashboardContainer.Visibility = Visibility.Collapsed;
@@ -810,13 +824,123 @@ public partial class MainWindow : Window
             PopulatePreviewDevices();
             DevicesItemsControl.ItemsSource = _previewDevices;
             NavDevicesItemsControl.ItemsSource = _previewDevices;
+            CompanionAlertBanner.Visibility = Visibility.Collapsed;
         }
         else
         {
             DevicesItemsControl.ItemsSource = _monitor.Devices;
             NavDevicesItemsControl.ItemsSource = _monitor.Devices;
+            RefreshCompanionBanner(onlyCheckNewDevices: false);
         }
         UpdateSummaryUi();
+    }
+
+    public void RefreshCompanionBanner(bool onlyCheckNewDevices = false)
+    {
+        if (!_enableCompanionBannerProbing || PreviewToggle.IsChecked == true)
+        {
+            CompanionAlertBanner.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        if (onlyCheckNewDevices)
+        {
+            bool hasNewDevice = false;
+            foreach (var d in _monitor.Devices)
+            {
+                string key = DeviceMonitorService.CanonicalDeviceKey(d);
+                if (_companionProbedDeviceKeys.Add(key))
+                {
+                    hasNewDevice = true;
+                }
+            }
+
+            bool bannerDeviceStillPresent = _bannerDevice != null && _monitor.Devices.Contains(_bannerDevice);
+            if (!hasNewDevice && (_bannerDevice == null || bannerDeviceStillPresent))
+            {
+                return;
+            }
+        }
+
+        var dismissed = new HashSet<string>(_settings.DismissedCompanionBannerDeviceKeys, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var device in _monitor.Devices)
+        {
+            if (!device.IsConnectedOrCharging) continue;
+            string key = DeviceMonitorService.CanonicalDeviceKey(device);
+            _companionProbedDeviceKeys.Add(key);
+            if (dismissed.Contains(key)) continue;
+
+            var sources = _companionAlertService.DetectForDevice(device);
+            var unmuted = sources.Where(s => !s.IsMuted).ToList();
+            if (unmuted.Count == 0) continue;
+
+            _bannerDevice = device;
+            _bannerUnmutedSources = unmuted;
+
+            string appNames = unmuted.Count == 1
+                ? unmuted[0].DisplayName
+                : string.Join(" & ", unmuted.Select(s => s.DisplayName));
+
+            CompanionBannerTitleText.Text = $"{device.Name} detected — {appNames} may show duplicate battery alerts";
+            CompanionBannerSubtitleText.Text = "Disable notifications from other apps so only Show All Batteries notifies you for low battery and charging.";
+            CompanionBannerMuteButton.Content = unmuted.Count == 1
+                ? $"Mute {unmuted[0].DisplayName}"
+                : $"Mute All ({unmuted.Count})";
+
+            CompanionAlertBanner.Visibility = Visibility.Visible;
+            return;
+        }
+
+        _bannerDevice = null;
+        _bannerUnmutedSources = Array.Empty<CompanionAppAlertSource>();
+        CompanionAlertBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void CompanionBannerMuteButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bannerDevice == null) return;
+
+        foreach (var src in _bannerUnmutedSources)
+        {
+            _companionAlertService.SetSourceMuted(src, muted: true, out _);
+        }
+
+        MarkCompanionBannerHandled(_bannerDevice);
+        if (_selectedDevice != null && ReferenceEquals(_selectedDevice, _bannerDevice))
+        {
+            _deviceDetailView?.RefreshCompanionAlerts(forceReload: true);
+        }
+        RefreshCompanionBanner(onlyCheckNewDevices: false);
+    }
+
+    private void CompanionBannerManageButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bannerDevice != null)
+        {
+            OpenDeviceDetail(_bannerDevice);
+            _deviceDetailView?.ScrollToCompanionAlerts();
+        }
+    }
+
+    private void CompanionBannerDismissButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_bannerDevice != null)
+        {
+            MarkCompanionBannerHandled(_bannerDevice);
+        }
+        RefreshCompanionBanner(onlyCheckNewDevices: false);
+    }
+
+    private void MarkCompanionBannerHandled(DeviceInfo device)
+    {
+        string key = DeviceMonitorService.CanonicalDeviceKey(device);
+        if (!_settings.DismissedCompanionBannerDeviceKeys.Any(k => k.Equals(key, StringComparison.OrdinalIgnoreCase)))
+        {
+            var updated = _settings.Clone();
+            updated.DismissedCompanionBannerDeviceKeys.Add(key);
+            ApplySettings(updated, persist: true);
+        }
     }
 
     private void PopulatePreviewDevices()
@@ -835,6 +959,8 @@ public partial class MainWindow : Window
             ConnectionLabel = "Logi Bolt Receiver",
             DischargeEtaText = "~5.7 days left",
             IconKey = "mx_master_4",
+            ColorName = "Black",
+            HardwareModelCode = "910-007560",
             RelativeMaxCapacityPercent = 96,
             ChargeCycleCount = 42,
             DesignedCycleCount = 500
@@ -885,6 +1011,8 @@ public partial class MainWindow : Window
             ConnectionLabel = "Razer HyperPolling Dongle",
             ChargingEtaTooltip = "~34 min until fully charged",
             IconKey = "deathadder_v4_pro",
+            ColorName = "Black",
+            HardwareModelCode = "PID 00BF",
             RelativeMaxCapacityPercent = 91,
             ChargeCycleCount = 87
         });
@@ -900,7 +1028,9 @@ public partial class MainWindow : Window
             ConnectionType = ConnectionType.KeychronUltraLink,
             ConnectionLabel = "Keychron Ultra-Link 8K",
             ChargingEtaTooltip = "~55 min until fully charged",
-            IconKey = "keychron_q11_ultra"
+            IconKey = "keychron_q11_ultra",
+            ColorName = "Carbon Black",
+            HardwareModelCode = "PID 12B0"
         });
         _previewDevices.Add(new DeviceInfo
         {
@@ -914,9 +1044,33 @@ public partial class MainWindow : Window
             ConnectionType = ConnectionType.Bluetooth,
             ConnectionLabel = "Bluetooth",
             ChargingEtaTooltip = "~18 min until fully charged",
-            IconKey = "airpods_max",
+            IconKey = "airpods_max:space_gray",
+            ColorName = "Space Gray",
+            HardwareModelCode = "MGYH3AM (A2096)",
             RelativeMaxCapacityPercent = 86,
             ChargeCycleCount = 215
+        });
+        _previewDevices.Add(new DeviceInfo
+        {
+            Id = "preview:app3",
+            Name = "AirPods Pro 3",
+            Brand = "Apple",
+            Category = DeviceCategory.Headphones,
+            State = DeviceConnectionState.Connected,
+            BatteryPercent = 85,
+            IsCharging = false,
+            LeftBatteryPercent = 90,
+            IsLeftCharging = false,
+            RightBatteryPercent = 85,
+            IsRightCharging = false,
+            CaseBatteryPercent = 70,
+            IsCaseCharging = true,
+            ConnectionType = ConnectionType.Bluetooth,
+            ConnectionLabel = "Bluetooth",
+            DischargeEtaText = "~4 hr 45 min left",
+            IconKey = "airpods_pro_3",
+            ColorName = "White",
+            HardwareModelCode = "PID 2027"
         });
     }
 
@@ -1104,7 +1258,8 @@ public partial class MainWindow : Window
         if (name.Contains("MX Master", StringComparison.OrdinalIgnoreCase)) return "MX";
         if (name.Contains("DeathAdder", StringComparison.OrdinalIgnoreCase)) return "DAv4";
         if (name.Contains("Keychron", StringComparison.OrdinalIgnoreCase) || name.Contains("Q11", StringComparison.OrdinalIgnoreCase)) return "Q11";
-        if (name.Contains("AirPods Max", StringComparison.OrdinalIgnoreCase)) return "AirPods";
+        if (name.Contains("AirPods Max", StringComparison.OrdinalIgnoreCase)) return "AirPodsMax";
+        if (name.Contains("AirPods Pro", StringComparison.OrdinalIgnoreCase)) return "AirPodsPro";
         return name.Length > 10 ? name[..10] : name;
     }
 

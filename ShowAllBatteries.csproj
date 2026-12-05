@@ -9,9 +9,9 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>ShowAllBatteries</AssemblyName>
     <RootNamespace>ShowAllBatteries</RootNamespace>
-    <Version>1.1.0</Version>
-    <AssemblyVersion>1.1.0.0</AssemblyVersion>
-    <FileVersion>1.1.0.0</FileVersion>
+    <Version>1.2.0</Version>
+    <AssemblyVersion>1.2.0.0</AssemblyVersion>
+    <FileVersion>1.2.0.0</FileVersion>
     <Product>Show All Batteries</Product>
     <Description>Windows 11 wireless peripheral battery monitor for Logitech, Razer, Keychron, and Bluetooth devices</Description>
     <ApplicationIcon Condition="Exists('Assets\app_icon.ico')">Assets\app_icon.ico</ApplicationIcon>
@@ -33,17 +33,17 @@
     <Resource Include="Assets\app_icon.png" Condition="Exists('Assets\app_icon.png')" />
   </ItemGroup>
 
+  <ItemGroup>
+    <PackageReference Include="Imazen.WebP.NativeRuntime.win-x64" Version="1.6.1" />
+  </ItemGroup>
+
   <!-- Ensure self-contained publishes never reuse a stale framework-dependent runtimeconfig.json from a prior build -->
-  <Target Name="InvalidateStaleRuntimeConfigOnSelfContainedPublish"
-          BeforeTargets="GenerateBuildRuntimeConfigurationFiles"
-          Condition="'$(SelfContained)' == 'true'">
+  <Target Name="InvalidateStaleRuntimeConfigOnSelfContainedPublish" BeforeTargets="GenerateBuildRuntimeConfigurationFiles" Condition="'$(SelfContained)' == 'true'">
     <Delete Files="$(ProjectRuntimeConfigFilePath)" Condition="Exists('$(ProjectRuntimeConfigFilePath)')" />
   </Target>
 
   <!-- Run End-to-End Performance Tests automatically on Release builds (opt-out via -p:RunPerfTests=false) -->
-  <Target Name="RunE2EPerfTests"
-          AfterTargets="Build"
-          Condition="'$(Configuration)' == 'Release' And '$(RunPerfTests)' != 'false' And '$(DesignTimeBuild)' != 'true' And Exists('Tests\ShowAllBatteries.PerfTests\ShowAllBatteries.PerfTests.csproj')">
+  <Target Name="RunE2EPerfTests" AfterTargets="Build" Condition="'$(Configuration)' == 'Release' And '$(RunPerfTests)' != 'false' And '$(DesignTimeBuild)' != 'true' And Exists('Tests\ShowAllBatteries.PerfTests\ShowAllBatteries.PerfTests.csproj')">
     <Message Importance="high" Text="=== Running Show All Batteries E2E Performance Test Suite ===" />
     <Exec Command="&quot;$(DOTNET_HOST_PATH)&quot; run --project &quot;$(MSBuildProjectDirectory)\Tests\ShowAllBatteries.PerfTests\ShowAllBatteries.PerfTests.csproj&quot; -c Release -p:RunPerfTests=false -- --app-exe &quot;$(TargetDir)$(AssemblyName).exe&quot;" />
   </Target>

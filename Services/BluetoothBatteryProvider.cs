@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
+using System.Text.RegularExpressions;
 using ShowAllBatteries.Models;
 using Windows.Devices.Bluetooth;
 using Windows.Devices.Bluetooth.Advertisement;
@@ -31,18 +32,47 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
 
     // Windows DEVPKEY_Bluetooth_Battery = {104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2
     private const string PnpBatteryPropertyKey = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
+    // Windows DEVPKEY_Bluetooth_DeviceVID / DevicePID = {2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1 / 2
+    private const string PnpBtVidKey = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1";
+    private const string PnpBtPidKey = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 2";
+    private const string PnpHardwareIdsKey = "System.Devices.HardwareIds";
     private const string PnpContainerIdKey = "System.Devices.ContainerId";
     private const string PnpConnectedKey = "System.Devices.Aep.IsConnected";
+
+    private sealed class PnpBluetoothMetadata
+    {
+        public int? BatteryPercent { get; set; }
+        public ushort? VendorId { get; set; }
+        public ushort? ProductId { get; set; }
+    }
 
     private sealed class AirPodsBeaconState
     {
         public ushort ModelId { get; set; }
+        public byte? ColorCode { get; set; }
         public int? BatteryPercent { get; set; }
         public bool IsCharging { get; set; }
+        public int? LeftBatteryPercent { get; set; }
+        public bool IsLeftCharging { get; set; }
+        public int? RightBatteryPercent { get; set; }
+        public bool IsRightCharging { get; set; }
+        public int? CaseBatteryPercent { get; set; }
+        public bool IsCaseCharging { get; set; }
         public short Rssi { get; set; }
         public string RawHex { get; set; } = string.Empty;
         public DateTime LastSeenUtc { get; set; }
     }
+
+    internal readonly record struct ParsedAppleAudioPayload(
+        int? BatteryPercent,
+        bool IsCharging,
+        byte? ColorCode,
+        int? LeftBatteryPercent,
+        bool IsLeftCharging,
+        int? RightBatteryPercent,
+        bool IsRightCharging,
+        int? CaseBatteryPercent,
+        bool IsCaseCharging);
 
     private sealed class CachedBleHealth
     {
@@ -53,7 +83,17 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
     }
 
     public IReadOnlyList<string> GetObservedAppleBeacons() =>
-        _airPodsBeacons.Values.Select(b => $"Model=0x{b.ModelId:X4} Bat={b.BatteryPercent}% Chg={b.IsCharging} RSSI={b.Rssi} Raw={b.RawHex}").ToList();
+        _airPodsBeacons.Values.Select(b =>
+        {
+            var variant = HardwareIdentityCatalog.ResolveAppleAudio(b.ModelId, null, b.ColorCode);
+            string colorStr = b.ColorCode.HasValue
+                ? $"0x{b.ColorCode.Value:X2} ({variant?.ColorName ?? "Unknown"}{(variant?.ModelCode != null ? $" / {variant.ModelCode}" : "")})"
+                : "N/A";
+            string subStr = b.LeftBatteryPercent.HasValue || b.RightBatteryPercent.HasValue || b.CaseBatteryPercent.HasValue
+                ? $" [L={b.LeftBatteryPercent?.ToString() ?? "--"}%{(b.IsLeftCharging ? "⚡" : "")} R={b.RightBatteryPercent?.ToString() ?? "--"}%{(b.IsRightCharging ? "⚡" : "")} Case={b.CaseBatteryPercent?.ToString() ?? "--"}%{(b.IsCaseCharging ? "⚡" : "")}]"
+                : string.Empty;
+            return $"Model=0x{b.ModelId:X4} Color={colorStr} Bat={b.BatteryPercent}%{subStr} Chg={b.IsCharging} RSSI={b.Rssi} Raw={b.RawHex}";
+        }).ToList();
 
     private BluetoothLEAdvertisementWatcher? _bleWatcher;
     private readonly object _watcherLock = new();
@@ -115,7 +155,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 ushort modelId = (ushort)((data[3] << 8) | data[4]);
                 if (!IsAppleAudioModel(modelId)) continue;
 
-                var (pct, isCharging) = ParseAppleAudioPayload(data, modelId);
+                var parsed = ParseAppleAudioPayloadFull(data, modelId);
 
                 // Prefer closest beacon if multiple nearby Apple headphones exist
                 string rawHex = BitConverter.ToString(data, 0, Math.Min(16, data.Length));
@@ -124,8 +164,15 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                     _ => new AirPodsBeaconState
                     {
                         ModelId = modelId,
-                        BatteryPercent = pct,
-                        IsCharging = isCharging,
+                        ColorCode = parsed.ColorCode,
+                        BatteryPercent = parsed.BatteryPercent,
+                        IsCharging = parsed.IsCharging,
+                        LeftBatteryPercent = parsed.LeftBatteryPercent,
+                        IsLeftCharging = parsed.IsLeftCharging,
+                        RightBatteryPercent = parsed.RightBatteryPercent,
+                        IsRightCharging = parsed.IsRightCharging,
+                        CaseBatteryPercent = parsed.CaseBatteryPercent,
+                        IsCaseCharging = parsed.IsCaseCharging,
                         Rssi = args.RawSignalStrengthInDBm,
                         RawHex = rawHex,
                         LastSeenUtc = DateTime.UtcNow
@@ -135,8 +182,15 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                         bool stale = (DateTime.UtcNow - existing.LastSeenUtc).TotalSeconds > 20;
                         if (stale || args.RawSignalStrengthInDBm >= existing.Rssi - 8)
                         {
-                            if (pct.HasValue) existing.BatteryPercent = pct;
-                            existing.IsCharging = isCharging;
+                            if (parsed.BatteryPercent.HasValue) existing.BatteryPercent = parsed.BatteryPercent;
+                            if (parsed.ColorCode.HasValue) existing.ColorCode = parsed.ColorCode;
+                            existing.IsCharging = parsed.IsCharging;
+                            if (parsed.LeftBatteryPercent.HasValue) existing.LeftBatteryPercent = parsed.LeftBatteryPercent;
+                            existing.IsLeftCharging = parsed.IsLeftCharging;
+                            if (parsed.RightBatteryPercent.HasValue) existing.RightBatteryPercent = parsed.RightBatteryPercent;
+                            existing.IsRightCharging = parsed.IsRightCharging;
+                            if (parsed.CaseBatteryPercent.HasValue) existing.CaseBatteryPercent = parsed.CaseBatteryPercent;
+                            existing.IsCaseCharging = parsed.IsCaseCharging;
                             existing.Rssi = args.RawSignalStrengthInDBm;
                             existing.RawHex = rawHex;
                             existing.LastSeenUtc = DateTime.UtcNow;
@@ -156,7 +210,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         EnsureAppleBleWatcherStarted();
 
         var results = new List<DeviceInfo>();
-        var pnpBatteries = await ReadPnpBluetoothBatteriesAsync(cancellationToken);
+        var pnpMeta = await ReadPnpBluetoothMetadataAsync(cancellationToken);
 
         // 1. Paired Bluetooth Classic devices (AirPods Max, Bluetooth headsets, controllers, etc.)
         try
@@ -173,24 +227,46 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 bool isConnected = di.Properties.TryGetValue(PnpConnectedKey, out var connObj) && connObj is true;
                 string? containerId = di.Properties.TryGetValue(PnpContainerIdKey, out var cidObj) ? cidObj?.ToString() : null;
 
-                bool isAirPodsMax = di.Name.Contains("AirPods Max", StringComparison.OrdinalIgnoreCase);
-                bool isAirPods = isAirPodsMax || di.Name.Contains("AirPods", StringComparison.OrdinalIgnoreCase);
+                var pnp = TryLookupPnpMetadata(pnpMeta, di.Name, containerId);
+                ushort? pnpVid = pnp?.VendorId;
+                ushort? pnpPid = pnp?.ProductId;
+
+                bool isAppleVid = pnpVid == HardwareIdentityCatalog.AppleVid;
+                bool isAirPodsMax = di.Name.Contains("AirPods Max", StringComparison.OrdinalIgnoreCase)
+                                    || (isAppleVid && pnpPid.HasValue && HardwareIdentityCatalog.IsAirPodsMaxPnpPid(pnpPid.Value));
+                bool isAirPods = isAirPodsMax || di.Name.Contains("AirPods", StringComparison.OrdinalIgnoreCase)
+                                 || (isAppleVid && pnpPid.HasValue && HardwareIdentityCatalog.ResolveAppleAudio(null, pnpPid, null) != null);
 
                 // Only trust Windows PnP DEVPKEY_Bluetooth_Battery while the device is actively connected;
                 // Windows retains stale cached percentages on disconnected paired devices.
-                int? batteryPct = isConnected ? TryLookupPnpBattery(pnpBatteries, di.Name, containerId) : null;
+                int? batteryPct = isConnected ? pnp?.BatteryPercent : null;
                 bool isCharging = false;
+                AirPodsBeaconState? matchedBeacon = null;
+
+                int? leftPct = null;
+                bool leftChg = false;
+                int? rightPct = null;
+                bool rightChg = false;
+                int? casePct = null;
+                bool caseChg = false;
 
                 if (isAirPods)
                 {
-                    var beacon = FindFreshAirPodsBeacon(isAirPodsMax);
-                    if (beacon != null)
+                    ushort? expectedBleModel = pnpPid.HasValue ? HardwareIdentityCatalog.SwapBytes(pnpPid.Value) : null;
+                    matchedBeacon = FindFreshAirPodsBeacon(isAirPodsMax, expectedBleModel);
+                    if (matchedBeacon != null)
                     {
-                        if (isConnected || beacon.IsCharging)
+                        if (isConnected || matchedBeacon.IsCharging)
                         {
-                            if (beacon.BatteryPercent.HasValue) batteryPct = beacon.BatteryPercent;
+                            if (matchedBeacon.BatteryPercent.HasValue) batteryPct = matchedBeacon.BatteryPercent;
+                            leftPct = matchedBeacon.LeftBatteryPercent;
+                            leftChg = matchedBeacon.IsLeftCharging;
+                            rightPct = matchedBeacon.RightBatteryPercent;
+                            rightChg = matchedBeacon.IsRightCharging;
+                            casePct = matchedBeacon.CaseBatteryPercent;
+                            caseChg = matchedBeacon.IsCaseCharging;
                         }
-                        isCharging = beacon.IsCharging;
+                        isCharging = matchedBeacon.IsCharging;
                     }
                 }
 
@@ -220,11 +296,16 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                         : DeviceConnectionState.Inactive;
 
                 string cleanName = CleanBluetoothDisplayName(di.Name, isAirPodsMax);
+                string brand = isAirPods || isAppleVid ? "Apple" : GuessBrand(cleanName, pnpVid);
 
-                string brand = isAirPods ? "Apple" : GuessBrand(cleanName);
-                string iconKey = (isConnected || isCharging)
-                    ? DeviceIconResolver.ResolveIconKey(cleanName, brand, category, deviceIdOrMac: di.Id)
-                    : "generic_bluetooth";
+                var (iconKey, colorName, modelCode) = ResolveBluetoothHardwareVariant(
+                    cleanName,
+                    brand,
+                    category,
+                    di.Id,
+                    pnpVid,
+                    pnpPid,
+                    matchedBeacon);
 
                 results.Add(new DeviceInfo
                 {
@@ -235,10 +316,18 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                     State = state,
                     BatteryPercent = batteryPct,
                     IsCharging = isCharging,
+                    LeftBatteryPercent = leftPct,
+                    IsLeftCharging = leftChg,
+                    RightBatteryPercent = rightPct,
+                    IsRightCharging = rightChg,
+                    CaseBatteryPercent = casePct,
+                    IsCaseCharging = caseChg,
                     ConnectionType = ConnectionType.Bluetooth,
                     ConnectionLabel = "Bluetooth",
                     IconKey = iconKey,
-                    SortPriority = isAirPodsMax ? 40 : 60,
+                    ColorName = colorName,
+                    HardwareModelCode = modelCode,
+                    SortPriority = isAirPodsMax ? 40 : (isAirPods ? 42 : 60),
                     LastUpdated = DateTime.UtcNow
                 });
             }
@@ -267,9 +356,13 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 bool isConnected = di.Properties.TryGetValue(PnpConnectedKey, out var connObj) && connObj is true;
                 string? containerId = di.Properties.TryGetValue(PnpContainerIdKey, out var cidObj) ? cidObj?.ToString() : null;
 
+                var pnp = TryLookupPnpMetadata(pnpMeta, di.Name, containerId);
+                ushort? pnpVid = pnp?.VendorId;
+                ushort? pnpPid = pnp?.ProductId;
+
                 // Only read Windows PnP cached battery when actively connected; disconnected BLE devices
                 // often retain stale DEVPKEY_Bluetooth_Battery values (e.g. 100%) in Windows PnP.
-                int? batteryPct = isConnected ? TryLookupPnpBattery(pnpBatteries, di.Name, containerId) : null;
+                int? batteryPct = isConnected ? pnp?.BatteryPercent : null;
 
                 // Read BLE GATT Battery Service (0x180F): level (0x2A19) only if PnP didn't report it;
                 // BAS v1.1 health reads (0x2BEA / 0x2BEB) are gated off until peripheral firmware supports them.
@@ -320,10 +413,15 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                     _lastKnownBattery.TryRemove(di.Id, out _);
                 }
 
-                string bleBrand = GuessBrand(di.Name);
-                string bleIconKey = isConnected
-                    ? DeviceIconResolver.ResolveIconKey(di.Name, bleBrand, category, deviceIdOrMac: di.Id)
-                    : "generic_bluetooth";
+                string bleBrand = GuessBrand(di.Name, pnpVid);
+                var (bleIconKey, bleColorName, bleModelCode) = ResolveBluetoothHardwareVariant(
+                    di.Name.Trim(),
+                    bleBrand,
+                    category,
+                    di.Id,
+                    pnpVid,
+                    pnpPid,
+                    beacon: null);
 
                 results.Add(new DeviceInfo
                 {
@@ -337,6 +435,8 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                     ConnectionType = ConnectionType.Bluetooth,
                     ConnectionLabel = "Bluetooth",
                     IconKey = bleIconKey,
+                    ColorName = bleColorName,
+                    HardwareModelCode = bleModelCode,
                     RelativeMaxCapacityPercent = cachedHealth?.RelativeMaxCapacityPercent,
                     ChargeCycleCount = cachedHealth?.ChargeCycleCount,
                     DesignedCycleCount = cachedHealth?.DesignedCycleCount,
@@ -353,23 +453,138 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         return results;
     }
 
-    private AirPodsBeaconState? FindFreshAirPodsBeacon(bool preferMax)
+    private static (string iconKey, string? colorName, string? modelCode) ResolveBluetoothHardwareVariant(
+        string deviceName,
+        string brand,
+        DeviceCategory category,
+        string deviceId,
+        ushort? pnpVid,
+        ushort? pnpPid,
+        AirPodsBeaconState? beacon)
+    {
+        string? mac = ExtractBluetoothMac(deviceId);
+        string? macKey = mac != null ? $"bt:{mac}" : null;
+
+        // 1. Apple Bluetooth / AirPods hardware identity + BLE Continuity color byte
+        if (brand.Equals("Apple", StringComparison.OrdinalIgnoreCase)
+            || pnpVid == HardwareIdentityCatalog.AppleVid
+            || beacon != null)
+        {
+            string? pidKey = pnpPid.HasValue ? $"apple:pid:{pnpPid.Value:x4}" : null;
+            var remembered = DeviceIdentityStore.Instance.TryGet(macKey, pidKey);
+
+            ushort? bleModel = beacon?.ModelId ?? remembered?.AppleBleModelId;
+            ushort? pid = pnpPid ?? remembered?.ProductId;
+            byte? colorByte = beacon?.ColorCode ?? remembered?.AppleColorByte;
+
+            var variant = HardwareIdentityCatalog.ResolveAppleAudio(bleModel, pid, colorByte);
+            if (variant != null)
+            {
+                // Persist newly discovered Apple model/color so future reconnects immediately show the exact finish
+                if (macKey != null && (beacon?.ColorCode.HasValue == true || pid.HasValue))
+                {
+                    DeviceIdentityStore.Instance.Remember(
+                        macKey,
+                        new DeviceIdentityStore.PersistedDeviceIdentity
+                        {
+                            VendorId = HardwareIdentityCatalog.AppleVid,
+                            ProductId = pid,
+                            AppleBleModelId = bleModel,
+                            AppleColorByte = colorByte,
+                            ColorName = variant.ColorName,
+                            ModelCode = variant.ModelCode,
+                            IconVariantKey = variant.IconVariantKey
+                        },
+                        secondaryKey: pidKey);
+                }
+
+                string appleIcon = DeviceIconResolver.ResolveIconKey(
+                    deviceName,
+                    "Apple",
+                    category,
+                    deviceIdOrMac: deviceId,
+                    explicitIconKey: variant.IconVariantKey);
+                return (appleIcon, variant.ColorName, variant.ModelCode);
+            }
+        }
+
+        // 2. Logitech Bluetooth LE / Classic hardware identity (PnP PID + devio_cache + persisted Bolt/USB identity)
+        if (brand.Equals("Logitech", StringComparison.OrdinalIgnoreCase)
+            || pnpVid == HardwareIdentityCatalog.LogitechVid)
+        {
+            var (cachedPid, cachedExt) = DeviceIconResolver.LookupLogiCachedIdentity(deviceName, pnpPid, deviceId);
+            ushort? resolvedPid = pnpPid ?? cachedPid;
+            string? pidKey = resolvedPid.HasValue ? $"logi:pid:{resolvedPid.Value:x4}" : null;
+            var remembered = DeviceIdentityStore.Instance.TryGet(macKey, pidKey);
+
+            resolvedPid ??= remembered?.ProductId;
+            byte? resolvedExt = cachedExt ?? remembered?.LogiExtendedModel;
+
+            var variant = HardwareIdentityCatalog.ResolveLogitech(resolvedPid, resolvedExt, deviceName);
+            if (macKey != null && resolvedPid.HasValue)
+            {
+                DeviceIdentityStore.Instance.Remember(
+                    macKey,
+                    new DeviceIdentityStore.PersistedDeviceIdentity
+                    {
+                        VendorId = HardwareIdentityCatalog.LogitechVid,
+                        ProductId = resolvedPid,
+                        LogiExtendedModel = resolvedExt,
+                        ColorName = variant?.ColorName,
+                        ModelCode = variant?.ModelCode
+                    },
+                    secondaryKey: pidKey);
+            }
+
+            string logiIcon = DeviceIconResolver.ResolveIconKey(
+                deviceName,
+                "Logitech",
+                category,
+                logiPid: resolvedPid,
+                logiExtModel: resolvedExt,
+                deviceIdOrMac: deviceId);
+            return (logiIcon, variant?.ColorName, variant?.ModelCode);
+        }
+
+        // 3. Other Bluetooth brands (Razer, Keychron, Sony, Xbox, etc.)
+        string defaultIcon = DeviceIconResolver.ResolveIconKey(deviceName, brand, category, deviceIdOrMac: deviceId);
+        string? genericModelCode = pnpVid.HasValue && pnpPid.HasValue
+            ? $"VID {pnpVid.Value:X4} • PID {pnpPid.Value:X4}"
+            : null;
+        return (defaultIcon, null, genericModelCode);
+    }
+
+    private AirPodsBeaconState? FindFreshAirPodsBeacon(bool preferMax, ushort? preferredBleModelId = null)
     {
         var now = DateTime.UtcNow;
         var fresh = _airPodsBeacons.Values
             .Where(b => (now - b.LastSeenUtc).TotalSeconds < 180)
             .ToList();
 
+        // When Windows PnP gave us the exact Bluetooth PID (e.g. 0x200A -> 0x0A20 AirPods Max,
+        // or 0x2014 -> 0x1420 AirPods Pro 2), strictly match THAT hardware model so an AirPods Max
+        // beacon never leaks battery/color onto a separate paired AirPods Pro!
+        if (preferredBleModelId.HasValue)
+        {
+            return fresh
+                .Where(b => b.ModelId == preferredBleModelId.Value)
+                .OrderByDescending(b => b.LastSeenUtc)
+                .FirstOrDefault();
+        }
+
         if (preferMax)
         {
-            var maxBeacon = fresh
+            return fresh
                 .Where(b => b.ModelId is 0x0A20 or 0x1F20)
                 .OrderByDescending(b => b.LastSeenUtc)
                 .FirstOrDefault();
-            if (maxBeacon != null) return maxBeacon;
         }
 
-        return fresh.OrderByDescending(b => b.LastSeenUtc).FirstOrDefault();
+        // Non-Max AirPods should never adopt an AirPods Max beacon
+        return fresh
+            .Where(b => b.ModelId is not (0x0A20 or 0x1F20))
+            .OrderByDescending(b => b.LastSeenUtc)
+            .FirstOrDefault();
     }
 
     private readonly record struct GattBatteryTelemetry(
@@ -473,17 +688,24 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         return new GattBatteryTelemetry(batteryPercent, relativeMaxCapacity, chargeCycleCount, designedCycleCount);
     }
 
-    private static async Task<Dictionary<string, int>> ReadPnpBluetoothBatteriesAsync(CancellationToken cancellationToken)
+    private static async Task<Dictionary<string, PnpBluetoothMetadata>> ReadPnpBluetoothMetadataAsync(CancellationToken cancellationToken)
     {
-        var map = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var map = new Dictionary<string, PnpBluetoothMetadata>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            // Filter PnP query strictly to Bluetooth enumerators (~11x fewer devices than querying all PnP devices)
-            const string aqs = "System.Devices.Present:=System.StructuredQueryType.Boolean#True "
-                             + "AND (System.Devices.EnumeratorName:=\"BTHENUM\" "
+            // Query Bluetooth enumerators once for both Battery % and Hardware VID/PID (works even while asleep/disconnected!)
+            const string aqs = "System.Devices.EnumeratorName:=\"BTHENUM\" "
                              + "OR System.Devices.EnumeratorName:=\"BTHLE\" "
-                             + "OR System.Devices.EnumeratorName:=\"BTHLEDEVICE\")";
-            var props = new[] { PnpBatteryPropertyKey, PnpContainerIdKey, "System.ItemNameDisplay" };
+                             + "OR System.Devices.EnumeratorName:=\"BTHLEDEVICE\"";
+            var props = new[]
+            {
+                PnpBatteryPropertyKey,
+                PnpBtVidKey,
+                PnpBtPidKey,
+                PnpHardwareIdsKey,
+                PnpContainerIdKey,
+                "System.ItemNameDisplay"
+            };
             var queryTask = DeviceInformation.FindAllAsync(aqs, props, DeviceInformationKind.Device).AsTask(cancellationToken);
             var completed = await Task.WhenAny(queryTask, Task.Delay(1500, cancellationToken));
             if (completed != queryTask) return map;
@@ -491,17 +713,47 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
             var devices = await queryTask;
             foreach (var d in devices)
             {
-                if (!d.Properties.TryGetValue(PnpBatteryPropertyKey, out var batObj) || batObj == null) continue;
-                int pct = Convert.ToInt32(batObj);
-                if (pct < 0 || pct > 100) continue;
+                int? pct = null;
+                if (d.Properties.TryGetValue(PnpBatteryPropertyKey, out var batObj) && batObj != null)
+                {
+                    int v = Convert.ToInt32(batObj);
+                    if (v is >= 0 and <= 100) pct = v;
+                }
+
+                ushort? vid = TryConvertUshort(d.Properties.TryGetValue(PnpBtVidKey, out var vidObj) ? vidObj : null);
+                ushort? pid = TryConvertUshort(d.Properties.TryGetValue(PnpBtPidKey, out var pidObj) ? pidObj : null);
+
+                // Fallback: parse VID&... / PID&... from System.Devices.HardwareIds (covers BTHLEDevice nodes)
+                if ((!vid.HasValue || !pid.HasValue)
+                    && d.Properties.TryGetValue(PnpHardwareIdsKey, out var hwObj)
+                    && hwObj is string[] hwIds)
+                {
+                    var (hwVid, hwPid) = ParseVidPidFromHardwareIds(hwIds);
+                    vid ??= hwVid;
+                    pid ??= hwPid;
+                }
+
+                if (!pct.HasValue && !vid.HasValue && !pid.HasValue) continue;
+
+                void MergeKey(string key)
+                {
+                    if (!map.TryGetValue(key, out var entry))
+                    {
+                        entry = new PnpBluetoothMetadata();
+                        map[key] = entry;
+                    }
+                    if (pct.HasValue) entry.BatteryPercent = pct;
+                    if (vid.HasValue && vid.Value != 0) entry.VendorId ??= vid;
+                    if (pid.HasValue && pid.Value != 0) entry.ProductId ??= pid;
+                }
 
                 if (d.Properties.TryGetValue(PnpContainerIdKey, out var cidObj) && cidObj != null)
                 {
-                    map[cidObj.ToString()!] = pct;
+                    MergeKey(cidObj.ToString()!);
                 }
                 if (!string.IsNullOrWhiteSpace(d.Name))
                 {
-                    map[d.Name.Trim()] = pct;
+                    MergeKey(d.Name.Trim());
                 }
             }
         }
@@ -512,18 +764,75 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         return map;
     }
 
-    private static int? TryLookupPnpBattery(Dictionary<string, int> pnpMap, string name, string? containerId)
+    private static PnpBluetoothMetadata? TryLookupPnpMetadata(Dictionary<string, PnpBluetoothMetadata> pnpMap, string name, string? containerId)
     {
-        if (!string.IsNullOrEmpty(containerId) && pnpMap.TryGetValue(containerId, out int byCid))
+        if (!string.IsNullOrEmpty(containerId) && pnpMap.TryGetValue(containerId, out var byCid))
             return byCid;
-        if (pnpMap.TryGetValue(name.Trim(), out int byName))
+        if (pnpMap.TryGetValue(name.Trim(), out var byName))
             return byName;
         return null;
     }
 
+    private static ushort? TryConvertUshort(object? obj)
+    {
+        if (obj == null) return null;
+        try
+        {
+            uint v = Convert.ToUInt32(obj);
+            return v is > 0 and <= 0xFFFF ? (ushort)v : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static (ushort? vid, ushort? pid) ParseVidPidFromHardwareIds(string[] hwIds)
+    {
+        ushort? vid = null;
+        ushort? pid = null;
+        foreach (string id in hwIds)
+        {
+            if (string.IsNullOrWhiteSpace(id)) continue;
+            if (!vid.HasValue)
+            {
+                var vm = Regex.Match(id, @"VID[_&](?:[0-9a-fA-F]{4})?([0-9a-fA-F]{4})", RegexOptions.IgnoreCase);
+                if (vm.Success && ushort.TryParse(vm.Groups[1].Value, System.Globalization.NumberStyles.HexNumber, null, out ushort parsedVid) && parsedVid != 0)
+                    vid = parsedVid;
+            }
+            if (!pid.HasValue)
+            {
+                var pm = Regex.Match(id, @"PID[_&]([0-9a-fA-F]{4})", RegexOptions.IgnoreCase);
+                if (pm.Success && ushort.TryParse(pm.Groups[1].Value, System.Globalization.NumberStyles.HexNumber, null, out ushort parsedPid) && parsedPid != 0)
+                    pid = parsedPid;
+            }
+            if (vid.HasValue && pid.HasValue) break;
+        }
+        return (vid, pid);
+    }
+
+    private static string? ExtractBluetoothMac(string deviceId)
+    {
+        if (string.IsNullOrWhiteSpace(deviceId)) return null;
+        var matches = Regex.Matches(deviceId, @"([0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){5})");
+        return matches.Count > 0 ? matches[^1].Groups[1].Value.Replace(":", string.Empty).ToLowerInvariant() : null;
+    }
+
     internal static (int? batteryPercent, bool isCharging) ParseAppleAudioPayload(byte[] data, ushort modelId)
     {
-        if (data.Length < 8) return (null, false);
+        var (pct, isCharging, _) = ParseAppleAudioPayloadWithColor(data, modelId);
+        return (pct, isCharging);
+    }
+
+    internal static (int? batteryPercent, bool isCharging, byte? colorCode) ParseAppleAudioPayloadWithColor(byte[] data, ushort modelId)
+    {
+        var full = ParseAppleAudioPayloadFull(data, modelId);
+        return (full.BatteryPercent, full.IsCharging, full.ColorCode);
+    }
+
+    internal static ParsedAppleAudioPayload ParseAppleAudioPayloadFull(byte[] data, ushort modelId)
+    {
+        if (data.Length < 8) return default;
 
         // Byte 6: battery nibbles (0..10 valid, 15 = unavailable)
         int hiNibble = (data[6] >> 4) & 0x0F;
@@ -531,39 +840,57 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
 
         // Byte 7: high nibble = charging flags (bit 0 = left/headset, bit 1 = right, bit 2 = case), low nibble = case battery
         int chargeFlags = (data[7] >> 4) & 0x0F;
+        int caseRaw = data[7] & 0x0F;
 
-        int? pct = null;
-        bool isCharging;
+        // Byte 9 (in 27-byte 0x07 0x19 Continuity Proximity Pairing packets): Apple DeviceColor byte
+        byte? colorCode = data.Length >= 10 ? data[9] : null;
 
-        if (modelId is 0x0A20 or 0x1F20)
+        if (HardwareIdentityCatalog.IsAirPodsMaxBleModel(modelId))
         {
             // AirPods Max has a single unified battery always encoded in the low nibble of byte 6 (0..10),
-            // while the high nibble stays 0x0 regardless of byte 5 bit 5 (0x20). Do NOT flip nibbles here,
-            // otherwise data[5]=0x20 with data[6]=0x0A reads hiNibble=0 and falsely reports 0%!
+            // while the high nibble stays 0x0 regardless of byte 5 bit 5 (0x20).
             int raw = loNibble <= 10 ? loNibble : (hiNibble <= 10 ? hiNibble : 15);
-            if (raw <= 10)
-            {
-                pct = raw == 10 ? 100 : Math.Clamp(raw * 10, 0, 100);
-            }
-            bool leftChg = (chargeFlags & 0x01) != 0;
-            bool rightChg = (chargeFlags & 0x02) != 0;
-            isCharging = leftChg || rightChg;
-        }
-        else
-        {
-            // Dual-earbud AirPods: byte 5 bit 5 (0x20) indicates L/R nibble orientation (0 = flipped, 1 = normal)
-            bool isFlipped = (data[5] & 0x20) == 0;
-            int leftRaw = isFlipped ? loNibble : hiNibble;
-            int rightRaw = isFlipped ? hiNibble : loNibble;
-
-            var vals = new List<int>(2);
-            if (leftRaw <= 10) vals.Add(leftRaw * 10);
-            if (rightRaw <= 10) vals.Add(rightRaw * 10);
-            if (vals.Count > 0) pct = vals.Min();
-            isCharging = (chargeFlags & 0x03) != 0;
+            int? maxPct = raw <= 10 ? (raw == 10 ? 100 : Math.Clamp(raw * 10, 0, 100)) : null;
+            bool maxChg = (chargeFlags & 0x03) != 0;
+            return new ParsedAppleAudioPayload(maxPct, maxChg, colorCode, null, false, null, false, null, false);
         }
 
-        return (pct, isCharging);
+        // Dual-earbud AirPods (AirPods Pro 3 / Pro 2 / Pro / AirPods 1-4):
+        // Byte 5 bit 5 (0x20) indicates L/R nibble orientation (0 = flipped, 1 = normal)
+        bool isFlipped = (data[5] & 0x20) == 0;
+        int leftRaw = isFlipped ? loNibble : hiNibble;
+        int rightRaw = isFlipped ? hiNibble : loNibble;
+
+        int? leftPct = leftRaw <= 10 ? (leftRaw == 10 ? 100 : Math.Clamp(leftRaw * 10, 0, 100)) : null;
+        int? rightPct = rightRaw <= 10 ? (rightRaw == 10 ? 100 : Math.Clamp(rightRaw * 10, 0, 100)) : null;
+        int? casePct = caseRaw <= 10 ? (caseRaw == 10 ? 100 : Math.Clamp(caseRaw * 10, 0, 100)) : null;
+
+        bool leftChg = isFlipped ? (chargeFlags & 0x02) != 0 : (chargeFlags & 0x01) != 0;
+        bool rightChg = isFlipped ? (chargeFlags & 0x01) != 0 : (chargeFlags & 0x02) != 0;
+        bool caseChg = (chargeFlags & 0x04) != 0;
+
+        int? overallPct = null;
+        if (leftPct.HasValue && rightPct.HasValue)
+            overallPct = Math.Min(leftPct.Value, rightPct.Value);
+        else if (leftPct.HasValue)
+            overallPct = leftPct.Value;
+        else if (rightPct.HasValue)
+            overallPct = rightPct.Value;
+        else if (casePct.HasValue)
+            overallPct = casePct.Value;
+
+        bool overallChg = leftChg || rightChg || (!leftPct.HasValue && !rightPct.HasValue && caseChg);
+
+        return new ParsedAppleAudioPayload(
+            overallPct,
+            overallChg,
+            colorCode,
+            leftPct,
+            leftChg,
+            rightPct,
+            rightChg,
+            casePct,
+            caseChg);
     }
 
     private static bool IsAppleAudioModel(ushort modelId) => modelId is
@@ -576,13 +903,16 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         0x1B20 or // AirPods 4 ANC
         0x0E20 or // AirPods Pro
         0x1420 or // AirPods Pro 2 (Lightning)
-        0x2420;   // AirPods Pro 2 (USB-C)
+        0x2420 or // AirPods Pro 2 (USB-C)
+        0x2720;   // AirPods Pro 3
 
     private static string CleanBluetoothDisplayName(string rawName, bool isAirPodsMax)
     {
         string cleaned = rawName.Trim();
-        // Strip "- Find" suffix Windows sometimes appends to AirPods Max
-        if (cleaned.EndsWith(" - Find", StringComparison.OrdinalIgnoreCase))
+        // Strip "- Find My" / "- Find" suffix Windows sometimes appends to AirPods
+        if (cleaned.EndsWith(" - Find My", StringComparison.OrdinalIgnoreCase))
+            cleaned = cleaned[..^10].Trim();
+        else if (cleaned.EndsWith(" - Find", StringComparison.OrdinalIgnoreCase))
             cleaned = cleaned[..^7].Trim();
         return string.IsNullOrWhiteSpace(cleaned) && isAirPodsMax ? "Apple AirPods Max" : cleaned;
     }
@@ -602,8 +932,18 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         return DeviceCategory.Generic;
     }
 
-    private static string GuessBrand(string name)
+    private static string GuessBrand(string name, ushort? pnpVid = null)
     {
+        if (pnpVid.HasValue)
+        {
+            switch (pnpVid.Value)
+            {
+                case HardwareIdentityCatalog.AppleVid: return "Apple";
+                case HardwareIdentityCatalog.LogitechVid: return "Logitech";
+                case HardwareIdentityCatalog.RazerVid: return "Razer";
+                case HardwareIdentityCatalog.KeychronVid: return "Keychron";
+            }
+        }
         string l = name.ToLowerInvariant();
         if (l.Contains("mx ") || l.Contains("logi")) return "Logitech";
         if (l.Contains("razer") || l.Contains("deathadder") || l.Contains("viper")) return "Razer";

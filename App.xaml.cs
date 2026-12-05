@@ -142,6 +142,9 @@ public partial class App : System.Windows.Application
             {
                 await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_good.png"));
+                win.DetailView?.ScrollToCompanionAlerts();
+                await Task.Delay(150);
+                SaveWindowPng(win, Path.Combine(outDir, "detail_companion_alerts.png"));
             }
             if (win.OpenDeviceDetailByIndex(1))
             {
@@ -157,6 +160,11 @@ public partial class App : System.Windows.Application
             {
                 await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_unavailable.png"));
+            }
+            if (win.OpenDeviceDetailByIndex(6))
+            {
+                await Task.Delay(500);
+                SaveWindowPng(win, Path.Combine(outDir, "detail_airpods_pro_3.png"));
             }
 
             win.NavigateBackToAllDevices();
@@ -434,6 +442,54 @@ public partial class App : System.Windows.Application
         Assert(apmCharging.batteryPercent == 70 && apmCharging.isCharging,
             "AirPods Max byte5=0x20 byte6=0x07 byte7=0x90 parses as 70%, charging");
 
+        // 11. Manufacturer Hardware-ID & Color-Variant Resolution checks
+        var apmSpaceGrayPkt = BluetoothBatteryProvider.ParseAppleAudioPayloadWithColor(
+            new byte[] { 0x07, 0x19, 0x01, 0x0A, 0x20, 0x20, 0x08, 0x80, 0x00, 0x09 }, 0x0A20);
+        var apmSpaceGray = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, apmSpaceGrayPkt.colorCode);
+        Assert(apmSpaceGrayPkt.colorCode == 0x09
+               && apmSpaceGray?.ColorName == "Space Gray"
+               && apmSpaceGray?.ModelCode == "MGYH3AM (A2096)"
+               && apmSpaceGray?.IconVariantKey == "airpods_max:space_gray",
+            "Apple AirPods Max Lightning color 0x09 maps to Space Gray (MGYH3AM)");
+
+        var apmSilver = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x06);
+        Assert(apmSilver?.ColorName == "Silver"
+               && apmSilver?.ModelCode == "MGYJ3AM (A2096)"
+               && apmSilver?.IconVariantKey == "airpods_max:silver",
+            "Apple AirPods Max Lightning color 0x06 maps to Silver (MGYJ3AM)");
+
+        var apmSkyBlue = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x0B);
+        var apmPink = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x04);
+        var apmGreen = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x11);
+        Assert(apmSkyBlue?.ModelCode == "MGYL3AM (A2096)"
+               && apmPink?.ModelCode == "MGYM3AM (A2096)"
+               && apmGreen?.ModelCode == "MGYN3AM (A2096)",
+            "Apple AirPods Max Lightning Sky Blue (MGYL3AM), Pink (MGYM3AM), and Green (MGYN3AM) map accurately");
+
+        var apmUsbCMidnight = HardwareIdentityCatalog.ResolveAppleAudio(0x1F20, 0x201F, 0x12);
+        var apmUsbCStarlight = HardwareIdentityCatalog.ResolveAppleAudio(0x1F20, 0x201F, 0x13);
+        Assert(apmUsbCMidnight?.ModelCode == "MWW43AM (A3184)"
+               && apmUsbCMidnight?.IconVariantKey == "airpods_max:midnight"
+               && apmUsbCStarlight?.ModelCode == "MWW53AM (A3184)"
+               && apmUsbCStarlight?.IconVariantKey == "airpods_max:starlight",
+            "Apple AirPods Max USB-C Midnight (MWW43AM) and Starlight (MWW53AM) map accurately");
+
+        var mx4Graphite = HardwareIdentityCatalog.ResolveLogitech(0xB042, 0);
+        var mx4PaleGray = HardwareIdentityCatalog.ResolveLogitech(0xB042, 1);
+        var mx4Black = HardwareIdentityCatalog.ResolveLogitech(0xB042, 2);
+        var mx4Creator = HardwareIdentityCatalog.ResolveLogitech(0xB042, 7);
+        Assert(mx4Graphite?.ColorName == "Graphite" && mx4Graphite?.ModelCode == "910-007558"
+               && mx4PaleGray?.ColorName == "Pale Gray" && mx4PaleGray?.ModelCode == "910-007559"
+               && mx4Black?.ColorName == "Black" && mx4Black?.ModelCode == "910-007560"
+               && mx4Creator?.ColorName == "Creator Edition" && mx4Creator?.ModelCode == "MX2400SER",
+            "Logitech MX Master 4 PID 0xB042 extendedModel maps Graphite (910-007558), Pale Gray, Black (910-007560), and Creator Edition (MX2400SER)");
+
+        string? spaceGrayTopPng = DeviceIconResolver.GetImageSourceUri("airpods_max:space_gray", isCharging: false);
+        string? spaceGray3qPng = DeviceIconResolver.GetImageSourceUri("airpods_max:space_gray", isCharging: true);
+        Assert(!string.IsNullOrEmpty(spaceGrayTopPng) && File.Exists(spaceGrayTopPng)
+               && !string.IsNullOrEmpty(spaceGray3qPng) && File.Exists(spaceGray3qPng),
+            "AirPods Max Space Gray studio top-down and 3/4 charging PNGs render and cache on disk");
+
         lines.Add($"Summary: {lines.Count - failed}/{lines.Count} passed, {failed} failed.");
         report = string.Join(Environment.NewLine, lines);
         return failed == 0 ? 0 : 1;
@@ -502,7 +558,7 @@ public partial class App : System.Windows.Application
             string? topUri = DeviceIconResolver.GetImageSourceUri(d.IconKey, isCharging: false);
             string? chgUri = DeviceIconResolver.GetImageSourceUri(d.IconKey, isCharging: true);
             string visTag = d.IsConnectedOrCharging ? "VISIBLE" : "HIDDEN_INACTIVE";
-            lines.Add($"  - [{visTag}] {d.Name} | Id={d.Id} | Brand={d.Brand} | Cat={d.Category} | State={d.State} | Battery={(d.BatteryPercent.HasValue ? d.BatteryPercent + "%" : "N/A")} | Charging={d.IsCharging} | Conn={d.ConnectionType} ({d.ConnectionLabel}) | Icon={d.IconKey} | Top={topUri} | Chg={chgUri}");
+            lines.Add($"  - [{visTag}] {d.Name} | Id={d.Id} | Brand={d.Brand} | Cat={d.Category} | Color={d.ColorName ?? "N/A"} | Model={d.HardwareModelCode ?? "N/A"} | State={d.State} | Battery={(d.BatteryPercent.HasValue ? d.BatteryPercent + "%" : "N/A")} | Charging={d.IsCharging} | Conn={d.ConnectionType} ({d.ConnectionLabel}) | Icon={d.IconKey} | Top={topUri} | Chg={chgUri}");
         }
         var beacons = monitor.GetAppleBeaconDiagnostics();
         if (beacons.Count > 0)

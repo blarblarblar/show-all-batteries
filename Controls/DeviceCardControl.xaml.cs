@@ -101,6 +101,7 @@ public sealed class DeviceCardControl : Grid
     private readonly Path _fallbackIcon;
     private readonly TextBlock _nameText;
     private readonly TextBlock _stateText;
+    private readonly TextBlock _subBatteryText;
     private readonly TextBlock _batteryPctText;
     private readonly Border _statusPill;
     private readonly Border _divider;
@@ -357,9 +358,26 @@ public sealed class DeviceCardControl : Grid
         ToolTipService.SetShowDuration(_statusPill, 12000);
         Grid.SetRow(_statusPill, 3);
 
+        // Row 4: Compact Multi-Component Sub-Battery Strip (Left / Right / Case — collapsed for single-battery devices)
+        _subBatteryText = new TextBlock
+        {
+            FontFamily = TextFont,
+            FontSize = 11,
+            FontWeight = FontWeights.Medium,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Margin = new Thickness(0, 6, 0, 0),
+            Style = _stateTextStyle
+        };
+        _subBatteryText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.SubBatteryCompactSummary)));
+        _subBatteryText.SetBinding(VisibilityProperty, new Binding(nameof(DeviceInfo.HasSubBatteries)) { Converter = _boolToVis });
+        Grid.SetRow(_subBatteryText, 4);
+
         // Main card layout grid
         var cardContentGrid = new Grid();
         cardContentGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        cardContentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardContentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardContentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardContentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -367,6 +385,7 @@ public sealed class DeviceCardControl : Grid
         cardContentGrid.Children.Add(_nameText);
         cardContentGrid.Children.Add(stateSubtitleBorder);
         cardContentGrid.Children.Add(_statusPill);
+        cardContentGrid.Children.Add(_subBatteryText);
 
         // Layer 1: Interactive Fluent 2 card surface (Effect intentionally null so halo pulse never re-blurs the card)
         _cardRoot = new Border
@@ -425,6 +444,7 @@ public sealed class DeviceCardControl : Grid
         _deviceArtwork.Style = _artworkStyle;
         _nameText.Style = _nameStyle;
         _stateText.Style = _stateTextStyle;
+        _subBatteryText.Style = _stateTextStyle;
         _statusPill.Style = _statusPillStyle;
         _batteryPctText.Style = _batteryPercentStyle;
 

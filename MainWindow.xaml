@@ -311,6 +311,7 @@
                                 </Grid.RenderTransform>
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                     <RowDefinition Height="*" />
                                 </Grid.RowDefinitions>
 
@@ -353,9 +354,98 @@
                                     </StackPanel>
                                 </Grid>
 
+                                <!-- Newly Detected Device Duplicate-Alert InfoBar (only shown when a new device has unmuted companion apps) -->
+                                <Border x:Name="CompanionAlertBanner"
+                                        Grid.Row="1"
+                                        Margin="28,10,28,2"
+                                        Padding="14,10"
+                                        CornerRadius="8"
+                                        Background="{DynamicResource WarningSoftBgBrush}"
+                                        BorderBrush="{DynamicResource WarningSoftBorderBrush}"
+                                        BorderThickness="1"
+                                        Visibility="Collapsed">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <Ellipse Grid.Column="0"
+                                                 Width="8" Height="8"
+                                                 Margin="0,0,10,0"
+                                                 VerticalAlignment="Center"
+                                                 Fill="{DynamicResource WarningAccentBrush}" />
+
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock x:Name="CompanionBannerTitleText"
+                                                       Text="Duplicate alerts detected"
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="12.5"
+                                                       FontWeight="SemiBold"
+                                                       Foreground="{DynamicResource TextPrimaryBrush}"
+                                                       TextWrapping="Wrap" />
+                                            <TextBlock x:Name="CompanionBannerSubtitleText"
+                                                       Text="Silence notifications from companion software so only Show All Batteries alerts you."
+                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                       FontSize="11.5"
+                                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                                       TextWrapping="Wrap"
+                                                       Margin="0,1,0,0" />
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="CompanionBannerMuteButton"
+                                                    Content="Mute Alerts"
+                                                    Style="{StaticResource HeaderActionButton}"
+                                                    Padding="11,5"
+                                                    FontSize="12"
+                                                    Margin="0,0,6,0"
+                                                    Click="CompanionBannerMuteButton_Click" />
+
+                                            <Button x:Name="CompanionBannerManageButton"
+                                                    Content="Device View"
+                                                    Style="{StaticResource HeaderActionButton}"
+                                                    Padding="11,5"
+                                                    FontSize="12"
+                                                    Margin="0,0,6,0"
+                                                    Click="CompanionBannerManageButton_Click" />
+
+                                            <Button x:Name="CompanionBannerDismissButton"
+                                                    Width="26" Height="26"
+                                                    Cursor="Hand"
+                                                    ToolTip="Dismiss"
+                                                    Click="CompanionBannerDismissButton_Click">
+                                                <Button.Template>
+                                                    <ControlTemplate TargetType="Button">
+                                                        <Border x:Name="CloseBg"
+                                                                CornerRadius="6"
+                                                                Background="Transparent">
+                                                            <Path Data="M2,2 L10,10 M10,2 L2,10"
+                                                                  Width="10" Height="10"
+                                                                  Stretch="Uniform"
+                                                                  Stroke="{DynamicResource TextSecondaryBrush}"
+                                                                  StrokeThickness="1.6"
+                                                                  StrokeStartLineCap="Round"
+                                                                  StrokeEndLineCap="Round"
+                                                                  HorizontalAlignment="Center"
+                                                                  VerticalAlignment="Center" />
+                                                        </Border>
+                                                        <ControlTemplate.Triggers>
+                                                            <Trigger Property="IsMouseOver" Value="True">
+                                                                <Setter TargetName="CloseBg" Property="Background" Value="{DynamicResource SubtleFillHoverBrush}" />
+                                                            </Trigger>
+                                                        </ControlTemplate.Triggers>
+                                                    </ControlTemplate>
+                                                </Button.Template>
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+                                </Border>
+
                                 <!-- Responsive Device Card Grid -->
                                 <ScrollViewer x:Name="AllDevicesScrollViewer"
-                                              Grid.Row="1"
+                                              Grid.Row="2"
                                               VerticalScrollBarVisibility="Auto"
                                               HorizontalScrollBarVisibility="Disabled"
                                               Padding="18,14,18,18">
