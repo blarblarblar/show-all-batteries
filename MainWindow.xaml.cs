@@ -208,6 +208,7 @@ public partial class MainWindow : Window
             _deviceDetailView?.RefreshThemeVisuals();
             _trayFlyout?.ApplyThemeBackdrop();
             _noticeManager.ApplyThemeToActiveNotices();
+            UpdateDynamicTrayIcon();
         }
 
         if (Dispatcher.CheckAccess())
@@ -1076,9 +1077,18 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        var (icon, hIcon) = TrayIconRenderer.CreateStaticAppIcon();
+        var initialStyle = TrayIconRenderer.ParseStyle(_settings.TrayIconStyle);
+        bool isLightTaskbar = ThemeManager.IsSystemTaskbarLightTheme;
+        var initialState = new TrayIconState(
+            DynamicEnabled: false,
+            FillBucket: null,
+            Tier: TrayIconAlertTier.Default,
+            AnyCharging: false,
+            Style: initialStyle,
+            IsLightTaskbar: isLightTaskbar);
+        var (icon, hIcon) = TrayIconRenderer.CreateStaticAppIcon(initialStyle, isLightTaskbar);
         _trayIconHandle = hIcon;
-        _lastTrayIconState = TrayIconState.StaticDefault;
+        _lastTrayIconState = initialState;
         _trayIcon = new Forms.NotifyIcon
         {
             Icon = icon,

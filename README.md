@@ -21,7 +21,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
   - Native Windows 11 DWM Acrylic backdrops (`DWMWA_SYSTEMBACKDROP_TYPE`) with clean solid fallback when transparency effects are disabled.
 - **Quick-Glance System Tray Flyout & Dynamic Tray Icon**
   - Minimalist, icon-first tray flyout anchored above the Windows 11 notification area with smooth slide/fade animations, live battery overview, click-to-inspect, refresh, dashboard, and settings shortcuts.
-  - Dynamic high-DPI tray icon featuring a live battery level bar and low/critical status badge (zero steady-state GDI allocations), toggleable in Settings.
+  - Dynamic high-DPI tray icon with selectable styles (**Retro Cells**, **Fluent Spectrum**, or **Classic Rainbow**), live battery level bar, charging/alert indicators, and automatic Windows 11 taskbar Light/Dark contrast adaptation (zero steady-state GDI allocations), configurable in Settings.
 - **30-Day Battery History, Discharge Insights & Health Detail View**
   - Automatically records rolling 30-day battery snapshots to `%LocalAppData%\ShowAllBatteries\battery_history.json` (debounced persistence).
   - Interactive battery history chart with selectable time ranges plus observed discharge ETA, average drain rate, last-charged timestamp, and charge cadence.

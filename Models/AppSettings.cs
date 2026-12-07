@@ -12,8 +12,18 @@ public sealed class AppSettings
     public const int DefaultCriticalCooldownMinutes = 15;
     public const int DefaultFullChargeTargetPercent = 100;
 
+    public const string TrayStyleRetroCells = "RetroCells";
+    public const string TrayStyleFluentSpectrum = "FluentSpectrum";
+    public const string TrayStyleClassicRainbow = "ClassicRainbow";
+
     public bool StartWithWindows { get; set; }
     public bool DynamicTrayIconEnabled { get; set; } = true;
+
+    /// <summary>
+    /// System tray icon style: "RetroCells" (4-bar retro Google cells in thin Fluent shell),
+    /// "FluentSpectrum" (Win11 2025 capsule with smooth rainbow fill), or "ClassicRainbow" (original app icon).
+    /// </summary>
+    public string TrayIconStyle { get; set; } = TrayStyleRetroCells;
 
     public bool LowBatteryNoticesEnabled { get; set; } = true;
     public int GentleThresholdPercent { get; set; } = DefaultGentleThresholdPercent;
@@ -56,6 +66,13 @@ public sealed class AppSettings
         FullChargeTargetPercent = Math.Clamp(FullChargeTargetPercent, 70, 100);
         DismissedCompanionBannerDeviceKeys ??= new List<string>();
 
+        if (string.Equals(TrayIconStyle, TrayStyleFluentSpectrum, StringComparison.OrdinalIgnoreCase))
+            TrayIconStyle = TrayStyleFluentSpectrum;
+        else if (string.Equals(TrayIconStyle, TrayStyleClassicRainbow, StringComparison.OrdinalIgnoreCase))
+            TrayIconStyle = TrayStyleClassicRainbow;
+        else
+            TrayIconStyle = TrayStyleRetroCells;
+
         if (!string.Equals(ThemeMode, "Dark", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(ThemeMode, "Light", StringComparison.OrdinalIgnoreCase))
         {
@@ -73,6 +90,7 @@ public sealed class AppSettings
     {
         StartWithWindows = StartWithWindows,
         DynamicTrayIconEnabled = DynamicTrayIconEnabled,
+        TrayIconStyle = TrayIconStyle,
         LowBatteryNoticesEnabled = LowBatteryNoticesEnabled,
         GentleThresholdPercent = GentleThresholdPercent,
         CriticalThresholdPercent = CriticalThresholdPercent,

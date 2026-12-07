@@ -69,18 +69,18 @@ public static class HardwareIdentityCatalog
     private static HardwareVariantInfo ResolveAirPodsMaxLightning(byte? colorByte)
     {
         // Apple AirPods Max (Lightning, Model A2096):
-        //   MGYH3AM = Space Gray (BLE data[9]: 0x09 / 0x01 / 0x05)
-        //   MGYJ3AM = Silver     (BLE data[9]: 0x06 / 0x00)
-        //   MGYL3AM = Sky Blue   (BLE data[9]: 0x0B / 0x03 / 0x0A)
-        //   MGYM3AM = Pink       (BLE data[9]: 0x04 / 0x02 / 0x08)
-        //   MGYN3AM = Green      (BLE data[9]: 0x11 / 0x0F / 0x10)
+        //   MGYH3AM = Space Gray (Proximity Pairing 0x07 data[9]: 0x09 / 0x01 / 0x05)
+        //   MGYJ3AM = Silver     (Proximity Pairing 0x07 data[9]: 0x06 / 0x00, plus 0x10 confirmed on live MGYJ3AM firmware)
+        //   MGYL3AM = Sky Blue   (Proximity Pairing 0x07 data[9]: 0x0B / 0x03 / 0x0A)
+        //   MGYM3AM = Pink       (Proximity Pairing 0x07 data[9]: 0x04 / 0x02 / 0x08)
+        //   MGYN3AM = Green      (Proximity Pairing 0x07 data[9]: 0x11)
         return colorByte switch
         {
             0x09 or 0x01 or 0x05 => new HardwareVariantInfo("AirPods Max", "Space Gray", "MGYH3AM (A2096)", "airpods_max:space_gray"),
-            0x06 or 0x00 => new HardwareVariantInfo("AirPods Max", "Silver", "MGYJ3AM (A2096)", "airpods_max:silver"),
+            0x06 or 0x00 or 0x10 => new HardwareVariantInfo("AirPods Max", "Silver", "MGYJ3AM (A2096)", "airpods_max:silver"),
             0x0B or 0x03 or 0x0A => new HardwareVariantInfo("AirPods Max", "Sky Blue", "MGYL3AM (A2096)", "airpods_max:sky_blue"),
             0x04 or 0x02 or 0x08 => new HardwareVariantInfo("AirPods Max", "Pink", "MGYM3AM (A2096)", "airpods_max:pink"),
-            0x11 or 0x0F or 0x10 => new HardwareVariantInfo("AirPods Max", "Green", "MGYN3AM (A2096)", "airpods_max:green"),
+            0x11 => new HardwareVariantInfo("AirPods Max", "Green", "MGYN3AM (A2096)", "airpods_max:green"),
             _ => new HardwareVariantInfo("AirPods Max", null, "A2096", "airpods_max:silver")
         };
     }

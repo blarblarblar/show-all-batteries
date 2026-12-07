@@ -13,30 +13,75 @@ public enum TrayIconAlertTier
     Critical
 }
 
+public enum TrayIconStyleKind
+{
+    RetroCells,
+    FluentSpectrum,
+    ClassicRainbow
+}
+
 public readonly record struct TrayIconState(
     bool DynamicEnabled,
     int? FillBucket,
     TrayIconAlertTier Tier,
-    bool AnyCharging)
+    bool AnyCharging,
+    TrayIconStyleKind Style = TrayIconStyleKind.RetroCells,
+    bool IsLightTaskbar = false)
 {
-    public static TrayIconState StaticDefault => new(false, null, TrayIconAlertTier.Default, false);
+    public static TrayIconState StaticDefault =>
+        new(false, null, TrayIconAlertTier.Default, false, TrayIconStyleKind.RetroCells, false);
 }
 
 /// <summary>
-/// Computes and renders a crisp, high-DPI system tray icon built on the app's Google-styled
-/// battery mark, adding a sleek live level bar underneath and low/critical warning badge
-/// when Dynamic System Tray Icon is enabled.
+/// Computes and renders crisp, high-DPI system tray icons following Segoe Fluent Icons
+/// 1 epx single-stroke principles (auto-adapting to Windows Light/Dark taskbar themes):
+///   - RetroCells: Thin-stroke squared-pill shell + dark LED bay + 4 crisp 1980s Google rainbow bars
+///   - FluentSpectrum: Thin-stroke Windows 11 2025 capsule + smooth Google rainbow live fill
+///   - ClassicRainbow: Original Google rainbow battery icon with sleek live level bar underneath
 /// Uses an immutable <see cref="TrayIconState"/> key so steady-state polls perform zero GDI allocations.
 /// </summary>
 public static class TrayIconRenderer
 {
+    // Thin 1 epx Segoe Fluent single stroke on a 32x32 2x-DPI tray canvas (clean ~0.8–1.0px at 16px Small Taskbar)
+    private const float FluentStrokeWidth = 1.55f;
+
+    private static readonly Color GoogleGreen = Color.FromArgb(0x34, 0xA8, 0x53);
+    private static readonly Color GoogleBlue = Color.FromArgb(0x42, 0x85, 0xF4);
+    private static readonly Color GoogleYellow = Color.FromArgb(0xFB, 0xBC, 0x05);
+    private static readonly Color GoogleRed = Color.FromArgb(0xEA, 0x43, 0x35);
+
+    private static readonly Color LowAmber = Color.FromArgb(0xF5, 0x9E, 0x0B);
+    private static readonly Color CriticalRed = Color.FromArgb(0xEF, 0x44, 0x44);
+    private static readonly Color ClassicGreen = Color.FromArgb(0x34, 0xD3, 0x99);
+
     private static readonly Lazy<Bitmap?> CachedBaseIcon = new(LoadBaseAppIconBitmap);
 
-    public static TrayIconState ComputeState(IEnumerable<DeviceInfo> devices, AppSettings settings)
+    public static TrayIconStyleKind ParseStyle(string? raw)
     {
+        if (string.Equals(raw, AppSettings.TrayStyleFluentSpectrum, StringComparison.OrdinalIgnoreCase))
+            return TrayIconStyleKind.FluentSpectrum;
+        if (string.Equals(raw, AppSettings.TrayStyleClassicRainbow, StringComparison.OrdinalIgnoreCase))
+            return TrayIconStyleKind.ClassicRainbow;
+        return TrayIconStyleKind.RetroCells;
+    }
+
+    public static TrayIconState ComputeState(
+        IEnumerable<DeviceInfo> devices,
+        AppSettings settings,
+        bool? isLightTaskbarOverride = null)
+    {
+        var style = ParseStyle(settings.TrayIconStyle);
+        bool isLightTaskbar = isLightTaskbarOverride ?? ThemeManager.IsSystemTaskbarLightTheme;
+
         if (!settings.DynamicTrayIconEnabled)
         {
-            return TrayIconState.StaticDefault;
+            return new TrayIconState(
+                DynamicEnabled: false,
+                FillBucket: null,
+                Tier: TrayIconAlertTier.Default,
+                AnyCharging: false,
+                Style: style,
+                IsLightTaskbar: isLightTaskbar);
         }
 
         int? lowestDischarging = null;
@@ -63,7 +108,13 @@ public static class TrayIconRenderer
 
         if (!lowestAny.HasValue)
         {
-            return TrayIconState.StaticDefault;
+            return new TrayIconState(
+                DynamicEnabled: false,
+                FillBucket: null,
+                Tier: TrayIconAlertTier.Default,
+                AnyCharging: false,
+                Style: style,
+                IsLightTaskbar: isLightTaskbar);
         }
 
         int representativePct = lowestDischarging ?? lowestAny.Value;
@@ -89,21 +140,43 @@ public static class TrayIconRenderer
             DynamicEnabled: true,
             FillBucket: bucket,
             Tier: tier,
-            AnyCharging: anyCharging);
+            AnyCharging: anyCharging,
+            Style: style,
+            IsLightTaskbar: isLightTaskbar);
     }
 
     public static (Icon icon, IntPtr handle) RenderIcon(TrayIconState state)
     {
-        if (!state.DynamicEnabled || !state.FillBucket.HasValue || state.Tier == TrayIconAlertTier.Default)
+        if (state.Style == TrayIconStyleKind.ClassicRainbow)
         {
-            return CreateStaticAppIcon();
+            if (!state.DynamicEnabled || !state.FillBucket.HasValue || state.Tier == TrayIconAlertTier.Default)
+                return CreateStaticAppIcon(TrayIconStyleKind.ClassicRainbow, state.IsLightTaskbar);
+
+            return RenderClassicRainbowIcon(state.FillBucket.Value, state.Tier, state.AnyCharging);
         }
 
-        return RenderDynamicBatteryIcon(state.FillBucket.Value, state.Tier, state.AnyCharging);
+        int fillPct = (state.DynamicEnabled && state.FillBucket.HasValue) ? state.FillBucket.Value : 100;
+        var effectiveTier = (state.DynamicEnabled && state.FillBucket.HasValue)
+            ? state.Tier
+            : TrayIconAlertTier.Normal;
+        bool charging = state.DynamicEnabled && state.AnyCharging;
+
+        return state.Style switch
+        {
+            TrayIconStyleKind.FluentSpectrum => RenderFluentSpectrumIcon(fillPct, effectiveTier, charging, state.IsLightTaskbar),
+            _ => RenderRetroCellsIcon(fillPct, effectiveTier, charging, state.IsLightTaskbar)
+        };
     }
 
-    public static (Icon icon, IntPtr handle) CreateStaticAppIcon()
+    public static (Icon icon, IntPtr handle) CreateStaticAppIcon(
+        TrayIconStyleKind style = TrayIconStyleKind.ClassicRainbow,
+        bool isLightTaskbar = false)
     {
+        if (style == TrayIconStyleKind.FluentSpectrum)
+            return RenderFluentSpectrumIcon(100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
+        if (style == TrayIconStyleKind.RetroCells)
+            return RenderRetroCellsIcon(100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
+
         try
         {
             var res = System.Windows.Application.GetResourceStream(
@@ -118,10 +191,305 @@ public static class TrayIconRenderer
         }
         catch
         {
-            // Fall back to procedural / bitmap-backed tray icon
+            // Fall back to bitmap-backed tray icon
         }
 
-        return RenderDynamicBatteryIcon(80, TrayIconAlertTier.Normal, anyCharging: false);
+        return RenderClassicRainbowIcon(80, TrayIconAlertTier.Normal, anyCharging: false);
+    }
+
+    /// <summary>
+    /// Renders a 32x32 GDI bitmap of any style/state (used both for live tray HICON creation
+    /// and for exact pixel-matched visual verification / tests).
+    /// </summary>
+    internal static Bitmap RenderPreviewBitmap(
+        TrayIconStyleKind style,
+        int fillPercent,
+        TrayIconAlertTier tier,
+        bool anyCharging,
+        bool isLightTaskbar)
+    {
+        var bmp = new Bitmap(32, 32);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            ConfigureGraphics(g);
+            switch (style)
+            {
+                case TrayIconStyleKind.FluentSpectrum:
+                    DrawFluentSpectrum(g, fillPercent, tier, anyCharging, isLightTaskbar);
+                    break;
+                case TrayIconStyleKind.ClassicRainbow:
+                    DrawClassicRainbow(g, fillPercent, tier, anyCharging);
+                    break;
+                default:
+                    DrawRetroCells(g, fillPercent, tier, anyCharging, isLightTaskbar);
+                    break;
+            }
+        }
+        return bmp;
+    }
+
+    private static (Icon icon, IntPtr handle) RenderRetroCellsIcon(int fillPercent, TrayIconAlertTier tier, bool anyCharging, bool isLightTaskbar)
+    {
+        using var bmp = RenderPreviewBitmap(TrayIconStyleKind.RetroCells, fillPercent, tier, anyCharging, isLightTaskbar);
+        IntPtr hIcon = bmp.GetHicon();
+        return (Icon.FromHandle(hIcon), hIcon);
+    }
+
+    private static (Icon icon, IntPtr handle) RenderFluentSpectrumIcon(int fillPercent, TrayIconAlertTier tier, bool anyCharging, bool isLightTaskbar)
+    {
+        using var bmp = RenderPreviewBitmap(TrayIconStyleKind.FluentSpectrum, fillPercent, tier, anyCharging, isLightTaskbar);
+        IntPtr hIcon = bmp.GetHicon();
+        return (Icon.FromHandle(hIcon), hIcon);
+    }
+
+    private static (Icon icon, IntPtr handle) RenderClassicRainbowIcon(int fillPercent, TrayIconAlertTier tier, bool anyCharging)
+    {
+        using var bmp = RenderPreviewBitmap(TrayIconStyleKind.ClassicRainbow, fillPercent, tier, anyCharging, isLightTaskbar: false);
+        IntPtr hIcon = bmp.GetHicon();
+        return (Icon.FromHandle(hIcon), hIcon);
+    }
+
+    /// <summary>
+    /// Option 2A-1 ("Retro Cells — Slim Open Cells"): Sleek 13.6px transparent horizontal housing
+    /// with Segoe Fluent 1 epx single stroke and 4 wide-gap (2.1px) 1980s Google rainbow vertical bars
+    /// engineered to stay individually crisp even on a Small 16px Windows taskbar.
+    /// </summary>
+    private static void DrawRetroCells(Graphics g, int fillPercent, TrayIconAlertTier tier, bool anyCharging, bool isLightTaskbar)
+    {
+        Color shell = isLightTaskbar ? Color.FromArgb(0x18, 0x1A, 0x1F) : Color.White;
+        Color cutout = isLightTaskbar ? Color.FromArgb(0xEB, 0xF0, 0xF7) : Color.FromArgb(0x1C, 0x1E, 0x26);
+        Color emptyCell = isLightTaskbar
+            ? Color.FromArgb(28, 0x18, 0x1A, 0x1F)
+            : Color.FromArgb(30, 255, 255, 255);
+
+        const float shellX = 1.5f;
+        const float shellY = 9.2f;
+        const float shellW = 25.4f;
+        const float shellH = 13.6f;
+        const float shellR = 3.2f;
+
+        // 4 crisp wide-gap 1980s Google rainbow vertical bars (3.6px wide + 2.1px clear gaps = >=1px gap at 16px)
+        Color[] palette = { GoogleGreen, GoogleBlue, GoogleYellow, GoogleRed };
+        float[] xs = { 3.8f, 9.5f, 15.2f, 20.9f };
+        const float cellY = 11.4f;
+        const float cellW = 3.6f;
+        const float cellH = 9.2f;
+
+        int clampedPct = Math.Clamp(fillPercent, 0, 100);
+        for (int i = 0; i < 4; i++)
+        {
+            float x = xs[i];
+            float frac = Math.Clamp((clampedPct - (i * 25f)) / 25f, 0f, 1f);
+
+            using (var emptyPath = CreateRoundedRect(x, cellY, cellW, cellH, 0.9f))
+            using (var emptyBrush = new SolidBrush(emptyCell))
+            {
+                g.FillPath(emptyBrush, emptyPath);
+            }
+
+            if (frac > 0f)
+            {
+                Color cellColor = tier switch
+                {
+                    TrayIconAlertTier.Critical => CriticalRed,
+                    TrayIconAlertTier.Low => LowAmber,
+                    _ => palette[i]
+                };
+
+                float w = frac >= 0.7f ? cellW : Math.Max(2.0f, cellW * frac);
+                using var fillPath = CreateRoundedRect(x, cellY, w, cellH, 0.9f);
+                using var fillBrush = new SolidBrush(cellColor);
+                g.FillPath(fillBrush, fillPath);
+            }
+        }
+
+        // Thin 1 epx Segoe Fluent monochrome shell (transparent interior) + sleek right terminal nub
+        using (var shellPath = CreateRoundedRect(shellX, shellY, shellW, shellH, shellR))
+        using (var shellPen = new Pen(shell, 1.5f))
+        {
+            g.DrawPath(shellPen, shellPath);
+        }
+
+        using (var nubPath = CreateRoundedRect(28.1f, 13.2f, 2.0f, 5.6f, 1.0f))
+        using (var nubBrush = new SolidBrush(shell))
+        {
+            g.FillPath(nubBrush, nubPath);
+        }
+
+        if (anyCharging)
+        {
+            DrawChargingBolt(g, shell, cutout, centerY: 16.0f);
+        }
+
+        if (!anyCharging && tier is TrayIconAlertTier.Low or TrayIconAlertTier.Critical)
+        {
+            DrawAlertDot(g, tier == TrayIconAlertTier.Critical ? CriticalRed : LowAmber, cutout, cx: 26.6f, cy: 8.2f);
+        }
+    }
+
+    /// <summary>
+    /// Option 1 ("Fluent Spectrum"): Windows 11 2025 horizontal pill-rounded battery with
+    /// Segoe Fluent 1 epx single stroke and smooth 4-color Google rainbow live fill.
+    /// </summary>
+    private static void DrawFluentSpectrum(Graphics g, int fillPercent, TrayIconAlertTier tier, bool anyCharging, bool isLightTaskbar)
+    {
+        Color shell = isLightTaskbar ? Color.FromArgb(0x18, 0x1A, 0x1F) : Color.White;
+        Color cutout = isLightTaskbar ? Color.FromArgb(0xEB, 0xF0, 0xF7) : Color.FromArgb(0x1C, 0x1E, 0x26);
+        Color trackBg = isLightTaskbar ? Color.FromArgb(24, 0x18, 0x1A, 0x1F) : Color.FromArgb(28, 255, 255, 255);
+
+        const float shellX = 1.8f;
+        const float shellY = 8.0f;
+        const float shellW = 24.4f;
+        const float shellH = 16.0f;
+        const float shellR = 4.2f;
+
+        // Subtle interior capsule track
+        using (var trackPath = CreateRoundedRect(shellX, shellY, shellW, shellH, shellR))
+        using (var trackBrush = new SolidBrush(trackBg))
+        {
+            g.FillPath(trackBrush, trackPath);
+        }
+
+        // Smooth full-span Google rainbow gradient clipped to live percentage
+        const float innerX = 3.9f;
+        const float innerY = 10.1f;
+        const float innerMaxW = 20.2f;
+        const float innerH = 11.8f;
+        float fillW = Math.Max(2.6f, innerMaxW * Math.Clamp(fillPercent, 5, 100) / 100f);
+
+        using (var fillClipPath = CreateRoundedRect(innerX, innerY, fillW, innerH, 2.2f))
+        {
+            if (tier is TrayIconAlertTier.Critical or TrayIconAlertTier.Low)
+            {
+                using var solid = new SolidBrush(tier == TrayIconAlertTier.Critical ? CriticalRed : LowAmber);
+                g.FillPath(solid, fillClipPath);
+            }
+            else
+            {
+                using var fullGrad = new LinearGradientBrush(
+                    new PointF(innerX, innerY),
+                    new PointF(innerX + innerMaxW, innerY),
+                    GoogleGreen,
+                    GoogleRed);
+                fullGrad.InterpolationColors = new ColorBlend
+                {
+                    Colors = new[] { GoogleGreen, GoogleBlue, GoogleYellow, GoogleRed },
+                    Positions = new[] { 0.0f, 0.38f, 0.72f, 1.0f }
+                };
+                g.FillPath(fullGrad, fillClipPath);
+            }
+        }
+
+        // Thin 1 epx Segoe Fluent monochrome shell + clean rounded right nub
+        using (var shellPath = CreateRoundedRect(shellX, shellY, shellW, shellH, shellR))
+        using (var shellPen = new Pen(shell, FluentStrokeWidth))
+        {
+            g.DrawPath(shellPen, shellPath);
+        }
+
+        using (var nubPath = CreateRoundedRect(27.5f, 12.6f, 2.2f, 6.8f, 1.1f))
+        using (var nubBrush = new SolidBrush(shell))
+        {
+            g.FillPath(nubBrush, nubPath);
+        }
+
+        if (anyCharging)
+        {
+            DrawChargingBolt(g, shell, cutout, centerY: 16.0f);
+        }
+
+        if (!anyCharging && tier is TrayIconAlertTier.Low or TrayIconAlertTier.Critical)
+        {
+            DrawAlertDot(g, tier == TrayIconAlertTier.Critical ? CriticalRed : LowAmber, cutout, cx: 26.4f, cy: 7.4f);
+        }
+    }
+
+    /// <summary>
+    /// Original Google Rainbow battery icon with sleek live progress bar underneath + Low/Critical dot.
+    /// </summary>
+    private static void DrawClassicRainbow(Graphics g, int fillPercent, TrayIconAlertTier tier, bool anyCharging)
+    {
+        Color barColor = tier switch
+        {
+            TrayIconAlertTier.Critical => CriticalRed,
+            TrayIconAlertTier.Low => LowAmber,
+            _ => ClassicGreen
+        };
+
+        var baseIcon = CachedBaseIcon.Value;
+        if (baseIcon != null)
+        {
+            g.DrawImage(baseIcon, new RectangleF(0.5f, -2.5f, 31f, 31f));
+
+            const float barX = 2.5f;
+            const float barY = 25.5f;
+            const float barW = 27f;
+            const float barH = 4.5f;
+
+            using (var trackPath = CreateRoundedRect(barX, barY, barW, barH, 2.2f))
+            using (var trackBg = new SolidBrush(Color.FromArgb(225, 22, 26, 34)))
+            using (var trackRim = new Pen(Color.FromArgb(140, 226, 232, 240), 0.7f))
+            {
+                g.FillPath(trackBg, trackPath);
+                g.DrawPath(trackRim, trackPath);
+            }
+
+            float innerW = barW - 2f;
+            float fillW = Math.Max(3.2f, innerW * Math.Clamp(fillPercent, 5, 100) / 100f);
+            using (var fillPath = CreateRoundedRect(barX + 1f, barY + 1f, fillW, barH - 2f, 1.3f))
+            using (var fillBrush = new SolidBrush(barColor))
+            {
+                g.FillPath(fillBrush, fillPath);
+            }
+        }
+        else
+        {
+            DrawFluentSpectrum(g, fillPercent, tier, anyCharging, isLightTaskbar: false);
+            return;
+        }
+
+        if (tier is TrayIconAlertTier.Low or TrayIconAlertTier.Critical)
+        {
+            DrawAlertDot(g, barColor, Color.FromArgb(240, 18, 21, 28), cx: 25.8f, cy: 6.2f);
+        }
+    }
+
+    private static void DrawChargingBolt(Graphics g, Color fill, Color outline, float centerY)
+    {
+        float dy = centerY - 16.0f;
+        var bolt = new PointF[]
+        {
+            new(15.4f, 8.8f + dy),
+            new(10.6f, 16.4f + dy),
+            new(14.0f, 16.4f + dy),
+            new(12.6f, 23.2f + dy),
+            new(17.6f, 15.2f + dy),
+            new(14.2f, 15.2f + dy)
+        };
+        using var boltOutline = new Pen(outline, 2.1f) { LineJoin = LineJoin.Round };
+        using var boltFill = new SolidBrush(fill);
+        g.DrawPolygon(boltOutline, bolt);
+        g.FillPolygon(boltFill, bolt);
+    }
+
+    private static void DrawAlertDot(Graphics g, Color dotColor, Color haloColor, float cx, float cy)
+    {
+        const float outerR = 4.3f;
+        const float innerR = 2.9f;
+        using var haloBrush = new SolidBrush(haloColor);
+        g.FillEllipse(haloBrush, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
+
+        using var dotBrush = new SolidBrush(dotColor);
+        g.FillEllipse(dotBrush, cx - innerR, cy - innerR, innerR * 2f, innerR * 2f);
+    }
+
+    private static void ConfigureGraphics(Graphics g)
+    {
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.CompositingQuality = CompositingQuality.HighQuality;
+        g.Clear(Color.Transparent);
     }
 
     private static Bitmap? LoadBaseAppIconBitmap()
@@ -135,7 +503,6 @@ public static class TrayIconRenderer
                 using (res.Stream)
                 using (var loaded = new Bitmap(res.Stream))
                 {
-                    // Clone into an independent 32bpp ARGB bitmap so the resource stream can close cleanly
                     return new Bitmap(loaded);
                 }
             }
@@ -160,127 +527,6 @@ public static class TrayIconRenderer
         }
 
         return null;
-    }
-
-    private static (Icon icon, IntPtr handle) RenderDynamicBatteryIcon(int fillPercent, TrayIconAlertTier tier, bool anyCharging)
-    {
-        using var bmp = new Bitmap(32, 32);
-        using (var g = Graphics.FromImage(bmp))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.CompositingQuality = CompositingQuality.HighQuality;
-            g.Clear(Color.Transparent);
-
-            Color barColor = tier switch
-            {
-                TrayIconAlertTier.Critical => Color.FromArgb(0xEF, 0x44, 0x44),
-                TrayIconAlertTier.Low => Color.FromArgb(0xF5, 0xA6, 0x23),
-                _ => Color.FromArgb(0x34, 0xD3, 0x99)
-            };
-
-            var baseIcon = CachedBaseIcon.Value;
-            if (baseIcon != null)
-            {
-                // Draw the vibrant Google-styled battery icon cleanly in the upper-center of the 32x32 tray slot
-                // (app_icon.png is a square canvas with the horizontal battery centered vertically;
-                // shifting slightly up by 2.5px gives balanced room for the sleek live level bar underneath)
-                g.DrawImage(baseIcon, new RectangleF(0.5f, -2.5f, 31f, 31f));
-
-                // Sleek live battery meter bar tucked neatly below the Google battery silhouette
-                const float barX = 2.5f;
-                const float barY = 25.5f;
-                const float barW = 27f;
-                const float barH = 4.5f;
-
-                using (var trackPath = CreateRoundedRect(barX, barY, barW, barH, 2.2f))
-                using (var trackBg = new SolidBrush(Color.FromArgb(225, 22, 26, 34)))
-                using (var trackRim = new Pen(Color.FromArgb(140, 226, 232, 240), 0.7f))
-                {
-                    g.FillPath(trackBg, trackPath);
-                    g.DrawPath(trackRim, trackPath);
-                }
-
-                float innerW = barW - 2f;
-                float fillW = Math.Max(3.2f, innerW * Math.Clamp(fillPercent, 5, 100) / 100f);
-                using (var fillPath = CreateRoundedRect(barX + 1f, barY + 1f, fillW, barH - 2f, 1.3f))
-                using (var fillBrush = new SolidBrush(barColor))
-                {
-                    g.FillPath(fillBrush, fillPath);
-                }
-            }
-            else
-            {
-                // Procedural fallback if embedded resource is unavailable
-                DrawProceduralBatteryFallback(g, fillPercent, tier, barColor, anyCharging);
-            }
-
-            // Crisp top-right warning badge dot for Low / Critical battery states
-            if (tier is TrayIconAlertTier.Low or TrayIconAlertTier.Critical)
-            {
-                using var haloBrush = new SolidBrush(Color.FromArgb(240, 18, 21, 28));
-                g.FillEllipse(haloBrush, 20.0f, 0.5f, 11.5f, 11.5f);
-
-                using var dotBrush = new SolidBrush(barColor);
-                g.FillEllipse(dotBrush, 21.8f, 2.3f, 7.9f, 7.9f);
-            }
-        }
-
-        IntPtr hIcon = bmp.GetHicon();
-        return (Icon.FromHandle(hIcon), hIcon);
-    }
-
-    private static void DrawProceduralBatteryFallback(Graphics g, int fillPercent, TrayIconAlertTier tier, Color fillColor, bool anyCharging)
-    {
-        Color shellColor = tier switch
-        {
-            TrayIconAlertTier.Critical => Color.FromArgb(0xFF, 0xB4, 0xB4),
-            TrayIconAlertTier.Low => Color.FromArgb(0xFD, 0xE2, 0xB0),
-            _ => Color.FromArgb(0xF0, 0xF4, 0xFA)
-        };
-
-        using (var bgPath = CreateRoundedRect(2f, 8f, 23f, 16f, 3.5f))
-        using (var bgBrush = new SolidBrush(Color.FromArgb(215, 20, 23, 30)))
-        {
-            g.FillPath(bgBrush, bgPath);
-        }
-
-        float fillW = Math.Max(2.5f, 17f * Math.Clamp(fillPercent, 5, 100) / 100f);
-        using (var fillPath = CreateRoundedRect(5f, 11f, fillW, 10f, 1.8f))
-        using (var fillBrush = new SolidBrush(fillColor))
-        {
-            g.FillPath(fillBrush, fillPath);
-        }
-
-        using (var shellPath = CreateRoundedRect(2f, 8f, 23f, 16f, 3.5f))
-        using (var shellPen = new Pen(shellColor, 2.2f))
-        {
-            g.DrawPath(shellPen, shellPath);
-        }
-
-        using (var capPath = CreateRoundedRect(26.5f, 12.2f, 3.2f, 7.6f, 1.2f))
-        using (var capBrush = new SolidBrush(shellColor))
-        {
-            g.FillPath(capBrush, capPath);
-        }
-
-        if (anyCharging && tier == TrayIconAlertTier.Normal)
-        {
-            var bolt = new PointF[]
-            {
-                new(15.2f, 8.2f),
-                new(9.8f, 16.4f),
-                new(13.6f, 16.4f),
-                new(12.2f, 23.8f),
-                new(17.8f, 15.2f),
-                new(14.0f, 15.2f)
-            };
-            using var boltOutline = new Pen(Color.FromArgb(230, 16, 19, 24), 2.4f) { LineJoin = LineJoin.Round };
-            using var boltFill = new SolidBrush(Color.White);
-            g.DrawPolygon(boltOutline, bolt);
-            g.FillPolygon(boltFill, bolt);
-        }
     }
 
     private static GraphicsPath CreateRoundedRect(float x, float y, float width, float height, float radius)

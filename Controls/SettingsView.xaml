@@ -88,6 +88,40 @@
             </Setter>
         </Style>
 
+        <!-- Visual Tray Icon Style Picker Card (Twinkle Tray style) -->
+        <Style x:Key="TrayIconOptionRadio" TargetType="RadioButton">
+            <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="12,10" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border x:Name="Card"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="8"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Card" Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
+                                <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Card" Property="Background" Value="{DynamicResource AccentSoftBgBrush}" />
+                                <Setter TargetName="Card" Property="BorderBrush" Value="{DynamicResource AccentSoftBorderBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Fluent 2 Threshold Slider -->
         <Style x:Key="FluentThresholdSlider" TargetType="Slider">
             <Setter Property="IsSnapToTickEnabled" Value="True" />
@@ -294,6 +328,152 @@
                                   Checked="SettingControl_Changed"
                                   Unchecked="SettingControl_Changed" />
                     </Grid>
+
+                    <Border Style="{StaticResource RowDivider}" />
+
+                    <!-- System Tray Icon Style Picker -->
+                    <StackPanel>
+                        <TextBlock Text="System Tray Icon Style"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="13.5"
+                                   FontWeight="Medium"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <TextBlock Text="Choose your taskbar battery style — high-contrast styles use thin 1 epx Fluent strokes and automatically adapt to Windows Dark and Light taskbars"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,2,0,12" />
+
+                        <UniformGrid Columns="3" Margin="-5,0,-5,0">
+                            <!-- Style 1: Retro Cells (Option 2A-1 Slim Open Cells) -->
+                            <RadioButton x:Name="TrayStyleRetroCellsRadio"
+                                         GroupName="TrayIconStyleGroup"
+                                         Tag="RetroCells"
+                                         Margin="5,0"
+                                         Style="{StaticResource TrayIconOptionRadio}"
+                                         Checked="TrayIconStyle_Changed">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <Border Width="52" Height="36"
+                                            CornerRadius="6"
+                                            Background="#FF1C1E26"
+                                            BorderBrush="#22FFFFFF"
+                                            BorderThickness="1"
+                                            HorizontalAlignment="Center"
+                                            Margin="0,0,0,8">
+                                        <Viewbox Width="30" Height="30" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Canvas Width="32" Height="32">
+                                                <Rectangle Canvas.Left="1.5" Canvas.Top="9.2" Width="25.4" Height="13.6" RadiusX="3.2" RadiusY="3.2"
+                                                           Fill="Transparent" Stroke="#FFFFFFFF" StrokeThickness="1.5" />
+                                                <Rectangle Canvas.Left="28.1" Canvas.Top="13.2" Width="2.0" Height="5.6" RadiusX="1.0" RadiusY="1.0" Fill="#FFFFFFFF" />
+                                                <Rectangle Canvas.Left="3.8" Canvas.Top="11.4" Width="3.6" Height="9.2" RadiusX="0.9" RadiusY="0.9" Fill="#FF34A853" />
+                                                <Rectangle Canvas.Left="9.5" Canvas.Top="11.4" Width="3.6" Height="9.2" RadiusX="0.9" RadiusY="0.9" Fill="#FF4285F4" />
+                                                <Rectangle Canvas.Left="15.2" Canvas.Top="11.4" Width="3.6" Height="9.2" RadiusX="0.9" RadiusY="0.9" Fill="#FFFBBC05" />
+                                                <Rectangle Canvas.Left="20.9" Canvas.Top="11.4" Width="3.6" Height="9.2" RadiusX="0.9" RadiusY="0.9" Fill="#FFEA4335" />
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Border>
+                                    <TextBlock Text="Retro Cells"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Text="Slim 4-bar 80s cells"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               Margin="0,1,0,0" />
+                                </StackPanel>
+                            </RadioButton>
+
+                            <!-- Style 2: Fluent Spectrum (Option 1) -->
+                            <RadioButton x:Name="TrayStyleFluentSpectrumRadio"
+                                         GroupName="TrayIconStyleGroup"
+                                         Tag="FluentSpectrum"
+                                         Margin="5,0"
+                                         Style="{StaticResource TrayIconOptionRadio}"
+                                         Checked="TrayIconStyle_Changed">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <Border Width="52" Height="36"
+                                            CornerRadius="6"
+                                            Background="#FF1C1E26"
+                                            BorderBrush="#22FFFFFF"
+                                            BorderThickness="1"
+                                            HorizontalAlignment="Center"
+                                            Margin="0,0,0,8">
+                                        <Viewbox Width="30" Height="30" HorizontalAlignment="Center" VerticalAlignment="Center">
+                                            <Canvas Width="32" Height="32">
+                                                <Rectangle Canvas.Left="1.8" Canvas.Top="8.0" Width="24.4" Height="16.0" RadiusX="4.2" RadiusY="4.2"
+                                                           Fill="#18FFFFFF" Stroke="#FFFFFFFF" StrokeThickness="1.55" />
+                                                <Rectangle Canvas.Left="27.5" Canvas.Top="12.6" Width="2.2" Height="6.8" RadiusX="1.1" RadiusY="1.1" Fill="#FFFFFFFF" />
+                                                <Rectangle Canvas.Left="3.9" Canvas.Top="10.1" Width="15.8" Height="11.8" RadiusX="2.2" RadiusY="2.2">
+                                                    <Rectangle.Fill>
+                                                        <LinearGradientBrush StartPoint="0,0.5" EndPoint="1.28,0.5">
+                                                            <GradientStop Color="#FF34A853" Offset="0.0" />
+                                                            <GradientStop Color="#FF4285F4" Offset="0.38" />
+                                                            <GradientStop Color="#FFFBBC05" Offset="0.72" />
+                                                            <GradientStop Color="#FFEA4335" Offset="1.0" />
+                                                        </LinearGradientBrush>
+                                                    </Rectangle.Fill>
+                                                </Rectangle>
+                                            </Canvas>
+                                        </Viewbox>
+                                    </Border>
+                                    <TextBlock Text="Fluent Spectrum"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Text="Win11 smooth rainbow"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               Margin="0,1,0,0" />
+                                </StackPanel>
+                            </RadioButton>
+
+                            <!-- Style 3: Classic Rainbow (Original) -->
+                            <RadioButton x:Name="TrayStyleClassicRainbowRadio"
+                                         GroupName="TrayIconStyleGroup"
+                                         Tag="ClassicRainbow"
+                                         Margin="5,0"
+                                         Style="{StaticResource TrayIconOptionRadio}"
+                                         Checked="TrayIconStyle_Changed">
+                                <StackPanel HorizontalAlignment="Center">
+                                    <Border Width="52" Height="36"
+                                            CornerRadius="6"
+                                            Background="#FF1C1E26"
+                                            BorderBrush="#22FFFFFF"
+                                            BorderThickness="1"
+                                            HorizontalAlignment="Center"
+                                            Margin="0,0,0,8">
+                                        <Image Source="pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.png"
+                                               Width="26" Height="26"
+                                               Stretch="Uniform"
+                                               RenderOptions.BitmapScalingMode="HighQuality"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center" />
+                                    </Border>
+                                    <TextBlock Text="Classic Rainbow"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                               HorizontalAlignment="Center" />
+                                    <TextBlock Text="Original app icon"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"
+                                               HorizontalAlignment="Center"
+                                               Margin="0,1,0,0" />
+                                </StackPanel>
+                            </RadioButton>
+                        </UniformGrid>
+                    </StackPanel>
                 </StackPanel>
             </Border>
 

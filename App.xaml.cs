@@ -249,6 +249,14 @@ public partial class App : System.Windows.Application
             win.NavigateBackToAllDevices();
             await Task.Delay(500);
 
+            // Capture actual rendered 32x32 GDI tray icon samples for visual verification
+            SaveTrayPreviewPng(TrayIconStyleKind.RetroCells, 75, TrayIconAlertTier.Normal, false, false, Path.Combine(outDir, "tray_retro_dark.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.RetroCells, 75, TrayIconAlertTier.Normal, false, true, Path.Combine(outDir, "tray_retro_light.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.RetroCells, 15, TrayIconAlertTier.Low, false, false, Path.Combine(outDir, "tray_retro_low.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 75, TrayIconAlertTier.Normal, false, false, Path.Combine(outDir, "tray_spectrum_dark.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 75, TrayIconAlertTier.Normal, true, false, Path.Combine(outDir, "tray_spectrum_charging.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 8, TrayIconAlertTier.Critical, false, true, Path.Combine(outDir, "tray_spectrum_critical_light.png"));
+
             // Capture Single-Click System Tray Flyout
             win.ToggleTrayFlyout();
             await Task.Delay(350);
@@ -453,10 +461,35 @@ public partial class App : System.Windows.Application
             "Apple AirPods Max Lightning color 0x09 maps to Space Gray (MGYH3AM)");
 
         var apmSilver = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x06);
+        var apmSilverLive0x10 = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x10);
         Assert(apmSilver?.ColorName == "Silver"
                && apmSilver?.ModelCode == "MGYJ3AM (A2096)"
-               && apmSilver?.IconVariantKey == "airpods_max:silver",
-            "Apple AirPods Max Lightning color 0x06 maps to Silver (MGYJ3AM)");
+               && apmSilver?.IconVariantKey == "airpods_max:silver"
+               && apmSilverLive0x10?.ColorName == "Silver"
+               && apmSilverLive0x10?.ModelCode == "MGYJ3AM (A2096)"
+               && apmSilverLive0x10?.IconVariantKey == "airpods_max:silver",
+            "Apple AirPods Max Lightning color 0x06 and live 0x10 both map to Silver (MGYJ3AM), never Green (MGYN3AM)");
+
+        // Verify Continuity TLV framing rejects standalone Nearby Info (0x10) and extracts concatenated 0x07 0x19
+        var nearbyInfoOnly = new byte[] { 0x10, 0x05, 0x01, 0x18, 0x00, 0x00, 0x00 };
+        var concatTlv = new byte[7 + 27];
+        Array.Copy(nearbyInfoOnly, 0, concatTlv, 0, 7);
+        concatTlv[7] = 0x07;
+        concatTlv[8] = 0x19;
+        concatTlv[9] = 0x01;
+        concatTlv[10] = 0x0A;
+        concatTlv[11] = 0x20;
+        concatTlv[13] = 0x0A;
+        concatTlv[14] = 0x90;
+        concatTlv[16] = 0x06;
+        var extractedFromNearby = BluetoothBatteryProvider.ExtractContinuityProximityPairingFrame(nearbyInfoOnly);
+        var extractedFromConcat = BluetoothBatteryProvider.ExtractContinuityProximityPairingFrame(concatTlv);
+        Assert(extractedFromNearby == null
+               && extractedFromConcat != null
+               && extractedFromConcat.Length == 27
+               && extractedFromConcat[0] == 0x07
+               && extractedFromConcat[9] == 0x06,
+            "Apple Continuity TLV parser ignores Nearby Info (0x10) and extracts concatenated Proximity Pairing (0x07 0x19)");
 
         var apmSkyBlue = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x0B);
         var apmPink = HardwareIdentityCatalog.ResolveAppleAudio(0x0A20, 0x200A, 0x04);
@@ -489,6 +522,32 @@ public partial class App : System.Windows.Application
         Assert(!string.IsNullOrEmpty(spaceGrayTopPng) && File.Exists(spaceGrayTopPng)
                && !string.IsNullOrEmpty(spaceGray3qPng) && File.Exists(spaceGray3qPng),
             "AirPods Max Space Gray studio top-down and 3/4 charging PNGs render and cache on disk");
+
+        // 12. System Tray Icon Styles (1 epx Segoe Fluent RetroCells, FluentSpectrum, ClassicRainbow)
+        var styleSampleDevices = new[]
+        {
+            new DeviceInfo
+            {
+                Id = "test:tray1",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 75
+            }
+        };
+        foreach (string styleName in new[] { AppSettings.TrayStyleRetroCells, AppSettings.TrayStyleFluentSpectrum, AppSettings.TrayStyleClassicRainbow })
+        {
+            var stSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = styleName }.Normalize();
+            var darkState = TrayIconRenderer.ComputeState(styleSampleDevices, stSettings, isLightTaskbarOverride: false);
+            var lightState = TrayIconRenderer.ComputeState(styleSampleDevices, stSettings, isLightTaskbarOverride: true);
+            using var darkBmp = TrayIconRenderer.RenderPreviewBitmap(darkState.Style, 75, TrayIconAlertTier.Normal, false, false);
+            using var lightBmp = TrayIconRenderer.RenderPreviewBitmap(lightState.Style, 8, TrayIconAlertTier.Critical, false, true);
+            Assert(darkBmp.Width == 32 && darkBmp.Height == 32 && lightBmp.Width == 32 && lightBmp.Height == 32
+                   && darkState.Style == TrayIconRenderer.ParseStyle(styleName)
+                   && lightState.IsLightTaskbar,
+                $"Tray icon style '{styleName}' renders 32x32 cleanly in Dark & Light taskbar modes");
+        }
 
         lines.Add($"Summary: {lines.Count - failed}/{lines.Count} passed, {failed} failed.");
         report = string.Join(Environment.NewLine, lines);
@@ -592,5 +651,17 @@ public partial class App : System.Windows.Application
         enc.Frames.Add(BitmapFrame.Create(rtb));
         using var fs = File.Create(path);
         enc.Save(fs);
+    }
+
+    private static void SaveTrayPreviewPng(
+        TrayIconStyleKind style,
+        int fillPercent,
+        TrayIconAlertTier tier,
+        bool anyCharging,
+        bool isLightTaskbar,
+        string path)
+    {
+        using var bmp = TrayIconRenderer.RenderPreviewBitmap(style, fillPercent, tier, anyCharging, isLightTaskbar);
+        bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
     }
 }

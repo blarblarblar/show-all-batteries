@@ -32,9 +32,10 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
 
     // Windows DEVPKEY_Bluetooth_Battery = {104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2
     private const string PnpBatteryPropertyKey = "{104EA319-6EE2-4701-BD47-8DDBF425BBE5} 2";
-    // Windows DEVPKEY_Bluetooth_DeviceVID / DevicePID = {2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1 / 2
-    private const string PnpBtVidKey = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 1";
-    private const string PnpBtPidKey = "{2BD67D8B-8BEB-48D5-87E0-6CDA3428040A} 2";
+    // Canonical Windows Bluetooth PnP property keys (returned as dictionary keys by WinRT DeviceInformation)
+    private const string PnpBtVidKey = "System.DeviceInterface.Bluetooth.VendorId";
+    private const string PnpBtPidKey = "System.DeviceInterface.Bluetooth.ProductId";
+    private const string PnpBtAddressKey = "System.DeviceInterface.Bluetooth.DeviceAddress";
     private const string PnpHardwareIdsKey = "System.Devices.HardwareIds";
     private const string PnpContainerIdKey = "System.Devices.ContainerId";
     private const string PnpConnectedKey = "System.Devices.Aep.IsConnected";
@@ -147,9 +148,13 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
             foreach (var mfg in args.Advertisement.ManufacturerData)
             {
                 if (mfg.CompanyId != AppleCompanyId) continue;
-                byte[] data = mfg.Data.ToArray();
-                // Apple Continuity Proximity Pairing message: type 0x07, payload length 0x19 (25 bytes -> total 27 bytes)
-                if (data.Length < 27 || data[0] != 0x07 || data[1] != 0x19) continue;
+                byte[] rawPayload = mfg.Data.ToArray();
+
+                // Walk Apple Continuity TLV sub-messages (each is [type][length][value...]) so concatenated
+                // frames (e.g. Nearby Info 0x10 + Proximity Pairing 0x07 0x19) are parsed cleanly without
+                // ever mistaking a Nearby Info (0x10) or Nearby Action (0x0F) header for Proximity Pairing.
+                byte[]? data = ExtractContinuityProximityPairingFrame(rawPayload);
+                if (data == null) continue;
 
                 // Model ID at bytes 3..4 (e.g., 0x0A20 AirPods Max Lightning, 0x1F20 AirPods Max USB-C)
                 ushort modelId = (ushort)((data[3] << 8) | data[4]);
@@ -158,7 +163,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 var parsed = ParseAppleAudioPayloadFull(data, modelId);
 
                 // Prefer closest beacon if multiple nearby Apple headphones exist
-                string rawHex = BitConverter.ToString(data, 0, Math.Min(16, data.Length));
+                string rawHex = BitConverter.ToString(data, 0, Math.Min(27, data.Length));
                 _airPodsBeacons.AddOrUpdate(
                     modelId,
                     _ => new AirPodsBeaconState
@@ -227,7 +232,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 bool isConnected = di.Properties.TryGetValue(PnpConnectedKey, out var connObj) && connObj is true;
                 string? containerId = di.Properties.TryGetValue(PnpContainerIdKey, out var cidObj) ? cidObj?.ToString() : null;
 
-                var pnp = TryLookupPnpMetadata(pnpMeta, di.Name, containerId);
+                var pnp = TryLookupPnpMetadata(pnpMeta, di.Name, containerId, di.Id);
                 ushort? pnpVid = pnp?.VendorId;
                 ushort? pnpPid = pnp?.ProductId;
 
@@ -356,7 +361,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 bool isConnected = di.Properties.TryGetValue(PnpConnectedKey, out var connObj) && connObj is true;
                 string? containerId = di.Properties.TryGetValue(PnpContainerIdKey, out var cidObj) ? cidObj?.ToString() : null;
 
-                var pnp = TryLookupPnpMetadata(pnpMeta, di.Name, containerId);
+                var pnp = TryLookupPnpMetadata(pnpMeta, di.Name, containerId, di.Id);
                 ushort? pnpVid = pnp?.VendorId;
                 ushort? pnpPid = pnp?.ProductId;
 
@@ -480,8 +485,14 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
             var variant = HardwareIdentityCatalog.ResolveAppleAudio(bleModel, pid, colorByte);
             if (variant != null)
             {
-                // Persist newly discovered Apple model/color so future reconnects immediately show the exact finish
-                if (macKey != null && (beacon?.ColorCode.HasValue == true || pid.HasValue))
+                // Persist newly discovered Apple model/color or refresh stale catalog mappings automatically
+                bool identityChanged = remembered == null
+                    || remembered.ColorName != variant.ColorName
+                    || remembered.ModelCode != variant.ModelCode
+                    || remembered.IconVariantKey != variant.IconVariantKey
+                    || (pid.HasValue && remembered.ProductId != pid);
+
+                if (macKey != null && (beacon?.ColorCode.HasValue == true || pid.HasValue || identityChanged))
                 {
                     DeviceIdentityStore.Instance.Remember(
                         macKey,
@@ -693,15 +704,15 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         var map = new Dictionary<string, PnpBluetoothMetadata>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            // Query Bluetooth enumerators once for both Battery % and Hardware VID/PID (works even while asleep/disconnected!)
-            const string aqs = "System.Devices.EnumeratorName:=\"BTHENUM\" "
-                             + "OR System.Devices.EnumeratorName:=\"BTHLE\" "
-                             + "OR System.Devices.EnumeratorName:=\"BTHLEDEVICE\"";
+            // Filter PnP query strictly to present Bluetooth nodes (BTHENUM / BTHLE / BTHLEDEVICE) via valid AQS prefix filter (~50 ms)
+            const string aqs = "System.Devices.Present:=System.StructuredQueryType.Boolean#True "
+                             + "AND System.Devices.DeviceInstanceId:~<\"BTH\"";
             var props = new[]
             {
                 PnpBatteryPropertyKey,
                 PnpBtVidKey,
                 PnpBtPidKey,
+                PnpBtAddressKey,
                 PnpHardwareIdsKey,
                 PnpContainerIdKey,
                 "System.ItemNameDisplay"
@@ -723,10 +734,18 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 ushort? vid = TryConvertUshort(d.Properties.TryGetValue(PnpBtVidKey, out var vidObj) ? vidObj : null);
                 ushort? pid = TryConvertUshort(d.Properties.TryGetValue(PnpBtPidKey, out var pidObj) ? pidObj : null);
 
-                // Fallback: parse VID&... / PID&... from System.Devices.HardwareIds (covers BTHLEDevice nodes)
+                // Fallback 1: parse VID&... / PID&... directly from the PnP DeviceInstanceId (e.g. BTHENUM\{...}_VID&0001004C_PID&200A\...)
+                if ((!vid.HasValue || !pid.HasValue) && !string.IsNullOrEmpty(d.Id))
+                {
+                    var (idVid, idPid) = ParseVidPidFromHardwareIds(new[] { d.Id });
+                    vid ??= idVid;
+                    pid ??= idPid;
+                }
+
+                // Fallback 2: parse VID&... / PID&... from System.Devices.HardwareIds (covers BTHLEDevice & BTHENUM service nodes)
                 if ((!vid.HasValue || !pid.HasValue)
                     && d.Properties.TryGetValue(PnpHardwareIdsKey, out var hwObj)
-                    && hwObj is string[] hwIds)
+                    && hwObj is IEnumerable<string> hwIds)
                 {
                     var (hwVid, hwPid) = ParseVidPidFromHardwareIds(hwIds);
                     vid ??= hwVid;
@@ -749,7 +768,21 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
 
                 if (d.Properties.TryGetValue(PnpContainerIdKey, out var cidObj) && cidObj != null)
                 {
-                    MergeKey(cidObj.ToString()!);
+                    string normalizedCid = NormalizeContainerId(cidObj.ToString());
+                    if (!string.IsNullOrEmpty(normalizedCid))
+                        MergeKey(normalizedCid);
+                }
+                if (d.Properties.TryGetValue(PnpBtAddressKey, out var addrObj) && addrObj != null)
+                {
+                    string? addrHex = NormalizeMac12(addrObj.ToString());
+                    if (!string.IsNullOrEmpty(addrHex))
+                        MergeKey("mac:" + addrHex);
+                }
+                if (!string.IsNullOrWhiteSpace(d.Id))
+                {
+                    string? idMac = ExtractMacFromInstanceId(d.Id);
+                    if (!string.IsNullOrEmpty(idMac))
+                        MergeKey("mac:" + idMac);
                 }
                 if (!string.IsNullOrWhiteSpace(d.Name))
                 {
@@ -764,12 +797,63 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         return map;
     }
 
-    private static PnpBluetoothMetadata? TryLookupPnpMetadata(Dictionary<string, PnpBluetoothMetadata> pnpMap, string name, string? containerId)
+    private static PnpBluetoothMetadata? TryLookupPnpMetadata(Dictionary<string, PnpBluetoothMetadata> pnpMap, string name, string? containerId, string? deviceId = null)
     {
-        if (!string.IsNullOrEmpty(containerId) && pnpMap.TryGetValue(containerId, out var byCid))
+        string normalizedCid = NormalizeContainerId(containerId);
+        if (!string.IsNullOrEmpty(normalizedCid) && pnpMap.TryGetValue(normalizedCid, out var byCid))
             return byCid;
+        string? mac = ExtractBluetoothMac(deviceId ?? string.Empty);
+        if (!string.IsNullOrEmpty(mac) && pnpMap.TryGetValue("mac:" + mac, out var byMac))
+            return byMac;
         if (pnpMap.TryGetValue(name.Trim(), out var byName))
             return byName;
+        return null;
+    }
+
+    private static string? NormalizeMac12(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        string clean = raw.Trim().Replace(":", string.Empty).Replace("-", string.Empty);
+        return clean.Length == 12 && clean.All(Uri.IsHexDigit) ? clean.ToLowerInvariant() : null;
+    }
+
+    private static string? ExtractMacFromInstanceId(string instanceId)
+    {
+        var m = Regex.Match(instanceId, @"(?:DEV_|BLUETOOTHDEVICE_|&)([0-9a-fA-F]{12})(?:_|$|\\)", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value.ToLowerInvariant() : null;
+    }
+
+    private static string NormalizeContainerId(string? containerId) =>
+        string.IsNullOrWhiteSpace(containerId) ? string.Empty : containerId.Trim().Trim('{', '}');
+
+    internal static byte[]? ExtractContinuityProximityPairingFrame(byte[] manufacturerData)
+    {
+        if (manufacturerData == null || manufacturerData.Length < 27) return null;
+
+        int pos = 0;
+        while (pos + 2 <= manufacturerData.Length)
+        {
+            byte msgType = manufacturerData[pos];
+            byte msgLen = manufacturerData[pos + 1];
+            int frameLen = 2 + msgLen;
+            if (msgLen == 0 || pos + frameLen > manufacturerData.Length)
+                break;
+
+            // Apple Continuity Proximity Pairing: type 0x07, length 0x19 (25 bytes -> 27-byte frame)
+            // Strictly excludes Nearby Info (0x10) and Nearby Action (0x0F).
+            if (msgType == 0x07 && msgLen == 0x19)
+            {
+                if (pos == 0 && manufacturerData.Length == 27)
+                    return manufacturerData;
+
+                byte[] slice = new byte[27];
+                Array.Copy(manufacturerData, pos, slice, 0, 27);
+                return slice;
+            }
+
+            pos += frameLen;
+        }
+
         return null;
     }
 
@@ -787,7 +871,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         }
     }
 
-    private static (ushort? vid, ushort? pid) ParseVidPidFromHardwareIds(string[] hwIds)
+    private static (ushort? vid, ushort? pid) ParseVidPidFromHardwareIds(IEnumerable<string> hwIds)
     {
         ushort? vid = null;
         ushort? pid = null;

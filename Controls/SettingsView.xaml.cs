@@ -36,6 +36,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
             StartWithWindowsToggle.IsChecked = actualStartup;
             DynamicTrayIconToggle.IsChecked = _currentSettings.DynamicTrayIconEnabled;
+            SelectTrayStyleRadio(_currentSettings.TrayIconStyle);
 
             LowBatteryNoticesToggle.IsChecked = _currentSettings.LowBatteryNoticesEnabled;
             GentleThresholdSlider.Value = _currentSettings.GentleThresholdPercent;
@@ -128,6 +129,14 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         EmitSettingsChanged("Theme updated");
     }
 
+    private void TrayIconStyle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading || !IsLoaded) return;
+
+        ReadUiIntoSettings();
+        EmitSettingsChanged("Tray icon style updated");
+    }
+
     private void SettingControl_Changed(object sender, RoutedEventArgs e)
     {
         if (_isLoading || !IsLoaded) return;
@@ -156,6 +165,12 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             _currentSettings.ThemeMode = "System";
 
         _currentSettings.DynamicTrayIconEnabled = DynamicTrayIconToggle.IsChecked == true;
+        if (TrayStyleFluentSpectrumRadio.IsChecked == true)
+            _currentSettings.TrayIconStyle = AppSettings.TrayStyleFluentSpectrum;
+        else if (TrayStyleClassicRainbowRadio.IsChecked == true)
+            _currentSettings.TrayIconStyle = AppSettings.TrayStyleClassicRainbow;
+        else
+            _currentSettings.TrayIconStyle = AppSettings.TrayStyleRetroCells;
         _currentSettings.LowBatteryNoticesEnabled = LowBatteryNoticesToggle.IsChecked == true;
         _currentSettings.GentleThresholdPercent = (int)Math.Round(GentleThresholdSlider.Value);
         _currentSettings.CriticalThresholdPercent = (int)Math.Round(CriticalThresholdSlider.Value);
@@ -202,6 +217,16 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             ThemeDarkRadio.IsChecked = true;
         else
             ThemeSystemRadio.IsChecked = true;
+    }
+
+    private void SelectTrayStyleRadio(string trayStyle)
+    {
+        if (string.Equals(trayStyle, AppSettings.TrayStyleFluentSpectrum, StringComparison.OrdinalIgnoreCase))
+            TrayStyleFluentSpectrumRadio.IsChecked = true;
+        else if (string.Equals(trayStyle, AppSettings.TrayStyleClassicRainbow, StringComparison.OrdinalIgnoreCase))
+            TrayStyleClassicRainbowRadio.IsChecked = true;
+        else
+            TrayStyleRetroCellsRadio.IsChecked = true;
     }
 
     private void UpdateThemeSubtitle()

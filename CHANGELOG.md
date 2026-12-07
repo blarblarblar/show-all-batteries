@@ -4,6 +4,11 @@ All notable changes to **Show All Batteries** will be documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **System Tray Icon Style Picker & Windows Taskbar Theme Adaptation**:
+  - Added three selectable high-DPI system tray icon styles in Settings (`TrayIconStyle` in `AppSettings`): **Retro Cells** (4-bar segmented Google-palette cells in a thin Fluent shell, default), **Fluent Spectrum** (Windows 11 2025 capsule with smooth rainbow fill), and **Classic Rainbow** (original full-color app icon).
+  - Added `ThemeManager.ReadSystemTaskbarUsesLightTheme()` (`SystemUsesLightTheme`) so tray icon outlines and contrast automatically adapt to the Windows 11 taskbar theme independently of the app's Light/Dark theme.
+
 ### Changed
 - **Photorealistic AirPods Pro 3 Studio Artwork & Locked-In 3-Pose Standard**:
   - Replaced the flat illustrated AirPods Pro 3 icons with studio-calibrated 512×512 photorealistic transparent PNG renders matching the Logitech and AirPods Max visual language across both Fluent Dark and Fluent Light themes:
@@ -12,6 +17,13 @@ All notable changes to **Show All Batteries** will be documented in this file.
     - **Device Detail View (Not Charging — 3/4 Hero Perspective):** `airpods_pro_3_detail.png` (open case with floating earbuds in 3/4 hero view).
   - Added `DeviceArtworkPose` (`Standard`, `Charging`, `Detail`) to `DeviceIconResolver` and `DeviceImageMultiConverter` so devices with distinct charging vs. non-charging 3/4 views resolve all three states cleanly while single-3/4 devices fall back automatically.
   - Locked in the perspective & studio quality guidelines in `.agents/rules/device-artwork-standard.md` and expanded Gate 11 in `Tests/ShowAllBatteries.PerfTests` to verify 3-pose URI resolution and fallback behavior.
+
+### Fixed
+- **Apple AirPods Max Silver (`MGYJ3AM`) Colorway & Continuity TLV Framing**:
+  - Mapped live AirPods Max Lightning (`A2096`) BLE color byte `0x10` (alongside `0x06`/`0x00`) to **Silver (`MGYJ3AM`)** instead of Green (`MGYN3AM`), and refreshed stale cached identities automatically when catalog mappings change.
+  - Added `BluetoothBatteryProvider.ExtractContinuityProximityPairingFrame(...)` TLV walker so standalone Nearby Info (`0x10`) or Nearby Action (`0x0F`) frames are rejected while concatenated Continuity payloads still extract the embedded Proximity Pairing (`0x07 0x19`) frame cleanly.
+- **Windows Bluetooth PnP VID/PID & Battery Enumeration**:
+  - Replaced an unsupported `System.Devices.EnumeratorName:=...` WinRT AQS filter with `System.Devices.Present:=System.StructuredQueryType.Boolean#True AND System.Devices.DeviceInstanceId:~<"BTH"` using canonical `System.DeviceInterface.Bluetooth.VendorId`, `ProductId`, and `DeviceAddress` keys so paired Bluetooth hardware IDs resolve reliably.
 
 ## [1.2.0] - 2026-12-04
 

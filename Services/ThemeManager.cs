@@ -77,11 +77,13 @@ public static class ThemeManager
     private static bool _initialized;
     private static AppThemePreference _preference = AppThemePreference.System;
     private static bool _isLightTheme;
+    private static bool _isSystemTaskbarLightTheme;
     private static bool _isTransparencyEnabled = true;
 
     public static AppThemePreference Preference => _preference;
     public static bool IsLightTheme => _isLightTheme;
     public static bool IsDarkTheme => !_isLightTheme;
+    public static bool IsSystemTaskbarLightTheme => _isSystemTaskbarLightTheme;
     public static bool IsTransparencyEnabled => _isTransparencyEnabled;
     public static bool SupportsWindows11Acrylic => Environment.OSVersion.Version.Build >= 22621;
 
@@ -160,6 +162,25 @@ public static class ThemeManager
         return false;
     }
 
+    /// <summary>
+    /// Reads Windows' SystemUsesLightTheme value which specifically controls the Windows 11 Taskbar &amp; System Tray
+    /// (independent of AppsUseLightTheme when the user selects Custom mode in Windows Settings).
+    /// </summary>
+    public static bool ReadSystemTaskbarUsesLightTheme()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath);
+            object? val = key?.GetValue("SystemUsesLightTheme");
+            if (val is int intVal) return intVal != 0;
+        }
+        catch
+        {
+            // Fallback to dark taskbar if registry read fails
+        }
+        return false;
+    }
+
     public static bool ReadSystemTransparencyEnabled()
     {
         try
@@ -194,6 +215,7 @@ public static class ThemeManager
     private static void RefreshFromSystemAndApply(bool force)
     {
         bool systemLight = ReadSystemUsesLightTheme();
+        bool nextTaskbarLight = ReadSystemTaskbarUsesLightTheme();
         bool nextLight = _preference switch
         {
             AppThemePreference.Light => true,
@@ -202,10 +224,17 @@ public static class ThemeManager
         };
         bool nextTransparency = ReadSystemTransparencyEnabled();
 
-        if (!force && nextLight == _isLightTheme && nextTransparency == _isTransparencyEnabled && _activeDictionary != null)
+        if (!force
+            && nextLight == _isLightTheme
+            && nextTaskbarLight == _isSystemTaskbarLightTheme
+            && nextTransparency == _isTransparencyEnabled
+            && _activeDictionary != null)
+        {
             return;
+        }
 
         _isLightTheme = nextLight;
+        _isSystemTaskbarLightTheme = nextTaskbarLight;
         _isTransparencyEnabled = nextTransparency;
 
         ApplyResourceDictionary(nextLight);
