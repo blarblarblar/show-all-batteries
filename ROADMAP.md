@@ -1,55 +1,117 @@
 # Show All Batteries — Feature Roadmap & Hardware Backlog
 
-This roadmap tracks upcoming hardware support and features for **Show All Batteries**, with full feature parity across all existing capabilities (live battery & charging, CC/CV charging ETA, 30-day history & discharge ETA, low/critical/full-charge notices with fullscreen DND, dynamic tray icon & quick-glance flyout, Fluent Light/Dark themes, colorway/model identity, and duplicate companion-app alert silencing).
+This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v1.3.0** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
+
+> **Hardware Verification Policy:** Hardware-specific integrations are prioritized only when physical hardware is on hand for end-to-end verification. Devices without hardware on hand remain in the **Hardware-Gated Backlog** until they can be tested live.
 
 ---
 
-## Priority 1 — Flagship Wireless Headphones Expansion
+## Active Short-List (Prioritized by Effort & Impact)
 
-All six prioritized headphones will receive first-class support across every layer of the app:
+| Rank | Milestone | Feature | Effort | Hardware Required | Status |
+| :---: | :---: | :--- | :---: | :--- | :---: |
+| **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | In Progress |
+| **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Planned |
+| **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Planned |
+| **4** | `v1.5.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
+| **5** | `v1.6.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
+| **6** | `v1.6.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
-| Priority | Model | Primary Protocols | Special Capabilities | Status |
-| --- | --- | --- | --- | --- |
-| 1 | **Apple AirPods Pro 3** | Apple Continuity BLE (`0x004C`/`0x07`, `0x2720` / PnP `0x2027`) + Windows BT PnP | **Multi-component battery (Left, Right, Charging Case)** with per-component charging indicators & lowest-bud alert evaluation | **Implemented** |
-| 2 | **Apple AirPods Max 3** | Apple Continuity BLE (`0x004C`/`0x07`) + Windows BT PnP | Exact PnP PID & BLE model ID mapping, hardware colorway byte detection, charging detection while Classic audio sleeps | Planned |
-| 3 | **Bose QC Ultra** | Windows BT PnP (`DEVPKEY_Bluetooth_Battery`) + BLE GATT (`0x180F`) + USB-C | Bose VID/PID identification, colorway/model metadata, USB-C charging & dual-transport deduplication | Planned |
-| 4 | **Sony WH-1000XM6** | Windows BT PnP + BLE GATT (`0x180F`) + optional Sony BT telemetry | Sony VID (`0x054C`) / PID mapping, fast-charge CC/CV curve, charging status detection | Planned |
-| 5 | **Sennheiser HDB 630** | Windows BT PnP + BLE GATT (`0x180F`) + USB/BTD dongle | Sennheiser/Sonova VID/PID & brand classification, dongle/BT deduplication | Planned |
-| 6 | **Sennheiser Momentum 4** | Windows BT PnP + BLE GATT (`0x180F`) + USB-C / BTD dongle | 60-hour multi-day discharge ETA tuning, USB-C charging detection, colorway/model metadata | Planned |
+---
 
-### Per-Headphone Full Feature Parity Checklist
-Every supported headphone model must integrate with:
-- [ ] **Hardware Identification & Deduplication** (`HardwareIdentityCatalog`, `BluetoothBatteryProvider`, `DeviceMonitorService`) — exact VID/PID, Apple BLE Model ID, brand/category classification (`DeviceCategory.Headphones`), and dual-transport (BT + USB-C / dongle) deduplication.
-- [ ] **Multi-Component Battery Support** *(AirPods Pro 3 & future earbuds)* — extend `DeviceInfo`, `DeviceCardControl`, `TrayFlyoutWindow`, and `DeviceDetailView` to display **Left / Right / Case** levels & charging states cleanly without cluttering single-battery devices.
-- [ ] **Studio Artwork (Standard, Charging & Detail Poses)** (`Assets/Devices/`, `DeviceIconResolver`, `DeviceArtworkCache`, `.agents/rules/device-artwork-standard.md`) — photorealistic 512×512 transparent PNG renders matching Logitech/AirPods Max studio look & feel: straight-on/top-down in-use dashboard view, 3/4 charging view, and 3/4 device detail hero view (plus colorway variants where hardware reports finish).
+## Milestone `v1.4.0` — Reliability & Per-Device Controls
+
+### 1. Sleep / Wake Fast Refresh
+- Hook `Microsoft.Win32.SystemEvents.PowerModeChanged` (`Suspend` / `Resume`) — passive OS event with zero steady-state polling or extra background system calls.
+- Coalesce `PowerModes.Resume` with any post-wake `WM_DEVICECHANGE` re-enumeration storm into a single debounced hardware rescan (~2 s after wake) so devices refresh cleanly without CPU spikes.
+- Record suspend/resume boundaries in `BatteryHistoryService` so PC-asleep gaps do not skew observed drain rates or discharge ETAs.
+- **Verification Gate:** Add an automated E2E perf test confirming zero steady-state call overhead, wake-burst coalescing, and clean drain-rate continuity across simulated sleep gaps.
+
+### 2. Custom Device Aliases
+- Allow renaming any device (e.g., *"Desk MX Master"* vs. *"Travel Mouse"*) via inline editing in `DeviceDetailView`, persisted in `settings.json` keyed by canonical hardware ID.
+- Keep the underlying hardware name intact for icon resolution (`DeviceIconResolver`), hardware catalog lookups, companion-app detection, and battery history keys while surfacing the alias across Dashboard cards, Sidebar nav, Tray Flyout, Tray Tooltip, and Low-Battery / Full-Charge notices.
+- Include a one-click reset back to the default hardware name and an E2E persistence/isolation test.
+
+### 3. "Show Recently Inactive Devices" Toggle
+- Add an optional toggle (persisted in `settings.json`, accessible in Dashboard / Settings) to display recently disconnected or sleeping devices using recorded `BatteryHistoryService` / `DeviceIdentityStore` snapshots.
+- Render inactive devices visually muted (grayscale Standard artwork, last-known `%`, and *"Last seen X ago"* subtitle) separated from active devices.
+- Guardrails: inactive devices never trigger low-battery notices, never tint or override the dynamic tray icon, and keep Gate 1 rendering under `< 50 ms` for both toggle states.
+
+---
+
+## Milestone `v1.5.0` — Desktop Glanceability
+
+### 4. Compact Always-on-Top Mini-HUD Strip
+- Minimal, borderless, draggable floating desk bar using Windows 11 Fluent Light/Dark styling and DWM Acrylic backdrop (`ThemeManager`), designed for multi-monitor setups.
+- Displays compact device icons, live battery `%`, and charging/low-battery indicators; click a device to open its Detail View, right-click for quick actions (Lock position, Hide, Open Dashboard).
+- Persist enabled state and screen position with **multi-monitor DPI and disconnected-monitor bounds clamping**, plus optional fullscreen auto-hide via `UserNotificationStateService`.
+- **Verification Gate:** Confirm Gate 5 GPU hygiene (zero unnecessary animations) and bounds-clamping stability.
+
+---
+
+## Milestone `v1.6.0` — Hardware Expansion (Hardware-Verified)
+
+### 5. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
+- **2-Component (`Left / Right`) Multi-Battery UI & Model:** Generalize the AirPods Pro 3 3-column (`L / R / Case`) layout so split keyboards render a clean 2-column **LEFT / RIGHT** breakdown across `DeviceCardControl`, `DeviceDetailView`, `TrayFlyoutWindow`, tooltips, and lowest-half low-battery alerting (catching asymmetric drain where one half drains faster than the other).
+- **BLE GATT Multi-Instance Support (`BluetoothBatteryProvider`):** Enumerate multiple `0x180F` Battery Service instances and `0x2901` / `0x2904` descriptors on ZMK-based wireless split keyboards without unnecessarily waking sleeping peripheral halves.
+- **Keychron Q11 Ultra 8K Raw HID Extension (`KeychronHidProvider`):** Prepare extensible single- and per-half Raw HID battery parsing aligned with upstream `Keychron/zmk` firmware work, ready to validate live on the Q11 Ultra 8K as firmware telemetry lands.
+- Include Preview Mode states and simulated protocol E2E tests.
+
+### 6. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
+- Introduce `GameControllerProvider` (`IDeviceProvider`) supporting:
+  - **Bluetooth (BLE GATT `0x180F`)** for exact battery percentage when paired over Bluetooth.
+  - **Xbox Wireless / XInput (`XInputGetBatteryInformation`)** when connected via Xbox Wireless Adapter.
+  - **USB-C Wired / Charging detection** with dual-transport deduplication against `BluetoothBatteryProvider`.
+- Full feature parity: `HardwareIdentityCatalog` entry, 3-pose studio artwork adhering to `.agents/rules/device-artwork-standard.md`, calibrated CC/CV charging ETA, 30-day history & discharge ETA, unified alerting, Preview Mode, and E2E gates.
+
+---
+
+## General Backlog (Unscheduled)
+
+### Per-Device Management
+- **Pin, Reorder & Hide/Ignore:** Control dashboard/flyout/tooltip ordering and permanently hide noisy or unwanted paired Bluetooth devices.
+- **Per-Device Alert Overrides:** Custom low-battery or full-charge target thresholds per device.
+- **Custom Device Icon Override:** Allow users to supply a custom transparent PNG for hardware without built-in studio renders.
+
+### Everyday Polish & Power-User Controls
+- **Global Hotkey:** Configurable shortcut (e.g., `Ctrl+Alt+B`) to toggle the quick-glance tray flyout or dashboard from any app.
+- **Alert Snooze:** One-click *"Snooze 1 hr"* / *"Mute Until Charged"* directly on low-battery popups and in the tray menu.
+- **History Export & In-App Diagnostics:** Export 30-day battery logs (CSV/JSON), clear per-device history, and run/copy `--diag` directly from Settings.
+- **Optional Windows 11 Notification Center Mirroring:** Optionally mirror Critical or Full-Charge alerts to Action Center so missed notices persist when returning to the desk.
+
+### Ecosystem & System Integrations
+- **Optional Laptop / USB HID UPS System Battery:** Track laptop or USB HID UPS battery alongside wireless peripherals (`GetSystemPowerStatus` / HID UPS).
+- **Local JSON API / Webhook:** Opt-in `127.0.0.1` localhost endpoint for Stream Deck, Rainmeter, and Home Assistant.
+
+---
+
+## Hardware-Gated Backlog (Deferred Until Hardware On Hand)
+
+These hardware integrations will be scheduled once physical devices are available for end-to-end verification.
+
+### Game Controllers (Future Slices)
+- **PlayStation DualSense / DualSense Edge / DualShock 4:** USB & Bluetooth HID battery/charging report parsing (non-intrusive with Steam Input), dual-transport deduplication, and 3-pose studio artwork.
+- **Nintendo Switch Pro Controller:** HID battery nibble + charging detection without disrupting Steam Input / BetterJoy.
+
+### Flagship Wireless Headphones Expansion
+*(Apple AirPods Pro 3 — **Implemented in v1.2.0 / v1.3.0**)*
+
+| Model | Primary Protocols | Special Capabilities | Status |
+| :--- | :--- | :--- | :---: |
+| **Apple AirPods Max 3** | Apple Continuity BLE (`0x004C`/`0x07`) + Windows BT PnP | Exact PnP PID & BLE model ID mapping, hardware colorway byte detection, charging detection while Classic audio sleeps | Hardware-Gated |
+| **Bose QC Ultra** | Windows BT PnP (`DEVPKEY_Bluetooth_Battery`) + BLE GATT (`0x180F`) + USB-C | Bose VID/PID identification, colorway/model metadata, USB-C charging & dual-transport deduplication | Hardware-Gated |
+| **Sony WH-1000XM6** | Windows BT PnP + BLE GATT (`0x180F`) + optional Sony BT telemetry | Sony VID (`0x054C`) / PID mapping, fast-charge CC/CV curve, charging status detection | Hardware-Gated |
+| **Sennheiser HDB 630** | Windows BT PnP + BLE GATT (`0x180F`) + USB/BTD dongle | Sennheiser/Sonova VID/PID & brand classification, dongle/BT deduplication | Hardware-Gated |
+| **Sennheiser Momentum 4** | Windows BT PnP + BLE GATT (`0x180F`) + USB-C / BTD dongle | 60-hour multi-day discharge ETA tuning, USB-C charging detection, colorway/model metadata | Hardware-Gated |
+
+### Additional Peripheral Brands
+- **SteelSeries, Corsair & Apple Magic Peripherals** (Magic Keyboard / Trackpad / Mouse).
+
+### Hardware Integration Full Feature Parity Checklist
+Every newly supported hardware model must integrate with:
+- [ ] **Hardware Identification & Deduplication** (`HardwareIdentityCatalog`, provider, `DeviceMonitorService`) — exact VID/PID / protocol model ID, brand/category classification, and dual-transport (BT + USB-C / dongle) deduplication.
+- [ ] **Multi-Component Battery Support** *(where applicable — earbuds L/R/Case, split keyboards L/R)* — clean card, flyout, tooltip, detail view, and lowest-component alerting without cluttering single-battery devices.
+- [ ] **Studio Artwork (Standard, Charging & Detail Poses)** (`Assets/Devices/`, `DeviceIconResolver`, `DeviceArtworkCache`, `.agents/rules/device-artwork-standard.md`) — photorealistic 512×512 transparent PNG renders across straight-on/top-down dashboard, 3/4 charging, and 3/4 detail hero poses.
 - [ ] **Calibrated Charging & Discharge ETAs** (`ChargingEtaEstimator`, `BatteryHistoryService`) — realistic model-specific Li-ion CC/CV full-charge baselines and 24H / 7D / 30D history charts.
 - [ ] **Unified Alerting & Companion App Silencing** (`LowBatteryAlertService`, `CompanionAlertService`) — Gentle/Critical/Full-Charge notices (with Fullscreen/DND suppression) plus 1-click muting of Windows Bluetooth and vendor companion alerts.
 - [ ] **Preview States & Automated E2E Gates** (`MainWindow`, `Tests/ShowAllBatteries.PerfTests`) — simulated protocol parsing tests and `< 50 ms` rendering verification.
-
----
-
-## Priority 2 — Per-Device Management & Recently Seen View
-
-- **Custom Device Aliases:** Rename any device (e.g., *"Desk MX Master"* vs. *"Travel Mouse"*).
-- **Pin, Reorder & Hide/Ignore:** Control dashboard & tray tooltip order, and hide unwanted paired Bluetooth devices permanently.
-- **Per-Device Alert Overrides:** Set custom low-battery or charge-target thresholds per device.
-- **Optional "Show Recently Inactive Devices" Toggle:** View sleeping/disconnected devices with last-known `%` and *"Last seen X ago"* using recorded history timestamps.
-
----
-
-## Priority 3 — Everyday Polish & Power-User Controls
-
-- **Global Hotkey:** Configurable shortcut (e.g., `Ctrl+Alt+B`) to toggle the quick-glance tray flyout or dashboard from any app.
-- **Alert Snooze:** One-click *"Snooze 1 hr"* / *"Mute Until Charged"* directly on low-battery popups and in the tray menu.
-- **Sleep / Wake Fast Refresh:** Hook `SystemEvents.PowerModeChanged` (`PowerModes.Resume`) for immediate hardware rescan on wake and cleaner drain-rate continuity across PC sleep.
-- **History Export & In-App Diagnostics:** Export 30-day battery logs (CSV/JSON), clear per-device history, and run `--diag` directly from Settings.
-
----
-
-## Priority 4 — Broader Hardware & Ecosystem Integrations
-
-- **Game Controllers:** Xbox Wireless (XInput/BT), PlayStation DualSense / DualShock 4, and Nintendo Switch Pro.
-- **Split Keyboards (Multi-Battery):** Left/Right half battery readouts for ZMK / BLE GATT multi-instance battery keyboards.
-- **Optional Laptop / UPS System Battery:** Track laptop or USB HID UPS battery alongside wireless peripherals.
-- **Compact Always-on-Top Mini-HUD Strip:** Minimal floating desk bar for multi-monitor setups.
-- **Local JSON API / Webhook:** Opt-in localhost endpoint for Stream Deck, Rainmeter, and Home Assistant.
