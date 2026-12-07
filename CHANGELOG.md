@@ -2,7 +2,9 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
-## [Unreleased]
+## [1.3.0] - 2026-12-07
+
+Selectable high-DPI Windows 11 system tray icon styles with automatic taskbar theme adaptation, photorealistic 3-pose AirPods Pro 3 artwork & locked-in perspective design standard, and Apple AirPods Max Silver colorway / Bluetooth PnP fixes.
 
 ### Added
 - **System Tray Icon Style Picker & Windows Taskbar Theme Adaptation**:
@@ -10,7 +12,7 @@ All notable changes to **Show All Batteries** will be documented in this file.
   - Added `ThemeManager.ReadSystemTaskbarUsesLightTheme()` (`SystemUsesLightTheme`) so tray icon outlines and contrast automatically adapt to the Windows 11 taskbar theme independently of the app's Light/Dark theme.
 
 ### Changed
-- **Photorealistic AirPods Pro 3 Studio Artwork & Locked-In 3-Pose Standard**:
+- **Photorealistic AirPods Pro 3 Studio Artwork & Locked-In 3-Pose Design Standard**:
   - Replaced the flat illustrated AirPods Pro 3 icons with studio-calibrated 512×512 photorealistic transparent PNG renders matching the Logitech and AirPods Max visual language across both Fluent Dark and Fluent Light themes:
     - **Dashboard (In Use — Straight-On / Top-Down):** `airpods_pro_3.png` (open case with earbuds rising straight-on).
     - **Charging (Dashboard & Detail — 3/4 Perspective):** `airpods_pro_3_charging.png` (closed MagSafe USB-C charging case in 3/4 view).
@@ -24,6 +26,8 @@ All notable changes to **Show All Batteries** will be documented in this file.
   - Added `BluetoothBatteryProvider.ExtractContinuityProximityPairingFrame(...)` TLV walker so standalone Nearby Info (`0x10`) or Nearby Action (`0x0F`) frames are rejected while concatenated Continuity payloads still extract the embedded Proximity Pairing (`0x07 0x19`) frame cleanly.
 - **Windows Bluetooth PnP VID/PID & Battery Enumeration**:
   - Replaced an unsupported `System.Devices.EnumeratorName:=...` WinRT AQS filter with `System.Devices.Present:=System.StructuredQueryType.Boolean#True AND System.Devices.DeviceInstanceId:~<"BTH"` using canonical `System.DeviceInterface.Bluetooth.VendorId`, `ProductId`, and `DeviceAddress` keys so paired Bluetooth hardware IDs resolve reliably.
+
+---
 
 ## [1.2.0] - 2026-12-04
 
