@@ -7,10 +7,25 @@ using ShowAllBatteries.Models;
 
 namespace ShowAllBatteries.Services;
 
+/// <summary>
+/// Locked-in studio artwork perspective standard across Show All Batteries:
+/// <list type="bullet">
+/// <item><see cref="Standard"/> — Straight-on / top-down view when the device is in use on the dashboard.</item>
+/// <item><see cref="Charging"/> — Three-quarter perspective when the device is charging (on both the dashboard and device detail view).</item>
+/// <item><see cref="Detail"/> — Three-quarter hero perspective when viewing a device's detail page while not charging (falls back to <see cref="Charging"/> for devices that share one 3/4 asset).</item>
+/// </list>
+/// </summary>
+public enum DeviceArtworkPose
+{
+    Standard = 0,
+    Charging = 1,
+    Detail = 2
+}
+
 public static class DeviceIconResolver
 {
     private static readonly Lazy<LogiOptionsCatalog> LogiCatalog = new(LogiOptionsCatalog.Load);
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string IconKey, bool IsCharging), string?> ImageUriCache = new();
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string IconKey, DeviceArtworkPose Pose), string?> ImageUriCache = new();
     private static volatile bool _webpUnsupported;
 
     public static bool IsWebpUnsupported => _webpUnsupported;
@@ -82,23 +97,31 @@ public static class DeviceIconResolver
     public static (ushort? Pid, byte? ExtendedModel) LookupLogiCachedIdentity(string deviceName, ushort? pid, string? deviceIdOrMac) =>
         LogiCatalog.Value.LookupCachedIdentity(deviceName, pid, deviceIdOrMac);
 
-    public static string? GetImagePackUri(string iconKey) => GetImageSourceUri(iconKey, isCharging: false);
+    public static string? GetImagePackUri(string iconKey) => GetImageSourceUri(iconKey, DeviceArtworkPose.Standard);
 
     /// <summary>
     /// Resolves the image URI or local filesystem path for a device icon.
-    /// Uses the three-quarter view when <paramref name="isCharging"/> is true, and the top-down view otherwise.
+    /// Uses the three-quarter charging view when <paramref name="isCharging"/> is true, and the straight-on / top-down view otherwise.
     /// For Logitech devices, prefers official assets directly from C:\ProgramData\LogiOptionsPlus
     /// and falls back cleanly to embedded PNG resources.
     /// </summary>
-    public static string? GetImageSourceUri(string iconKey, bool isCharging)
+    public static string? GetImageSourceUri(string iconKey, bool isCharging) =>
+        GetImageSourceUri(iconKey, isCharging ? DeviceArtworkPose.Charging : DeviceArtworkPose.Standard);
+
+    /// <summary>
+    /// Resolves the image URI or local filesystem path for a device icon in the requested
+    /// <see cref="DeviceArtworkPose"/> (Standard top-down/straight-on, Charging 3/4, or Detail 3/4 hero).
+    /// </summary>
+    public static string? GetImageSourceUri(string iconKey, DeviceArtworkPose pose)
     {
         if (string.IsNullOrWhiteSpace(iconKey)) return null;
 
-        return ImageUriCache.GetOrAdd((iconKey, isCharging), static key => ResolveImageSourceUriCore(key.IconKey, key.IsCharging));
+        return ImageUriCache.GetOrAdd((iconKey, pose), static key => ResolveImageSourceUriCore(key.IconKey, key.Pose));
     }
 
-    private static string? ResolveImageSourceUriCore(string iconKey, bool isCharging)
+    private static string? ResolveImageSourceUriCore(string iconKey, DeviceArtworkPose pose)
     {
+        bool useThreeQuarter = pose != DeviceArtworkPose.Standard;
 
         if (iconKey.StartsWith("logi:", StringComparison.OrdinalIgnoreCase))
         {
@@ -121,44 +144,41 @@ public static class DeviceIconResolver
                     ext = parsedExt;
             }
 
-            string? localPath = LogiCatalog.Value.FindImageFile(depot, ext, isCharging);
+            string? localPath = LogiCatalog.Value.FindImageFile(depot, ext, isCharging: useThreeQuarter);
             if (localPath != null)
                 return ResolveLocalAssetPath(localPath);
 
-            // If charging 3/4 image isn't present in LogiOptionsPlus for this depot,
+            // If 3/4 image isn't present in LogiOptionsPlus for this depot,
             // try bundled 3/4 fallback first, then fall back to LogiOptionsPlus top-down.
-            if (isCharging)
+            if (useThreeQuarter)
             {
-                string? bundled3Q = GetBundledPackUri(fallbackKey, isCharging: true);
+                string? bundled3Q = ResolveBundledPackUriWithFallback(fallbackKey, pose, allowStandardFallback: false);
                 if (bundled3Q != null) return bundled3Q;
 
                 string? localTopDown = LogiCatalog.Value.FindImageFile(depot, ext, isCharging: false);
                 if (localTopDown != null) return ResolveLocalAssetPath(localTopDown);
             }
 
-            return GetBundledPackUri(fallbackKey, isCharging)
-                   ?? GetBundledPackUri(fallbackKey, isCharging: false);
+            return ResolveBundledPackUriWithFallback(fallbackKey, pose, allowStandardFallback: true);
         }
 
         // Apple AirPods Max color-variant keys (e.g. "airpods_max:space_gray", "airpods_max:sky_blue", "airpods_max:midnight")
         if (iconKey.StartsWith("airpods_max:", StringComparison.OrdinalIgnoreCase))
         {
             string colorway = iconKey["airpods_max:".Length..].Trim();
-            string? colorPng = DeviceArtworkCache.EnsureAirPodsMaxColorPng(colorway, isCharging);
+            string? colorPng = DeviceArtworkCache.EnsureAirPodsMaxColorPng(colorway, isCharging: useThreeQuarter);
             if (!string.IsNullOrEmpty(colorPng))
                 return colorPng;
 
-            return GetBundledPackUri("airpods_max", isCharging)
-                   ?? (isCharging ? GetBundledPackUri("airpods_max", isCharging: false) : null);
+            return ResolveBundledPackUriWithFallback("airpods_max", pose, allowStandardFallback: true);
         }
 
         // Bundled keys: if it's a known MX Master key (e.g. from Preview Mode), prefer live LogiOptionsPlus assets too!
-        string? logiPreviewPath = TryResolveBundledKeyFromLogiOptions(iconKey, isCharging);
+        string? logiPreviewPath = TryResolveBundledKeyFromLogiOptions(iconKey, isCharging: useThreeQuarter);
         if (logiPreviewPath != null)
             return ResolveLocalAssetPath(logiPreviewPath);
 
-        return GetBundledPackUri(iconKey, isCharging)
-               ?? (isCharging ? GetBundledPackUri(iconKey, isCharging: false) : null);
+        return ResolveBundledPackUriWithFallback(iconKey, pose, allowStandardFallback: true);
     }
 
     private static string ResolveLocalAssetPath(string localPath)
@@ -173,7 +193,10 @@ public static class DeviceIconResolver
         return localPath;
     }
 
-    public static string? GetBundledFallbackUri(string iconKey, bool isCharging)
+    public static string? GetBundledFallbackUri(string iconKey, bool isCharging) =>
+        GetBundledFallbackUri(iconKey, isCharging ? DeviceArtworkPose.Charging : DeviceArtworkPose.Standard);
+
+    public static string? GetBundledFallbackUri(string iconKey, DeviceArtworkPose pose)
     {
         if (string.IsNullOrWhiteSpace(iconKey)) return null;
 
@@ -188,8 +211,27 @@ public static class DeviceIconResolver
             key = "airpods_max";
         }
 
-        return GetBundledPackUri(key, isCharging)
-               ?? (isCharging ? GetBundledPackUri(key, isCharging: false) : null);
+        return ResolveBundledPackUriWithFallback(key, pose, allowStandardFallback: true);
+    }
+
+    private static string? ResolveBundledPackUriWithFallback(string iconKey, DeviceArtworkPose pose, bool allowStandardFallback)
+    {
+        if (string.IsNullOrEmpty(iconKey)) return null;
+
+        if (pose == DeviceArtworkPose.Detail)
+        {
+            return GetBundledPackUri(iconKey, DeviceArtworkPose.Detail)
+                   ?? GetBundledPackUri(iconKey, DeviceArtworkPose.Charging)
+                   ?? (allowStandardFallback ? GetBundledPackUri(iconKey, DeviceArtworkPose.Standard) : null);
+        }
+
+        if (pose == DeviceArtworkPose.Charging)
+        {
+            return GetBundledPackUri(iconKey, DeviceArtworkPose.Charging)
+                   ?? (allowStandardFallback ? GetBundledPackUri(iconKey, DeviceArtworkPose.Standard) : null);
+        }
+
+        return GetBundledPackUri(iconKey, DeviceArtworkPose.Standard);
     }
 
     private static string? TryResolveBundledKeyFromLogiOptions(string iconKey, bool isCharging) => iconKey switch
@@ -209,11 +251,20 @@ public static class DeviceIconResolver
         return string.Empty;
     }
 
-    private static string? GetBundledPackUri(string iconKey, bool isCharging)
+    private static string? GetBundledPackUri(string iconKey, DeviceArtworkPose pose)
     {
         if (string.IsNullOrEmpty(iconKey)) return null;
 
-        if (isCharging)
+        if (pose == DeviceArtworkPose.Detail)
+        {
+            return iconKey switch
+            {
+                "airpods_pro_3" => "pack://application:,,,/ShowAllBatteries;component/Assets/Devices/airpods_pro_3_detail.png",
+                _ => null
+            };
+        }
+
+        if (pose == DeviceArtworkPose.Charging)
         {
             return iconKey switch
             {

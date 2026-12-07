@@ -931,12 +931,23 @@ internal static class Program
         Assert(dev.HasSubBatteries && dev.SubBatteryCompactSummary == "L 90% · R 80% · Case 70%⚡",
             $"Unexpected sub-battery summary: '{dev.SubBatteryCompactSummary}'");
 
-        string? stdUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", isCharging: false);
-        string? chgUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", isCharging: true);
-        Assert(!string.IsNullOrEmpty(stdUri) && !string.IsNullOrEmpty(chgUri),
-            $"AirPods Pro 3 artwork URIs missing: std='{stdUri}', chg='{chgUri}'");
+        string? stdUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", DeviceArtworkPose.Standard);
+        string? chgUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", DeviceArtworkPose.Charging);
+        string? detUri = DeviceIconResolver.GetImageSourceUri("airpods_pro_3", DeviceArtworkPose.Detail);
+        Assert(!string.IsNullOrEmpty(stdUri) && stdUri.EndsWith("/airpods_pro_3.png", StringComparison.OrdinalIgnoreCase)
+               && !string.IsNullOrEmpty(chgUri) && chgUri.EndsWith("/airpods_pro_3_charging.png", StringComparison.OrdinalIgnoreCase)
+               && !string.IsNullOrEmpty(detUri) && detUri.EndsWith("/airpods_pro_3_detail.png", StringComparison.OrdinalIgnoreCase)
+               && !stdUri.Equals(chgUri, StringComparison.OrdinalIgnoreCase)
+               && !chgUri.Equals(detUri, StringComparison.OrdinalIgnoreCase),
+            $"AirPods Pro 3 3-pose artwork URIs invalid: std='{stdUri}', chg='{chgUri}', det='{detUri}'");
 
-        return "PID 0x2027/BLE 0x2720 OK, L/R/Case normal+flipped decode OK, artwork & sub-battery summary OK";
+        // Devices that share one 3/4 view across Charging and Detail must fall back cleanly
+        string? mxChgUri = DeviceIconResolver.GetImageSourceUri("mx_master_4", DeviceArtworkPose.Charging);
+        string? mxDetUri = DeviceIconResolver.GetImageSourceUri("mx_master_4", DeviceArtworkPose.Detail);
+        Assert(!string.IsNullOrEmpty(mxChgUri) && string.Equals(mxChgUri, mxDetUri, StringComparison.OrdinalIgnoreCase),
+            $"Expected MX Master 4 Detail pose to fall back to Charging 3/4 URI: chg='{mxChgUri}', det='{mxDetUri}'");
+
+        return "PID 0x2027/BLE 0x2720 OK, L/R/Case normal+flipped decode OK, 3-pose studio artwork & sub-battery summary OK";
     }
 
     private static MainWindow CreateOffscreenWindow(DeviceMonitorService monitor)

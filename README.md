@@ -104,6 +104,6 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Models/` — `DeviceInfo`, `AppSettings`, `BatteryHistoryModels`, `CompanionAlertModels`, and enums
 - `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
-- `Assets/` — Application icon and device artwork (standard & charging variants)
+- `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
 - `Tests/ShowAllBatteries.PerfTests/` — Automated 13-gate E2E WPF performance and stability test suite
 - `ROADMAP.md` — Planned wireless headphone expansion and feature backlog

@@ -2,6 +2,17 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+- **Photorealistic AirPods Pro 3 Studio Artwork & Locked-In 3-Pose Standard**:
+  - Replaced the flat illustrated AirPods Pro 3 icons with studio-calibrated 512×512 photorealistic transparent PNG renders matching the Logitech and AirPods Max visual language across both Fluent Dark and Fluent Light themes:
+    - **Dashboard (In Use — Straight-On / Top-Down):** `airpods_pro_3.png` (open case with earbuds rising straight-on).
+    - **Charging (Dashboard & Detail — 3/4 Perspective):** `airpods_pro_3_charging.png` (closed MagSafe USB-C charging case in 3/4 view).
+    - **Device Detail View (Not Charging — 3/4 Hero Perspective):** `airpods_pro_3_detail.png` (open case with floating earbuds in 3/4 hero view).
+  - Added `DeviceArtworkPose` (`Standard`, `Charging`, `Detail`) to `DeviceIconResolver` and `DeviceImageMultiConverter` so devices with distinct charging vs. non-charging 3/4 views resolve all three states cleanly while single-3/4 devices fall back automatically.
+  - Locked in the perspective & studio quality guidelines in `.agents/rules/device-artwork-standard.md` and expanded Gate 11 in `Tests/ShowAllBatteries.PerfTests` to verify 3-pose URI resolution and fallback behavior.
+
 ## [1.2.0] - 2026-12-04
 
 Hardware identity & colorway matching, one-click companion-app alert silencing, and Apple AirPods Pro 3 multi-component (Left / Right / Charging Case) support.

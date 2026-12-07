@@ -10,10 +10,14 @@ using ShowAllBatteries.Services;
 namespace ShowAllBatteries.Converters;
 
 /// <summary>
-/// Converts (IconKey, IsInactive, IsChargingState) into a crisp full-color BitmapSource:
-/// top-down view when connected on the dashboard, three-quarter view when charging or when
-/// ConverterParameter="ThreeQuarter" is specified (Device Details hero stage), or a
-/// desaturated grayscale BitmapSource when Inactive.
+/// Converts (IconKey, IsInactive, IsChargingState) into a crisp full-color BitmapSource following
+/// the locked-in artwork perspective standard:
+/// <list type="bullet">
+/// <item>Dashboard (in use / not charging): straight-on / top-down (<see cref="DeviceArtworkPose.Standard"/>).</item>
+/// <item>Charging (dashboard or detail view): three-quarter charging pose (<see cref="DeviceArtworkPose.Charging"/>).</item>
+/// <item>Device Details hero stage when not charging (<c>ConverterParameter="ThreeQuarter"</c> or <c>"Detail"</c>): three-quarter detail hero pose (<see cref="DeviceArtworkPose.Detail"/>, falling back to <see cref="DeviceArtworkPose.Charging"/>).</item>
+/// </list>
+/// Produces a desaturated grayscale BitmapSource when Inactive.
 /// </summary>
 public sealed class DeviceImageMultiConverter : IMultiValueConverter
 {
@@ -25,16 +29,23 @@ public sealed class DeviceImageMultiConverter : IMultiValueConverter
         if (values.Length < 2 || values[0] is not string iconKey) return null;
         bool isInactive = values[1] is bool b && b;
         bool isCharging = values.Length >= 3 && values[2] is bool c && c;
-        bool forceThreeQuarter = parameter is string p
-            && p.Equals("ThreeQuarter", StringComparison.OrdinalIgnoreCase);
+        bool isDetailView = parameter is string p
+            && (p.Equals("ThreeQuarter", StringComparison.OrdinalIgnoreCase)
+                || p.Equals("Detail", StringComparison.OrdinalIgnoreCase));
 
-        bool useThreeQuarter = forceThreeQuarter || (isCharging && !isInactive);
-        return ResolveBitmap(iconKey, isInactive, useThreeQuarter);
+        DeviceArtworkPose pose = (isCharging && !isInactive)
+            ? DeviceArtworkPose.Charging
+            : (isDetailView ? DeviceArtworkPose.Detail : DeviceArtworkPose.Standard);
+
+        return ResolveBitmap(iconKey, isInactive, pose);
     }
 
-    public static BitmapSource? ResolveBitmap(string iconKey, bool isInactive, bool useThreeQuarter)
+    public static BitmapSource? ResolveBitmap(string iconKey, bool isInactive, bool useThreeQuarter) =>
+        ResolveBitmap(iconKey, isInactive, useThreeQuarter ? DeviceArtworkPose.Charging : DeviceArtworkPose.Standard);
+
+    public static BitmapSource? ResolveBitmap(string iconKey, bool isInactive, DeviceArtworkPose pose)
     {
-        string? sourceStr = DeviceIconResolver.GetImageSourceUri(iconKey, isCharging: useThreeQuarter);
+        string? sourceStr = DeviceIconResolver.GetImageSourceUri(iconKey, pose);
         if (sourceStr == null) return null;
 
         BitmapSource? colorBmp = (sourceStr.EndsWith(".webp", StringComparison.OrdinalIgnoreCase) && DeviceIconResolver.IsWebpUnsupported)
@@ -64,7 +75,7 @@ public sealed class DeviceImageMultiConverter : IMultiValueConverter
             // Final safety fallback to embedded PNG if external file is unreadable
             if (colorBmp == null)
             {
-                string? fallbackUri = DeviceIconResolver.GetBundledFallbackUri(iconKey, isCharging: useThreeQuarter);
+                string? fallbackUri = DeviceIconResolver.GetBundledFallbackUri(iconKey, pose);
                 if (!string.IsNullOrEmpty(fallbackUri) && !fallbackUri.Equals(sourceStr, StringComparison.OrdinalIgnoreCase))
                 {
                     colorBmp = TryLoadColorBitmap(fallbackUri);

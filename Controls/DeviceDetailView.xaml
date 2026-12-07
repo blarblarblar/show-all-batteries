@@ -197,7 +197,7 @@
                                 </Ellipse.Fill>
                             </Ellipse>
 
-                            <!-- Product Image (Always Three-Quarter Perspective in Details View) -->
+                            <!-- Product Image (Three-Quarter Perspective in Details View: Charging 3/4 when charging, Detail 3/4 hero otherwise) -->
                             <Image x:Name="DetailDeviceArtwork"
                                    MaxWidth="230"
                                    MaxHeight="188"
