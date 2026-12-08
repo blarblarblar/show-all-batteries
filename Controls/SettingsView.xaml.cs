@@ -20,6 +20,13 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         _onSettingsChanged = onSettingsChanged;
     }
 
+    public bool IsShowRecentlyInactiveChecked => ShowRecentlyInactiveToggle.IsChecked == true;
+
+    public void SetShowRecentlyInactiveToggle(bool enabled)
+    {
+        ShowRecentlyInactiveToggle.IsChecked = enabled;
+    }
+
     public void LoadSettings(AppSettings settings)
     {
         _isLoading = true;
@@ -33,6 +40,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
             SelectThemeRadio(_currentSettings.ThemeMode);
             UpdateThemeSubtitle();
+            ShowRecentlyInactiveToggle.IsChecked = _currentSettings.ShowRecentlyInactiveDevices;
 
             StartWithWindowsToggle.IsChecked = actualStartup;
             DynamicTrayIconToggle.IsChecked = _currentSettings.DynamicTrayIconEnabled;
@@ -164,6 +172,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         else
             _currentSettings.ThemeMode = "System";
 
+        _currentSettings.ShowRecentlyInactiveDevices = ShowRecentlyInactiveToggle.IsChecked == true;
         _currentSettings.DynamicTrayIconEnabled = DynamicTrayIconToggle.IsChecked == true;
         if (TrayStyleFluentSpectrumRadio.IsChecked == true)
             _currentSettings.TrayIconStyle = AppSettings.TrayStyleFluentSpectrum;

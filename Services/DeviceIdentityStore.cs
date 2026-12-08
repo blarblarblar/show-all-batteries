@@ -38,12 +38,42 @@ public sealed class DeviceIdentityStore
     private Dictionary<string, PersistedDeviceIdentity> _entries = new(StringComparer.OrdinalIgnoreCase);
 
     private DeviceIdentityStore()
+        : this(customFilePath: null)
     {
-        string dir = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "ShowAllBatteries");
-        _filePath = Path.Combine(dir, "device_identities.json");
+    }
+
+    internal DeviceIdentityStore(string? customFilePath)
+    {
+        if (!string.IsNullOrWhiteSpace(customFilePath))
+        {
+            _filePath = customFilePath;
+        }
+        else
+        {
+            string dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ShowAllBatteries");
+            _filePath = Path.Combine(dir, "device_identities.json");
+        }
         LoadFromDisk();
+    }
+
+    public IReadOnlyDictionary<string, PersistedDeviceIdentity> GetRecentEntries(TimeSpan maxAge, DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        DateTime cutoff = now - maxAge;
+        lock (_sync)
+        {
+            var result = new Dictionary<string, PersistedDeviceIdentity>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (key, entry) in _entries)
+            {
+                if (entry.LastSeenUtc >= cutoff)
+                {
+                    result[key] = Clone(entry);
+                }
+            }
+            return result;
+        }
     }
 
     public PersistedDeviceIdentity? TryGet(params string?[] keys)

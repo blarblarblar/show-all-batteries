@@ -135,6 +135,7 @@ public partial class App : System.Windows.Application
             SaveWindowPng(win, Path.Combine(outDir, "live_view.png"));
 
             win.SetPreviewMode(true);
+            win.SetShowRecentlyInactiveDevices(true);
             await Task.Delay(700);
             SaveWindowPng(win, Path.Combine(outDir, "preview_states.png"));
 
@@ -151,17 +152,17 @@ public partial class App : System.Windows.Application
                 await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_fair.png"));
             }
-            if (win.OpenDeviceDetailByIndex(2))
+            if (win.OpenDeviceDetailByIndex(6))
             {
                 await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_poor.png"));
             }
-            if (win.OpenDeviceDetailByIndex(4))
+            if (win.OpenDeviceDetailByIndex(3))
             {
                 await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_unavailable.png"));
             }
-            if (win.OpenDeviceDetailByIndex(6))
+            if (win.OpenDeviceDetailByIndex(5))
             {
                 await Task.Delay(500);
                 SaveWindowPng(win, Path.Combine(outDir, "detail_airpods_pro_3.png"));

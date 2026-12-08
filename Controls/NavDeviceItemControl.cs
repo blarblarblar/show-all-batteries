@@ -33,8 +33,8 @@ public sealed class NavDeviceItemControl : Border
     private static readonly FontFamily TextFont = new("Segoe UI Variable Text, Segoe UI");
 
     private static Style? _rowStyle;
+    private static Style? _nameStyle;
     private static Style? _batteryPercentStyle;
-    private static Brush? _textPrimaryBrush;
     private static Brush? _selectedBgBrush;
     private static Brush? _accentBrush;
     private static IValueConverter? _dotBrush;
@@ -84,10 +84,10 @@ public sealed class NavDeviceItemControl : Border
         {
             FontFamily = TextFont,
             FontSize = 12.5,
-            Foreground = _textPrimaryBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(9, 0, 6, 0),
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Style = _nameStyle
         };
         _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.DisplayName)));
         Grid.SetColumn(_nameText, 2);
@@ -145,8 +145,8 @@ public sealed class NavDeviceItemControl : Border
         if (app == null) return;
 
         _rowStyle = app.TryFindResource("NavDeviceRowStyle") as Style;
+        _nameStyle = app.TryFindResource("DeviceCardNameStyle") as Style;
         _batteryPercentStyle = app.TryFindResource("DeviceCardBatteryPercentStyle") as Style;
-        _textPrimaryBrush = app.TryFindResource("TextPrimaryBrush") as Brush;
         _selectedBgBrush = app.TryFindResource("NavItemSelectedBgBrush") as Brush;
         _accentBrush = app.TryFindResource("AccentBrush") as Brush;
     }
@@ -154,7 +154,7 @@ public sealed class NavDeviceItemControl : Border
     public void RefreshThemeBrushes()
     {
         _accentPill.Background = _accentBrush;
-        _nameText.Foreground = _textPrimaryBrush;
+        _nameText.Style = _nameStyle;
         _pctText.Style = _batteryPercentStyle;
         SetSelected(_isSelected);
     }

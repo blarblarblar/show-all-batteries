@@ -11,8 +11,8 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | Rank | Milestone | Feature | Effort | Hardware Required | Status |
 | :---: | :---: | :--- | :---: | :--- | :---: |
 | **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | Implemented |
-| **2** | `v1.4.0` | **Custom Device Aliases** | S | None | In Progress |
-| **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | In Progress |
+| **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Implemented |
+| **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Implemented |
 | **4** | `v1.5.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
 | **5** | `v1.6.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
 | **6** | `v1.6.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |

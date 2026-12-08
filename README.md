@@ -38,6 +38,9 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
     - **Full Charge Notice** (default `100%`, customizable target `70–100%`).
   - Automatically suppresses popups during fullscreen games/apps, presentations, Windows Quiet Time / Focus Assist, and lock screen via Win32 `SHQueryUserNotificationState`.
   - Dismisses open low-battery notices automatically as soon as a device starts charging or recovers.
+- **Custom Device Aliases & Recently Inactive Devices Toggle**
+  - Rename any device inline inside its Detail View (e.g., *"Desk MX Master"* or *"Travel AirPods"*) with one-click reset to the hardware default — persisted per canonical hardware key in `settings.json` and propagated across Dashboard cards, Sidebar nav, Tray Flyout, Tray Tooltip, and notices while preserving underlying hardware identity for icons, companion-app detection, and history logs.
+  - Optional **Show Inactive** toggle (default OFF, synced between the Dashboard header and Settings) to surface recently disconnected or sleeping devices seen within the last 7 days in a visually separated, muted section with last-known `%` (including `L / R / Case`) and *"Last seen X ago"* timestamps — strictly excluded from low-battery/full-charge alerts, dynamic tray icons, tray tooltips, and charging animations.
 - **Settings, Startup Registration & Low-Impact Tray Mode**
   - Dedicated Settings view persisted to `%LocalAppData%\ShowAllBatteries\settings.json`, including one-click **Start with Windows** (`HKCU\...\Run` with `--startup`).
   - Single-instance enforcement, adaptive polling (**5 seconds** foreground / **30 seconds** minimized to tray), live tray tooltip summary, and built-in **Preview Mode**.
@@ -80,7 +83,7 @@ The published executable will be created in `publish\ShowAllBatteries.exe`.
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 14 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 16 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -93,8 +96,10 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 10. Companion app alert detection, 1-click mute & newly-detected device banner
 11. Apple AirPods Pro 3 BLE multi-component (`L / R / Case`) decoding & hardware identity
 12. Sleep / wake burst coalescing, zero steady-state overhead & sleep-gap history continuity
-13. Real-process low startup CPU impact
-14. Real-process single-instance enforcement
+13. Custom device aliases persistence, UI propagation across all surfaces & hardware-key isolation
+14. Recently inactive devices toggle, 7-day hydration, `< 50 ms` latency & strict alert/tray/GPU guardrails
+15. Real-process low startup CPU impact
+16. Real-process single-instance enforcement
 
 ## Project Structure
 
@@ -106,5 +111,5 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 14-gate E2E WPF performance and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 16-gate E2E WPF performance and stability test suite
 - `ROADMAP.md` — Planned wireless headphone expansion and feature backlog

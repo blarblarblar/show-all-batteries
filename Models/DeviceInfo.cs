@@ -26,6 +26,8 @@ public class DeviceInfo : INotifyPropertyChanged
     private string? _chargingEtaTooltip;
     private string? _dischargeEtaText;
     private string? _statusDetail;
+    private DateTime? _lastSeenUtc;
+    private string? _lastSeenText;
     private DateTime _lastUpdated = DateTime.UtcNow;
     private int? _relativeMaxCapacityPercent;
     private int? _chargeCycleCount;
@@ -119,9 +121,12 @@ public class DeviceInfo : INotifyPropertyChanged
                 OnPropertyChanged(nameof(IsInactive));
                 OnPropertyChanged(nameof(IsChargingState));
                 OnPropertyChanged(nameof(IsConnectedOrCharging));
+                OnPropertyChanged(nameof(IsLowBattery));
+                OnPropertyChanged(nameof(IsCriticalBattery));
                 OnPropertyChanged(nameof(EffectiveEtaText));
                 OnPropertyChanged(nameof(EffectiveBatteryTooltip));
                 OnPropertyChanged(nameof(FlyoutSubtitleText));
+                OnPropertyChanged(nameof(ChargeLevelCaptionText));
             }
         }
     }
@@ -260,6 +265,32 @@ public class DeviceInfo : INotifyPropertyChanged
         }
     }
 
+    /// <summary>
+    /// UTC timestamp when an inactive device was last observed connected/active.
+    /// </summary>
+    public DateTime? LastSeenUtc
+    {
+        get => _lastSeenUtc;
+        set => SetField(ref _lastSeenUtc, value);
+    }
+
+    /// <summary>
+    /// Human-readable relative last-seen text for recently inactive devices (e.g. "Last seen 12 min ago").
+    /// </summary>
+    public string? LastSeenText
+    {
+        get => _lastSeenText;
+        set
+        {
+            if (SetField(ref _lastSeenText, value))
+            {
+                OnPropertyChanged(nameof(StateDisplayText));
+                OnPropertyChanged(nameof(EffectiveBatteryTooltip));
+                OnPropertyChanged(nameof(FlyoutSubtitleText));
+            }
+        }
+    }
+
     public int? LeftBatteryPercent
     {
         get => _leftBatteryPercent;
@@ -369,11 +400,22 @@ public class DeviceInfo : INotifyPropertyChanged
         OnPropertyChanged(nameof(FlyoutSubtitleText));
     }
 
-    public string? EffectiveEtaText => IsChargingState ? ChargingEtaTooltip : DischargeEtaText;
+    public string? EffectiveEtaText => IsInactive ? null : (IsChargingState ? ChargingEtaTooltip : DischargeEtaText);
     public string? EffectiveBatteryTooltip
     {
         get
         {
+            if (IsInactive)
+            {
+                string? lastKnown = !string.IsNullOrWhiteSpace(LastSeenText)
+                    ? (HasBatteryReading ? $"Last known battery ({LastSeenText})" : LastSeenText)
+                    : StatusDetail;
+                string? inactiveSub = SubBatteryCompactSummary;
+                if (!string.IsNullOrWhiteSpace(inactiveSub) && !string.IsNullOrWhiteSpace(lastKnown))
+                    return $"{inactiveSub}\n{lastKnown}";
+                return !string.IsNullOrWhiteSpace(inactiveSub) ? inactiveSub : lastKnown;
+            }
+
             string? primary = IsChargingState ? ChargingEtaTooltip : (DischargeEtaText ?? StatusDetail);
             string? sub = SubBatteryCompactSummary;
             if (!string.IsNullOrWhiteSpace(sub) && !string.IsNullOrWhiteSpace(primary))
@@ -386,6 +428,19 @@ public class DeviceInfo : INotifyPropertyChanged
     {
         get
         {
+            if (IsInactive)
+            {
+                if (HasSubBatteries && !string.IsNullOrWhiteSpace(SubBatteryCompactSummary))
+                {
+                    return !string.IsNullOrWhiteSpace(LastSeenText)
+                        ? $"{LastSeenText} • {SubBatteryCompactSummary}"
+                        : SubBatteryCompactSummary!;
+                }
+                return !string.IsNullOrWhiteSpace(LastSeenText)
+                    ? LastSeenText!
+                    : $"Inactive • {ConnectionLabel}";
+            }
+
             if (HasSubBatteries && !string.IsNullOrWhiteSpace(SubBatteryCompactSummary))
             {
                 return SubBatteryCompactSummary!;
@@ -492,11 +547,12 @@ public class DeviceInfo : INotifyPropertyChanged
     public int SortPriority { get; set; } = 100;
 
     public bool IsInactive => State == DeviceConnectionState.Inactive;
-    public bool IsChargingState => State == DeviceConnectionState.Charging || IsCharging;
+    public bool IsChargingState => !IsInactive && (State == DeviceConnectionState.Charging || IsCharging);
     public bool IsConnectedOrCharging => State != DeviceConnectionState.Inactive;
     public bool HasBatteryReading => BatteryPercent.HasValue && BatteryPercent.Value >= 0;
-    public bool IsLowBattery => BatteryPercent.HasValue && BatteryPercent.Value < LowBatteryThresholdPercent && !IsChargingState;
-    public bool IsCriticalBattery => BatteryPercent.HasValue && BatteryPercent.Value < CriticalBatteryThresholdPercent && !IsChargingState;
+    public bool IsLowBattery => !IsInactive && BatteryPercent.HasValue && BatteryPercent.Value < LowBatteryThresholdPercent && !IsChargingState;
+    public bool IsCriticalBattery => !IsInactive && BatteryPercent.HasValue && BatteryPercent.Value < CriticalBatteryThresholdPercent && !IsChargingState;
+    public string ChargeLevelCaptionText => IsInactive ? "Last Known Charge" : "Current Charge";
 
     public bool HasRelativeMaxCapacity => RelativeMaxCapacityPercent.HasValue;
     public bool HasChargeCycleCount => ChargeCycleCount.HasValue;
@@ -579,7 +635,7 @@ public class DeviceInfo : INotifyPropertyChanged
     public string StateDisplayText => State switch
     {
         DeviceConnectionState.Charging => BatteryPercent == 100 ? "Fully Charged" : "Charging",
-        DeviceConnectionState.Inactive => "Inactive",
+        DeviceConnectionState.Inactive => !string.IsNullOrWhiteSpace(LastSeenText) ? LastSeenText! : "Inactive",
         _ => "Connected"
     };
 

@@ -55,6 +55,13 @@ public sealed class AppSettings
     public string ThemeMode { get; set; } = "System";
 
     /// <summary>
+    /// When enabled, displays recently disconnected or sleeping devices (seen within the last 7 days)
+    /// visually muted below active devices with their last-known battery level and "Last seen X ago" subtitle.
+    /// Defaults to false to keep the dashboard focused strictly on live connected/charging devices.
+    /// </summary>
+    public bool ShowRecentlyInactiveDevices { get; set; } = false;
+
+    /// <summary>
     /// Trims, flattens line breaks/tabs, and clamps a user-supplied device alias.
     /// Returns null if blank/whitespace (meaning "reset to hardware default").
     /// </summary>
@@ -244,7 +251,8 @@ public sealed class AppSettings
             SuppressAlertsInFullscreen = SuppressAlertsInFullscreen,
             DismissedCompanionBannerDeviceKeys = new List<string>(DismissedCompanionBannerDeviceKeys ?? new List<string>()),
             CustomDeviceAliases = clonedAliases,
-            ThemeMode = ThemeMode
+            ThemeMode = ThemeMode,
+            ShowRecentlyInactiveDevices = ShowRecentlyInactiveDevices
         };
     }
 

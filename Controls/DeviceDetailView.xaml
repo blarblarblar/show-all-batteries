@@ -6,14 +6,6 @@
              SnapsToDevicePixels="True"
              UseLayoutRounding="True">
     <UserControl.Resources>
-        <conv:DeviceImageMultiConverter x:Key="DeviceImageConverter" />
-        <conv:BoolToVisibilityConverter x:Key="BoolToVis" />
-        <conv:BoolToVisibilityConverter x:Key="InvBoolToVis" Invert="True" />
-        <conv:NullToVisibilityConverter x:Key="NullToVis" />
-        <conv:NullToVisibilityConverter x:Key="InvNullToVis" Invert="True" />
-        <conv:DeviceDotBrushConverter x:Key="DotBrush" />
-        <conv:PercentToWidthMultiConverter x:Key="PercentToWidth" />
-
         <!-- WinUI 3 Breadcrumb link button -->
         <Style x:Key="BreadcrumbLinkStyle" TargetType="Button">
             <Setter Property="Background" Value="Transparent" />
@@ -289,14 +281,14 @@
                                      HorizontalAlignment="Center"
                                      VerticalAlignment="Center"
                                      Fill="{DynamicResource ChargingHaloBrush}"
-                                     Visibility="{Binding IsChargingState, Converter={StaticResource BoolToVis}}" />
+                                     Visibility="{Binding IsChargingState, Converter={StaticResource SharedBoolToVis}}" />
 
                             <!-- Studio Spotlight -->
                             <Ellipse Width="192" Height="192"
                                      HorizontalAlignment="Center"
                                      VerticalAlignment="Center"
                                      Fill="{DynamicResource DetailSpotlightBrush}"
-                                     Visibility="{Binding IsInactive, Converter={StaticResource InvBoolToVis}}" />
+                                     Visibility="{Binding IsInactive, Converter={StaticResource SharedInvBoolToVis}}" />
 
                             <!-- Subtle Grounded Pedestal Shadow -->
                             <Ellipse Width="174" Height="28"
@@ -323,7 +315,7 @@
                                    CacheMode="BitmapCache"
                                    RenderOptions.BitmapScalingMode="HighQuality">
                                 <Image.Source>
-                                    <MultiBinding Converter="{StaticResource DeviceImageConverter}"
+                                    <MultiBinding Converter="{StaticResource SharedDeviceImageConverter}"
                                                   ConverterParameter="ThreeQuarter">
                                         <Binding Path="IconKey" />
                                         <Binding Path="IsInactive" />
@@ -387,7 +379,7 @@
                                            FontWeight="Medium"
                                            Foreground="{DynamicResource TextSecondaryBrush}" />
                                 <StackPanel Orientation="Horizontal"
-                                            Visibility="{Binding VariantSummaryText, Converter={StaticResource NullToVis}}">
+                                            Visibility="{Binding VariantSummaryText, Converter={StaticResource SharedNullToVis}}">
                                     <TextBlock Text="  •  "
                                                FontFamily="Segoe UI Variable Text, Segoe UI"
                                                FontSize="12.5"
@@ -450,7 +442,7 @@
                                                 Orientation="Horizontal"
                                                 VerticalAlignment="Center"
                                                 Margin="0,3,0,0"
-                                                Visibility="{Binding HasCustomAlias, Converter={StaticResource BoolToVis}}">
+                                                Visibility="{Binding HasCustomAlias, Converter={StaticResource SharedBoolToVis}}">
                                         <TextBlock Text="Default: "
                                                    FontFamily="Segoe UI Variable Text, Segoe UI"
                                                    FontSize="12"
@@ -517,7 +509,7 @@
                                                     Padding="11,6"
                                                     Margin="6,0,0,0"
                                                     ToolTip="Restore the default hardware name"
-                                                    Visibility="{Binding HasCustomAlias, Converter={StaticResource BoolToVis}}"
+                                                    Visibility="{Binding HasCustomAlias, Converter={StaticResource SharedBoolToVis}}"
                                                     Click="ResetAliasButton_Click" />
                                         </StackPanel>
                                     </WrapPanel>
@@ -554,7 +546,7 @@
                                         <Ellipse Width="7" Height="7"
                                                  Margin="0,0,7,0"
                                                  VerticalAlignment="Center"
-                                                 Fill="{Binding State, Converter={StaticResource DotBrush}}" />
+                                                 Fill="{Binding State, Converter={StaticResource SharedDotBrush}}" />
                                         <TextBlock Text="{Binding StateDisplayText}"
                                                    FontFamily="Segoe UI Variable Text, Segoe UI"
                                                    FontSize="12.5"
@@ -635,7 +627,7 @@
                                                        FontWeight="Medium"
                                                        TextAlignment="Right"
                                                        TextWrapping="Wrap"
-                                                       Visibility="{Binding EffectiveEtaText, Converter={StaticResource NullToVis}}">
+                                                       Visibility="{Binding EffectiveEtaText, Converter={StaticResource SharedNullToVis}}">
                                                 <TextBlock.Style>
                                                     <Style TargetType="TextBlock">
                                                         <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
@@ -647,12 +639,12 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <TextBlock Text="Current Charge"
+                                            <TextBlock Text="{Binding ChargeLevelCaptionText}"
                                                        FontFamily="Segoe UI Variable Text, Segoe UI"
                                                        FontSize="12"
                                                        Foreground="{DynamicResource TextTertiaryBrush}"
                                                        TextAlignment="Right"
-                                                       Visibility="{Binding EffectiveEtaText, Converter={StaticResource InvNullToVis}}" />
+                                                       Visibility="{Binding EffectiveEtaText, Converter={StaticResource SharedInvNullToVis}}" />
                                         </StackPanel>
                                     </Grid>
 
@@ -665,7 +657,7 @@
                                         <Border HorizontalAlignment="Left"
                                                 CornerRadius="3.5">
                                             <Border.Width>
-                                                <MultiBinding Converter="{StaticResource PercentToWidth}">
+                                                <MultiBinding Converter="{StaticResource SharedPercentToWidth}">
                                                     <Binding Path="BatteryPercent" />
                                                     <Binding Path="ActualWidth" ElementName="CurrentBatteryTrack" />
                                                 </MultiBinding>
@@ -695,7 +687,7 @@
                                     <!-- Multi-Component Battery Breakdown (Left / Right / Charging Case for AirPods Pro & Earbuds) -->
                                     <UniformGrid Columns="3"
                                                  Margin="-4,12,-4,0"
-                                                 Visibility="{Binding HasSubBatteries, Converter={StaticResource BoolToVis}}">
+                                                 Visibility="{Binding HasSubBatteries, Converter={StaticResource SharedBoolToVis}}">
                                         <!-- Left Earbud -->
                                         <Border Margin="4,0"
                                                 CornerRadius="7"
@@ -791,7 +783,7 @@
                                                Foreground="{DynamicResource TextSecondaryBrush}"
                                                TextWrapping="Wrap"
                                                Margin="0,10,0,0"
-                                               Visibility="{Binding StatusDetail, Converter={StaticResource NullToVis}}" />
+                                               Visibility="{Binding StatusDetail, Converter={StaticResource SharedNullToVis}}" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -1124,7 +1116,7 @@
                                                        Foreground="{DynamicResource AccentTextBrush}"
                                                        TextWrapping="Wrap"
                                                        Margin="0,4,0,0"
-                                                       Visibility="{Binding StatusMessage, Converter={StaticResource NullToVis}}" />
+                                                       Visibility="{Binding StatusMessage, Converter={StaticResource SharedNullToVis}}" />
                                         </StackPanel>
 
                                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
@@ -1133,7 +1125,7 @@
                                                     Padding="10,6"
                                                     Margin="0,0,8,0"
                                                     ToolTip="Open companion app to adjust any custom in-app overlays"
-                                                    Visibility="{Binding CanLaunchApp, Converter={StaticResource BoolToVis}}"
+                                                    Visibility="{Binding CanLaunchApp, Converter={StaticResource SharedBoolToVis}}"
                                                     Click="OpenCompanionAppButton_Click" />
 
                                             <Button Content="{Binding ActionButtonText}"
