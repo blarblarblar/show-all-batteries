@@ -45,6 +45,8 @@ public sealed class NavDeviceItemControl : Border
     private readonly TextBlock _pctText;
     private bool _isSelected;
 
+    internal string DisplayedNameText => _nameText.Text;
+
     public NavDeviceItemControl()
     {
         EnsureSharedResources();
@@ -87,7 +89,7 @@ public sealed class NavDeviceItemControl : Border
             Margin = new Thickness(9, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.Name)));
+        _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.DisplayName)));
         Grid.SetColumn(_nameText, 2);
 
         _pctText = new TextBlock

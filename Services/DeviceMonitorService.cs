@@ -50,6 +50,8 @@ public sealed class DeviceMonitorService : IDisposable
 
     private readonly object _providerInitLock = new();
     private readonly object _scheduleLock = new();
+    private readonly object _aliasLock = new();
+    private Dictionary<string, string> _customAliasesByKey = new(StringComparer.OrdinalIgnoreCase);
     private List<IDeviceProvider>? _providers;
     private readonly Func<List<IDeviceProvider>> _providerFactory;
     private readonly ChargingEtaEstimator _etaEstimator = new();
@@ -279,6 +281,109 @@ public sealed class DeviceMonitorService : IDisposable
 
     public Task RefreshNowAsync() => RefreshNowAsync(DateTime.UtcNow);
 
+    /// <summary>
+    /// Updates the active custom device aliases (keyed by <see cref="CanonicalDeviceKey"/>) and
+    /// immediately applies them to all live devices without altering underlying hardware names.
+    /// </summary>
+    public void ApplyCustomAliases(IReadOnlyDictionary<string, string>? aliases)
+    {
+        var copy = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (aliases != null)
+        {
+            foreach (var kvp in aliases)
+            {
+                if (string.IsNullOrWhiteSpace(kvp.Key)) continue;
+                string? normalized = AppSettings.NormalizeAlias(kvp.Value);
+                if (normalized != null)
+                {
+                    copy[kvp.Key.Trim()] = normalized;
+                }
+            }
+        }
+
+        bool changed;
+        lock (_aliasLock)
+        {
+            changed = _customAliasesByKey.Count != copy.Count;
+            if (!changed)
+            {
+                foreach (var kvp in copy)
+                {
+                    if (!_customAliasesByKey.TryGetValue(kvp.Key, out string? existing)
+                        || !string.Equals(existing, kvp.Value, StringComparison.Ordinal))
+                    {
+                        changed = true;
+                        break;
+                    }
+                }
+            }
+            _customAliasesByKey = copy;
+        }
+
+        if (!changed && Devices.Count == 0 && LastDiscoveredDevices.Count == 0)
+            return;
+
+        void UpdateLiveDevices()
+        {
+            foreach (var d in LastDiscoveredDevices)
+            {
+                string? target = ResolveAlias(d);
+                if (!string.Equals(d.CustomAlias, target, StringComparison.Ordinal))
+                    d.CustomAlias = target;
+            }
+            foreach (var d in Devices)
+            {
+                string? target = ResolveAlias(d);
+                if (!string.Equals(d.CustomAlias, target, StringComparison.Ordinal))
+                    d.CustomAlias = target;
+            }
+        }
+
+        var dispatcher = System.Windows.Application.Current?.Dispatcher;
+        if (dispatcher == null || dispatcher.CheckAccess())
+        {
+            UpdateLiveDevices();
+        }
+        else if (!dispatcher.HasShutdownStarted && !dispatcher.HasShutdownFinished)
+        {
+            dispatcher.Invoke(UpdateLiveDevices);
+        }
+    }
+
+    private string? ResolveAlias(DeviceInfo device)
+    {
+        string key = CanonicalDeviceKey(device);
+        lock (_aliasLock)
+        {
+            return _customAliasesByKey.TryGetValue(key, out string? alias) ? alias : null;
+        }
+    }
+
+    private void ApplyAliasesToList(List<DeviceInfo> devices)
+    {
+        lock (_aliasLock)
+        {
+            if (_customAliasesByKey.Count == 0)
+            {
+                for (int i = 0; i < devices.Count; i++)
+                {
+                    if (devices[i].CustomAlias != null)
+                        devices[i].CustomAlias = null;
+                }
+                return;
+            }
+
+            for (int i = 0; i < devices.Count; i++)
+            {
+                var dev = devices[i];
+                string key = CanonicalDeviceKey(dev);
+                string? target = _customAliasesByKey.TryGetValue(key, out string? alias) ? alias : null;
+                if (!string.Equals(dev.CustomAlias, target, StringComparison.Ordinal))
+                    dev.CustomAlias = target;
+            }
+        }
+    }
+
     internal async Task RefreshNowAsync(DateTime nowUtc)
     {
         if (_disposed) return;
@@ -307,6 +412,7 @@ public sealed class DeviceMonitorService : IDisposable
 
             var merged = DeduplicateAndOrder(allDiscovered);
             var stabilized = StabilizeDevices(merged, nowUtc);
+            ApplyAliasesToList(stabilized);
             LastDiscoveredDevices = stabilized;
 
             var visible = _hideInactiveDevices
@@ -737,6 +843,12 @@ public sealed class DeviceMonitorService : IDisposable
                 if (!string.IsNullOrEmpty(incoming.Id))
                     existingById[incoming.Id] = incoming;
                 continue;
+            }
+
+            // Keep custom alias synchronized without unnecessarily bumping LastUpdated telemetry timestamp
+            if (!string.Equals(existing.CustomAlias, incoming.CustomAlias, StringComparison.Ordinal))
+            {
+                existing.CustomAlias = incoming.CustomAlias;
             }
 
             // Only update LastUpdated when meaningful state/telemetry changed to avoid idle binding churn

@@ -6,6 +6,7 @@ namespace ShowAllBatteries.Models;
 public class DeviceInfo : INotifyPropertyChanged
 {
     private string _name = string.Empty;
+    private string? _customAlias;
     private string _brand = string.Empty;
     private DeviceCategory _category = DeviceCategory.Generic;
     private DeviceConnectionState _state = DeviceConnectionState.Inactive;
@@ -33,11 +34,67 @@ public class DeviceInfo : INotifyPropertyChanged
 
     public string Id { get; init; } = string.Empty;
 
+    /// <summary>
+    /// Underlying hardware / provider device name (e.g. "MX Master 4").
+    /// Preserved intact even when a user sets <see cref="CustomAlias"/> so icon resolution,
+    /// hardware catalogs, companion app detection, deduplication, and battery history keys never break.
+    /// </summary>
     public string Name
     {
         get => _name;
-        set => SetField(ref _name, value);
+        set
+        {
+            if (SetField(ref _name, value))
+            {
+                if (_customAlias != null && string.Equals(_customAlias, _name.Trim(), StringComparison.Ordinal))
+                {
+                    _customAlias = null;
+                    OnPropertyChanged(nameof(CustomAlias));
+                    OnPropertyChanged(nameof(HasCustomAlias));
+                }
+                OnPropertyChanged(nameof(HardwareName));
+                OnPropertyChanged(nameof(DisplayName));
+            }
+        }
     }
+
+    /// <summary>
+    /// Explicit read-only alias for the underlying hardware name (<see cref="Name"/>).
+    /// </summary>
+    public string HardwareName => _name;
+
+    /// <summary>
+    /// Optional user-defined display alias. Normalized/trimmed; null when using the default hardware name.
+    /// </summary>
+    public string? CustomAlias
+    {
+        get => _customAlias;
+        set
+        {
+            string? normalized = AppSettings.NormalizeAlias(value);
+            if (normalized != null && !string.IsNullOrEmpty(_name)
+                && string.Equals(normalized, _name.Trim(), StringComparison.Ordinal))
+            {
+                normalized = null;
+            }
+
+            if (SetField(ref _customAlias, normalized))
+            {
+                OnPropertyChanged(nameof(DisplayName));
+                OnPropertyChanged(nameof(HasCustomAlias));
+            }
+        }
+    }
+
+    /// <summary>
+    /// User-facing device name: returns <see cref="CustomAlias"/> when set, otherwise <see cref="Name"/>.
+    /// </summary>
+    public string DisplayName => _customAlias ?? _name;
+
+    /// <summary>
+    /// True when a custom user alias is active and differs from the underlying hardware name.
+    /// </summary>
+    public bool HasCustomAlias => _customAlias != null;
 
     public string Brand
     {

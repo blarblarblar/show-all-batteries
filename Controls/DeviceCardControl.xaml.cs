@@ -116,6 +116,7 @@ public sealed class DeviceCardControl : Grid
 
     public bool IsChargingAnimationActive => _pulseController.IsAnimating;
     public bool CardSurfaceHasEffect => _cardRoot.Effect != null;
+    internal string DisplayedNameText => _nameText.Text;
 
     public DeviceCardControl()
     {
@@ -249,7 +250,7 @@ public sealed class DeviceCardControl : Grid
             Margin = new Thickness(0, 2, 0, 3),
             Style = _nameStyle
         };
-        _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.Name)));
+        _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.DisplayName)));
         Grid.SetRow(_nameText, 1);
 
         // Row 2: State Subtitle

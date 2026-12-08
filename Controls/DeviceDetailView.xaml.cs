@@ -1,10 +1,24 @@
 using System.Collections.ObjectModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using ShowAllBatteries.Models;
 using ShowAllBatteries.Services;
+using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace ShowAllBatteries.Controls;
+
+public sealed class DeviceAliasChangedEventArgs : EventArgs
+{
+    public DeviceInfo Device { get; }
+    public string? NewAlias { get; }
+
+    public DeviceAliasChangedEventArgs(DeviceInfo device, string? newAlias)
+    {
+        Device = device;
+        NewAlias = newAlias;
+    }
+}
 
 public partial class DeviceDetailView : System.Windows.Controls.UserControl
 {
@@ -14,12 +28,18 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
     private CompanionAlertService? _companionAlertService;
     private BatteryHistoryRange _selectedRange = BatteryHistoryRange.Hours24;
     private string? _lastCompanionDeviceKey;
+    private bool _isEditingAlias;
 
     public event EventHandler? BackRequested;
     public event EventHandler<DeviceInfo>? CompanionAlertsChanged;
+    public event EventHandler<DeviceAliasChangedEventArgs>? AliasChangeRequested;
 
     public bool IsChargingAnimationActive => _pulseController.IsAnimating;
     public bool HeroSurfaceHasEffect => HeroCardSurface.Effect != null;
+    public bool IsEditingAlias => _isEditingAlias;
+    public string DisplayedTitleText => DetailDeviceTitleText.Text;
+    public string BreadcrumbTitleText => BreadcrumbDeviceTitleText.Text;
+    public bool IsAliasSubtitleVisible => AliasSubtitleRow.Visibility == Visibility.Visible;
     public IReadOnlyList<CompanionAppAlertSource> CompanionSources => _companionSources;
 
     public DeviceDetailView()
@@ -66,7 +86,108 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
 
     private void BreadcrumbAllDevices_Click(object sender, RoutedEventArgs e)
     {
+        CancelAliasEdit();
         BackRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void BeginAliasEdit()
+    {
+        if (DataContext is not DeviceInfo device)
+            return;
+
+        _isEditingAlias = true;
+        TitleDisplayPanel.Visibility = Visibility.Collapsed;
+        TitleEditPanel.Visibility = Visibility.Visible;
+
+        AliasTextBox.MaxLength = AppSettings.MaxDeviceAliasLength;
+        AliasTextBox.Text = device.DisplayName;
+
+        bool isPreview = device.Id.StartsWith("preview:", StringComparison.OrdinalIgnoreCase);
+        AliasEditHintText.Text = isPreview
+            ? $"Default hardware name: {device.HardwareName} • Preview Mode (not saved to settings)"
+            : $"Default hardware name: {device.HardwareName} • Leave blank to reset";
+
+        AliasTextBox.Focus();
+        AliasTextBox.SelectAll();
+    }
+
+    public void CancelAliasEdit()
+    {
+        if (!_isEditingAlias && TitleEditPanel.Visibility == Visibility.Collapsed)
+            return;
+
+        _isEditingAlias = false;
+        TitleEditPanel.Visibility = Visibility.Collapsed;
+        TitleDisplayPanel.Visibility = Visibility.Visible;
+    }
+
+    public void SaveAliasEdit()
+    {
+        SaveAliasEdit(AliasTextBox.Text);
+    }
+
+    public void SaveAliasEdit(string? rawAlias)
+    {
+        if (DataContext is not DeviceInfo device)
+        {
+            CancelAliasEdit();
+            return;
+        }
+
+        string? normalized = AppSettings.NormalizeAlias(rawAlias);
+        if (normalized != null && string.Equals(normalized, device.HardwareName.Trim(), StringComparison.Ordinal))
+        {
+            normalized = null;
+        }
+
+        CancelAliasEdit();
+        AliasChangeRequested?.Invoke(this, new DeviceAliasChangedEventArgs(device, normalized));
+    }
+
+    public void ResetAliasToDefault()
+    {
+        if (DataContext is not DeviceInfo device)
+        {
+            CancelAliasEdit();
+            return;
+        }
+
+        CancelAliasEdit();
+        AliasChangeRequested?.Invoke(this, new DeviceAliasChangedEventArgs(device, null));
+    }
+
+    private void EditAliasButton_Click(object sender, RoutedEventArgs e)
+    {
+        BeginAliasEdit();
+    }
+
+    private void SaveAliasButton_Click(object sender, RoutedEventArgs e)
+    {
+        SaveAliasEdit();
+    }
+
+    private void CancelAliasButton_Click(object sender, RoutedEventArgs e)
+    {
+        CancelAliasEdit();
+    }
+
+    private void ResetAliasButton_Click(object sender, RoutedEventArgs e)
+    {
+        ResetAliasToDefault();
+    }
+
+    private void AliasTextBox_KeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            e.Handled = true;
+            SaveAliasEdit();
+        }
+        else if (e.Key == Key.Escape)
+        {
+            e.Handled = true;
+            CancelAliasEdit();
+        }
     }
 
     public void SelectHistoryRange(BatteryHistoryRange range)
@@ -89,6 +210,7 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
 
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
+        CancelAliasEdit();
         RefreshHistory();
         RefreshCompanionAlerts(forceReload: true);
     }
