@@ -2,14 +2,24 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
-## [Unreleased]
+## [1.4.0] - 2026-12-08
+
+Reliability and per-device controls update introducing passive Sleep/Wake fast refresh with sleep-gap drain continuity, inline Custom Device Aliases, and an optional "Show Recently Inactive Devices" view—backed by an expanded 16-gate automated E2E performance suite.
 
 ### Added
-- **Sleep / Wake Fast Refresh & Sleep-Gap Battery History Continuity** (`v1.4.0` Feature #1):
+- **Sleep / Wake Fast Refresh & Sleep-Gap Battery History Continuity**:
   - Hooked passive `Microsoft.Win32.SystemEvents.PowerModeChanged` (`Suspend` / `Resume`) in `MainWindow` with guaranteed unsubscribe on shutdown/teardown (zero steady-state polling or extra system calls).
   - Replaced per-event `Task.Run` / `Task.Delay` hardware-change debouncing in `DeviceMonitorService` with a single dormant `System.Threading.Timer` that coalesces back-to-back `PowerModes.Resume` notifications (`PBT_APMRESUMEAUTOMATIC` + `PBT_APMRESUMESUSPEND`) and post-wake `WM_DEVICECHANGE` USB/Bluetooth re-enumeration storms into one debounced hardware rescan (~2 s after wake).
   - Added persisted `SystemSleepGap` boundaries in `BatteryHistoryService` (`battery_history.json`) and zero-allocation `O(N + G)` segment splitting in `ComputeInsights` so multi-hour PC sleep gaps do not skew observed active drain rates or discharge ETAs.
-  - Added E2E Gate 12 in `Tests/ShowAllBatteries.PerfTests` (14 gates total) verifying zero steady-state/suspend overhead, wake-burst coalescing, clean power-hook teardown, and sleep-gap drain-rate continuity.
+- **Custom Device Aliases**:
+  - Added `CustomDeviceAliases` in `AppSettings` (`settings.json`), keyed by canonical hardware device key with whitespace trimming and max-length normalization.
+  - Added Fluent 2 inline rename & one-click reset controls in `DeviceDetailView` (displaying the underlying hardware name subtly when aliased), propagating aliases across Dashboard cards, Sidebar nav, Quick-Glance Tray Flyout, Tray Tooltip, and Low-Battery / Full-Charge notices while keeping underlying hardware identity intact for icon resolution, hardware catalog matching, companion-app detection, deduplication, and history logging.
+- **"Show Recently Inactive Devices" Toggle**:
+  - Added `ShowRecentlyInactiveDevices` (default `false`) in `AppSettings`, synced bidirectionally between an unobtrusive Dashboard header toggle and `SettingsView`.
+  - Hydrates recently disconnected or sleeping devices seen within the last 7 days from `BatteryHistoryService` and `DeviceIdentityStore`, showing grayscale Standard artwork, last-known `%` (including `L / R / Case`), and *"Last seen X ago"* timestamps in a visually separated, muted section (with Preview Mode support).
+  - Enforced strict guardrails so inactive devices never trigger low-battery or full-charge alerts, never tint or lower the dynamic system tray icon or inflate active tray tooltip counts, and never run charging pulse animations.
+- **Expanded Automated E2E Performance Suite (16 Gates)**:
+  - Added Gate 12 (Sleep/Wake burst coalescing, zero steady-state overhead & sleep-gap history continuity), Gate 13 (Custom device aliases persistence, UI propagation & hardware-key isolation), and Gate 14 (Recently inactive devices toggle, 7-day hydration, `< 50 ms` latency & strict alert/tray/GPU guardrails).
 
 ---
 
