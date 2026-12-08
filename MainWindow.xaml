@@ -339,10 +339,18 @@
                                     <StackPanel Grid.Column="1"
                                                 Orientation="Horizontal"
                                                 VerticalAlignment="Center">
+                                        <ToggleButton x:Name="ShowInactiveToggle"
+                                                      Content="Show Inactive"
+                                                      Style="{StaticResource HeaderToggleButton}"
+                                                      ToolTip="Show recently disconnected or sleeping devices (seen in the last 7 days) with last-known battery"
+                                                      Margin="0,0,8,0"
+                                                      Checked="ShowInactiveToggle_Changed"
+                                                      Unchecked="ShowInactiveToggle_Changed" />
+
                                         <ToggleButton x:Name="PreviewToggle"
                                                       Content="Preview States"
                                                       Style="{StaticResource HeaderToggleButton}"
-                                                      ToolTip="Toggle sample Charging / Connected / Inactive preview states"
+                                                      ToolTip="Toggle sample Charging / Connected / Recently Inactive preview states"
                                                       Margin="0,0,8,0"
                                                       Checked="PreviewToggle_Changed"
                                                       Unchecked="PreviewToggle_Changed" />
@@ -450,21 +458,82 @@
                                               HorizontalScrollBarVisibility="Disabled"
                                               Padding="18,14,18,18">
                                     <Grid>
-                                        <ItemsControl x:Name="DevicesItemsControl"
-                                                      HorizontalAlignment="Center"
-                                                      VerticalAlignment="Center">
-                                            <ItemsControl.ItemsPanel>
-                                                <ItemsPanelTemplate>
-                                                    <WrapPanel Orientation="Horizontal"
-                                                               HorizontalAlignment="Center" />
-                                                </ItemsPanelTemplate>
-                                            </ItemsControl.ItemsPanel>
-                                            <ItemsControl.ItemTemplate>
-                                                <DataTemplate>
-                                                    <controls:DeviceCardControl DeviceClicked="DeviceCard_Clicked" />
-                                                </DataTemplate>
-                                            </ItemsControl.ItemTemplate>
-                                        </ItemsControl>
+                                        <StackPanel x:Name="DeviceSectionsPanel"
+                                                    VerticalAlignment="Center">
+                                            <!-- Active Connected & Charging Devices -->
+                                            <ItemsControl x:Name="DevicesItemsControl"
+                                                          HorizontalAlignment="Center">
+                                                <ItemsControl.ItemsPanel>
+                                                    <ItemsPanelTemplate>
+                                                        <WrapPanel Orientation="Horizontal"
+                                                                   HorizontalAlignment="Center" />
+                                                    </ItemsPanelTemplate>
+                                                </ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <controls:DeviceCardControl DeviceClicked="DeviceCard_Clicked" />
+                                                    </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                            </ItemsControl>
+
+                                            <!-- Visually Separated Recently Inactive Devices Section -->
+                                            <StackPanel x:Name="RecentlyInactiveSection"
+                                                        Visibility="Collapsed"
+                                                        Margin="10,16,10,4">
+                                                <Grid Margin="8,0,8,10">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="Auto" />
+                                                        <ColumnDefinition Width="*" />
+                                                    </Grid.ColumnDefinitions>
+
+                                                    <StackPanel Grid.Column="0"
+                                                                Orientation="Horizontal"
+                                                                VerticalAlignment="Center"
+                                                                Margin="0,0,12,0">
+                                                        <TextBlock Text="RECENTLY INACTIVE"
+                                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                                                   VerticalAlignment="Center" />
+                                                        <Border CornerRadius="4"
+                                                                Padding="6,1"
+                                                                Margin="8,0,0,0"
+                                                                Background="{DynamicResource ControlFillBrush}"
+                                                                BorderBrush="{DynamicResource ControlBorderBrush}"
+                                                                BorderThickness="1"
+                                                                VerticalAlignment="Center">
+                                                            <TextBlock x:Name="RecentlyInactiveCountText"
+                                                                       Text="0"
+                                                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                                       FontSize="10.5"
+                                                                       FontWeight="SemiBold"
+                                                                       Foreground="{DynamicResource TextSecondaryBrush}" />
+                                                        </Border>
+                                                    </StackPanel>
+
+                                                    <Border Grid.Column="1"
+                                                            Height="1"
+                                                            Background="{DynamicResource DividerBrush}"
+                                                            VerticalAlignment="Center" />
+                                                </Grid>
+
+                                                <ItemsControl x:Name="InactiveDevicesItemsControl"
+                                                              HorizontalAlignment="Center">
+                                                    <ItemsControl.ItemsPanel>
+                                                        <ItemsPanelTemplate>
+                                                            <WrapPanel Orientation="Horizontal"
+                                                                       HorizontalAlignment="Center" />
+                                                        </ItemsPanelTemplate>
+                                                    </ItemsControl.ItemsPanel>
+                                                    <ItemsControl.ItemTemplate>
+                                                        <DataTemplate>
+                                                            <controls:DeviceCardControl DeviceClicked="DeviceCard_Clicked" />
+                                                        </DataTemplate>
+                                                    </ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </StackPanel>
+                                        </StackPanel>
 
                                         <!-- Empty State -->
                                         <StackPanel x:Name="EmptyStatePanel"

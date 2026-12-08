@@ -409,7 +409,7 @@
                                                     </Style>
                                                 </TextBlock.Style>
                                             </TextBlock>
-                                            <TextBlock Text="Current Charge"
+                                            <TextBlock Text="{Binding ChargeLevelCaptionText}"
                                                        FontFamily="Segoe UI Variable Text, Segoe UI"
                                                        FontSize="12"
                                                        Foreground="{DynamicResource TextTertiaryBrush}"

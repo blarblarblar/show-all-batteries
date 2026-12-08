@@ -220,13 +220,13 @@
                            Margin="0,3,0,0" />
             </StackPanel>
 
-            <!-- Card 0: Appearance & Theme -->
+            <!-- Card 0: Appearance & Display -->
             <Border Style="{StaticResource SettingsCardBorder}">
                 <Border.Effect>
                     <DynamicResource ResourceKey="MetricCardShadowEffect" />
                 </Border.Effect>
                 <StackPanel>
-                    <TextBlock Text="Appearance"
+                    <TextBlock Text="Appearance &amp; Display"
                                FontFamily="Segoe UI Variable Display, Segoe UI"
                                FontSize="15.5"
                                FontWeight="SemiBold"
@@ -257,6 +257,34 @@
                             <RadioButton x:Name="ThemeLightRadio" GroupName="AppThemeMode" Content="Light" Tag="Light" Style="{StaticResource PillChoiceRadio}" Checked="ThemeMode_Changed" />
                             <RadioButton x:Name="ThemeDarkRadio" GroupName="AppThemeMode" Content="Dark" Tag="Dark" Style="{StaticResource PillChoiceRadio}" Margin="0" Checked="ThemeMode_Changed" />
                         </StackPanel>
+                    </Grid>
+
+                    <Border Style="{StaticResource RowDivider}" />
+
+                    <!-- Show Recently Inactive Devices -->
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <StackPanel Grid.Column="0" Margin="0,0,20,0">
+                            <TextBlock Text="Show Recently Inactive Devices"
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="13.5"
+                                       FontWeight="Medium"
+                                       Foreground="{DynamicResource TextPrimaryBrush}" />
+                            <TextBlock Text="Display recently disconnected or sleeping devices (seen in the last 7 days) muted below active devices with their last-known battery level. Inactive devices never trigger alerts or affect the tray icon."
+                                       FontFamily="Segoe UI Variable Text, Segoe UI"
+                                       FontSize="12"
+                                       Foreground="{DynamicResource TextSecondaryBrush}"
+                                       TextWrapping="Wrap"
+                                       Margin="0,2,0,0" />
+                        </StackPanel>
+                        <CheckBox x:Name="ShowRecentlyInactiveToggle"
+                                  Grid.Column="1"
+                                  Style="{StaticResource FluentToggleSwitch}"
+                                  Checked="SettingControl_Changed"
+                                  Unchecked="SettingControl_Changed" />
                     </Grid>
                 </StackPanel>
             </Border>

@@ -72,6 +72,18 @@
                 <DataTrigger Binding="{Binding IsChargingState}" Value="True">
                     <Setter Property="BorderBrush" Value="{DynamicResource CardBorderChargingBrush}" />
                 </DataTrigger>
+                <DataTrigger Binding="{Binding IsInactive}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundInactiveBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardBorderInactiveBrush}" />
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding IsInactive}" Value="True" />
+                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True" />
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Background" Value="{DynamicResource CardBackgroundInactiveHoverBrush}" />
+                    <Setter Property="BorderBrush" Value="{DynamicResource CardBorderHoverBrush}" />
+                </MultiDataTrigger>
             </Style.Triggers>
         </Style>
     </Window.Resources>
@@ -132,6 +144,16 @@
                                                        HorizontalAlignment="Center"
                                                        VerticalAlignment="Center"
                                                        RenderOptions.BitmapScalingMode="HighQuality">
+                                                    <Image.Style>
+                                                        <Style TargetType="Image">
+                                                            <Setter Property="Opacity" Value="1.0" />
+                                                            <Style.Triggers>
+                                                                <DataTrigger Binding="{Binding IsInactive}" Value="True">
+                                                                    <Setter Property="Opacity" Value="0.50" />
+                                                                </DataTrigger>
+                                                            </Style.Triggers>
+                                                        </Style>
+                                                    </Image.Style>
                                                     <Image.Source>
                                                         <MultiBinding Converter="{StaticResource SharedDeviceImageConverter}">
                                                             <Binding Path="IconKey" />
@@ -147,7 +169,7 @@
                                                                FontFamily="Segoe UI Variable Display, Segoe UI"
                                                                FontSize="13"
                                                                FontWeight="SemiBold"
-                                                               Foreground="{DynamicResource TextPrimaryBrush}"
+                                                               Style="{DynamicResource DeviceCardNameStyle}"
                                                                TextTrimming="CharacterEllipsis" />
                                                     <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
                                                         <Ellipse Width="5.5" Height="5.5"
@@ -164,6 +186,9 @@
                                                                     <Style.Triggers>
                                                                         <DataTrigger Binding="{Binding IsChargingState}" Value="True">
                                                                             <Setter Property="Foreground" Value="{DynamicResource ChargingAccentBrush}" />
+                                                                        </DataTrigger>
+                                                                        <DataTrigger Binding="{Binding IsInactive}" Value="True">
+                                                                            <Setter Property="Foreground" Value="{DynamicResource TextInactiveBrush}" />
                                                                         </DataTrigger>
                                                                     </Style.Triggers>
                                                                 </Style>

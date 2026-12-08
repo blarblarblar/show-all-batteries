@@ -30,6 +30,10 @@ public sealed class BatteryHistoryService : IDisposable
         [JsonPropertyName("sleepGaps")]
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public List<SystemSleepGap>? SleepGaps { get; set; }
+
+        [JsonPropertyName("snapshots")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public Dictionary<string, RecentDeviceSnapshot>? Snapshots { get; set; }
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -42,6 +46,7 @@ public sealed class BatteryHistoryService : IDisposable
     private readonly string? _filePath;
     private readonly bool _persistEnabled;
     private readonly Dictionary<string, List<BatterySample>> _samplesByKey = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RecentDeviceSnapshot> _snapshotsByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, BatteryInsights> _insightsCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<SystemSleepGap> _sleepGaps = new();
     private DateTime? _activeSuspendUtc;
@@ -79,8 +84,24 @@ public sealed class BatteryHistoryService : IDisposable
         {
             EnsureLoadedLocked(now);
 
-            if (!device.HasBatteryReading || !device.BatteryPercent.HasValue || device.IsInactive)
+            if (device.IsInactive)
             {
+                return GetOrComputeInsightsLocked(key, device, now);
+            }
+
+            // Record lightweight last-known metadata & battery snapshot for any active device
+            // (including devices without % telemetry or with L/R/Case sub-batteries)
+            if (UpdateRecentSnapshotLocked(key, device, now))
+            {
+                _dirty = true;
+            }
+
+            if (!device.HasBatteryReading || !device.BatteryPercent.HasValue)
+            {
+                if (_dirty && _persistEnabled && (now - _lastSaveUtc) >= SaveDebounceInterval)
+                {
+                    SaveLocked(now);
+                }
                 return GetOrComputeInsightsLocked(key, device, now);
             }
 
@@ -260,6 +281,76 @@ public sealed class BatteryHistoryService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Returns the most recent persisted snapshot for a canonical device key if observed within <paramref name="maxAge"/>.
+    /// Falls back to synthesizing a snapshot from recorded samples for legacy v1 history files.
+    /// </summary>
+    public RecentDeviceSnapshot? TryGetRecentSnapshot(string canonicalKey, TimeSpan maxAge, DateTime? utcNow = null)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalKey)) return null;
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        DateTime cutoff = now - maxAge;
+
+        lock (_lock)
+        {
+            EnsureLoadedLocked(now);
+            if (_snapshotsByKey.TryGetValue(canonicalKey, out var snap) && snap.LastSeenUtc >= cutoff)
+            {
+                return snap.Clone();
+            }
+
+            if (_samplesByKey.TryGetValue(canonicalKey, out var samples) && samples.Count > 0)
+            {
+                var last = samples[^1];
+                if (last.TimestampUtc >= cutoff)
+                {
+                    return TrySynthesizeLegacySnapshot(canonicalKey, last);
+                }
+            }
+
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Returns all persisted recently-seen device snapshots within <paramref name="maxAge"/> (e.g. 7 days),
+    /// including legacy v1 sample-only entries for known canonical keys.
+    /// </summary>
+    public IReadOnlyDictionary<string, RecentDeviceSnapshot> GetRecentDeviceSnapshots(TimeSpan maxAge, DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        DateTime cutoff = now - maxAge;
+
+        lock (_lock)
+        {
+            EnsureLoadedLocked(now);
+            var results = new Dictionary<string, RecentDeviceSnapshot>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var (key, snap) in _snapshotsByKey)
+            {
+                if (snap.LastSeenUtc >= cutoff)
+                {
+                    results[key] = snap.Clone();
+                }
+            }
+
+            foreach (var (key, samples) in _samplesByKey)
+            {
+                if (results.ContainsKey(key) || samples.Count == 0) continue;
+                var last = samples[^1];
+                if (last.TimestampUtc < cutoff) continue;
+
+                var synthesized = TrySynthesizeLegacySnapshot(key, last);
+                if (synthesized != null)
+                {
+                    results[key] = synthesized;
+                }
+            }
+
+            return results;
+        }
+    }
+
     public void Flush()
     {
         lock (_lock)
@@ -342,6 +433,17 @@ public sealed class BatteryHistoryService : IDisposable
                 }
                 NormalizeAndPruneSleepGapsLocked(nowUtc);
             }
+
+            if (parsed.Snapshots != null && parsed.Snapshots.Count > 0)
+            {
+                DateTime snapshotCutoff = nowUtc - RetentionWindow;
+                foreach (var (key, snap) in parsed.Snapshots)
+                {
+                    if (snap == null || string.IsNullOrWhiteSpace(snap.Name)) continue;
+                    if (snap.LastSeenUtc < snapshotCutoff) continue;
+                    _snapshotsByKey[key] = snap;
+                }
+            }
         }
         catch
         {
@@ -365,7 +467,8 @@ public sealed class BatteryHistoryService : IDisposable
             {
                 Version = 1,
                 Devices = _samplesByKey,
-                SleepGaps = _sleepGaps.Count > 0 ? _sleepGaps : null
+                SleepGaps = _sleepGaps.Count > 0 ? _sleepGaps : null,
+                Snapshots = _snapshotsByKey.Count > 0 ? _snapshotsByKey : null
             };
 
             string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -380,6 +483,177 @@ public sealed class BatteryHistoryService : IDisposable
         {
             // Best-effort persistence; never disrupt live monitoring
         }
+    }
+
+    private bool UpdateRecentSnapshotLocked(string key, DeviceInfo device, DateTime nowUtc)
+    {
+        if (string.IsNullOrWhiteSpace(device.Name)) return false;
+
+        int? pct = device.BatteryPercent.HasValue ? Math.Clamp(device.BatteryPercent.Value, 0, 100) : null;
+        int? left = device.LeftBatteryPercent.HasValue ? Math.Clamp(device.LeftBatteryPercent.Value, 0, 100) : null;
+        int? right = device.RightBatteryPercent.HasValue ? Math.Clamp(device.RightBatteryPercent.Value, 0, 100) : null;
+        int? casePct = device.CaseBatteryPercent.HasValue ? Math.Clamp(device.CaseBatteryPercent.Value, 0, 100) : null;
+
+        if (!_snapshotsByKey.TryGetValue(key, out var existing))
+        {
+            _snapshotsByKey[key] = new RecentDeviceSnapshot
+            {
+                Id = device.Id,
+                Name = device.Name,
+                Brand = device.Brand,
+                Category = device.Category,
+                ConnectionType = device.ConnectionType,
+                ConnectionLabel = device.ConnectionLabel,
+                IconKey = device.IconKey,
+                ColorName = device.ColorName,
+                HardwareModelCode = device.HardwareModelCode,
+                BatteryPercent = pct,
+                LeftBatteryPercent = left,
+                RightBatteryPercent = right,
+                CaseBatteryPercent = casePct,
+                RelativeMaxCapacityPercent = device.RelativeMaxCapacityPercent,
+                ChargeCycleCount = device.ChargeCycleCount,
+                DesignedCycleCount = device.DesignedCycleCount,
+                SortPriority = device.SortPriority,
+                LastSeenUtc = nowUtc
+            };
+            return true;
+        }
+
+        bool changed = existing.Id != device.Id
+            || existing.Name != device.Name
+            || existing.Brand != device.Brand
+            || existing.Category != device.Category
+            || existing.ConnectionType != device.ConnectionType
+            || existing.ConnectionLabel != device.ConnectionLabel
+            || existing.IconKey != device.IconKey
+            || existing.ColorName != (device.ColorName ?? existing.ColorName)
+            || existing.HardwareModelCode != (device.HardwareModelCode ?? existing.HardwareModelCode)
+            || existing.BatteryPercent != (pct ?? existing.BatteryPercent)
+            || existing.LeftBatteryPercent != (left ?? existing.LeftBatteryPercent)
+            || existing.RightBatteryPercent != (right ?? existing.RightBatteryPercent)
+            || existing.CaseBatteryPercent != (casePct ?? existing.CaseBatteryPercent)
+            || existing.RelativeMaxCapacityPercent != (device.RelativeMaxCapacityPercent ?? existing.RelativeMaxCapacityPercent)
+            || existing.ChargeCycleCount != (device.ChargeCycleCount ?? existing.ChargeCycleCount)
+            || existing.DesignedCycleCount != (device.DesignedCycleCount ?? existing.DesignedCycleCount)
+            || existing.SortPriority != device.SortPriority;
+
+        bool heartbeatElapsed = nowUtc > existing.LastSeenUtc
+            && (nowUtc - existing.LastSeenUtc) >= HeartbeatSampleInterval;
+
+        existing.Id = device.Id;
+        existing.Name = device.Name;
+        existing.Brand = device.Brand;
+        existing.Category = device.Category;
+        existing.ConnectionType = device.ConnectionType;
+        existing.ConnectionLabel = device.ConnectionLabel;
+        existing.IconKey = device.IconKey;
+        if (!string.IsNullOrWhiteSpace(device.ColorName)) existing.ColorName = device.ColorName;
+        if (!string.IsNullOrWhiteSpace(device.HardwareModelCode)) existing.HardwareModelCode = device.HardwareModelCode;
+        if (pct.HasValue) existing.BatteryPercent = pct;
+        if (left.HasValue) existing.LeftBatteryPercent = left;
+        if (right.HasValue) existing.RightBatteryPercent = right;
+        if (casePct.HasValue) existing.CaseBatteryPercent = casePct;
+        if (device.RelativeMaxCapacityPercent.HasValue) existing.RelativeMaxCapacityPercent = device.RelativeMaxCapacityPercent;
+        if (device.ChargeCycleCount.HasValue) existing.ChargeCycleCount = device.ChargeCycleCount;
+        if (device.DesignedCycleCount.HasValue) existing.DesignedCycleCount = device.DesignedCycleCount;
+        existing.SortPriority = device.SortPriority;
+        if (nowUtc >= existing.LastSeenUtc) existing.LastSeenUtc = nowUtc;
+
+        return changed || heartbeatElapsed;
+    }
+
+    private static RecentDeviceSnapshot? TrySynthesizeLegacySnapshot(string canonicalKey, BatterySample lastSample)
+    {
+        if (canonicalKey.Equals("logi_mx_master_4", StringComparison.OrdinalIgnoreCase))
+        {
+            return new RecentDeviceSnapshot
+            {
+                Id = "recent:logi_mx_master_4",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4",
+                BatteryPercent = lastSample.Percent,
+                SortPriority = 10,
+                LastSeenUtc = lastSample.TimestampUtc
+            };
+        }
+        if (canonicalKey.Equals("razer_deathadder_v4_pro", StringComparison.OrdinalIgnoreCase))
+        {
+            return new RecentDeviceSnapshot
+            {
+                Id = "recent:razer_deathadder_v4_pro",
+                Name = "Razer DeathAdder V4 Pro",
+                Brand = "Razer",
+                Category = DeviceCategory.Mouse,
+                ConnectionType = ConnectionType.RazerHyperPolling,
+                ConnectionLabel = "Razer HyperPolling Dongle",
+                IconKey = "deathadder_v4_pro",
+                BatteryPercent = lastSample.Percent,
+                SortPriority = 20,
+                LastSeenUtc = lastSample.TimestampUtc
+            };
+        }
+        if (canonicalKey.Equals("keychron_q11_ultra_8k", StringComparison.OrdinalIgnoreCase))
+        {
+            return new RecentDeviceSnapshot
+            {
+                Id = "recent:keychron_q11_ultra_8k",
+                Name = "Keychron Q11 Ultra 8K",
+                Brand = "Keychron",
+                Category = DeviceCategory.Keyboard,
+                ConnectionType = ConnectionType.KeychronUltraLink,
+                ConnectionLabel = "Keychron Ultra-Link 8K",
+                IconKey = "keychron_q11_ultra",
+                BatteryPercent = lastSample.Percent,
+                SortPriority = 30,
+                LastSeenUtc = lastSample.TimestampUtc
+            };
+        }
+        if (canonicalKey.Equals("apple_airpods_max", StringComparison.OrdinalIgnoreCase))
+        {
+            return new RecentDeviceSnapshot
+            {
+                Id = "recent:apple_airpods_max",
+                Name = "AirPods Max",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_max",
+                BatteryPercent = lastSample.Percent,
+                SortPriority = 40,
+                LastSeenUtc = lastSample.TimestampUtc
+            };
+        }
+
+        return null;
+    }
+
+    public static string FormatLastSeen(DateTime lastSeenUtc, DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        TimeSpan elapsed = now - lastSeenUtc;
+        if (elapsed < TimeSpan.Zero) elapsed = TimeSpan.Zero;
+
+        if (elapsed.TotalMinutes < 1) return "Last seen just now";
+        if (elapsed.TotalMinutes < 60)
+        {
+            int mins = Math.Max(1, (int)elapsed.TotalMinutes);
+            return $"Last seen {mins} min ago";
+        }
+        if (elapsed.TotalHours < 24)
+        {
+            int hrs = Math.Max(1, (int)Math.Round(elapsed.TotalHours));
+            if (hrs >= 24) return "Last seen 1 day ago";
+            return hrs == 1 ? "Last seen 1 hr ago" : $"Last seen {hrs} hrs ago";
+        }
+
+        int days = Math.Max(1, (int)Math.Round(elapsed.TotalDays));
+        return days == 1 ? "Last seen 1 day ago" : $"Last seen {days} days ago";
     }
 
     private static void PruneListLocked(List<BatterySample> list, DateTime nowUtc)

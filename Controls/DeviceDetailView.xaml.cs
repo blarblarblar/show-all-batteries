@@ -236,8 +236,19 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
             ? (isPreview ? $"Preview curve ({samples.Count} points) • Hover to inspect" : $"{samples.Count} readings • Hover to inspect")
             : "Waiting for additional readings";
 
-        // Tile 1: Estimated Runtime (or Charging ETA while plugged in)
-        if (device.IsChargingState)
+        // Tile 1: Estimated Runtime (or Charging ETA while plugged in, or Last Seen while inactive)
+        if (device.IsInactive)
+        {
+            RuntimeTileHeaderText.Text = "LAST SEEN";
+            RuntimeValueText.Text = string.IsNullOrWhiteSpace(device.LastSeenText)
+                ? "Inactive"
+                : device.LastSeenText.Replace("Last seen ", "", StringComparison.OrdinalIgnoreCase);
+            RuntimeValueText.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+            RuntimeSubtitleText.Text = device.HasBatteryReading
+                ? $"Last known battery: {device.BatteryPercent}% before disconnect"
+                : "Device is currently disconnected or sleeping";
+        }
+        else if (device.IsChargingState)
         {
             RuntimeTileHeaderText.Text = "TIME TO FULL CHARGE";
             RuntimeValueText.Text = string.IsNullOrWhiteSpace(device.ChargingEtaTooltip)

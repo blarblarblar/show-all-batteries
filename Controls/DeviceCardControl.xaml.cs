@@ -267,6 +267,7 @@ public sealed class DeviceCardControl : Grid
             FontFamily = TextFont,
             FontSize = 12,
             FontWeight = FontWeights.Medium,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             Style = _stateTextStyle
         };
         _stateText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.StateDisplayText)));

@@ -47,6 +47,13 @@ public sealed class AppSettings
     /// </summary>
     public string ThemeMode { get; set; } = "System";
 
+    /// <summary>
+    /// When enabled, displays recently disconnected or sleeping devices (seen within the last 7 days)
+    /// visually muted below active devices with their last-known battery level and "Last seen X ago" subtitle.
+    /// Defaults to false to keep the dashboard focused strictly on live connected/charging devices.
+    /// </summary>
+    public bool ShowRecentlyInactiveDevices { get; set; } = false;
+
     public AppSettings Normalize()
     {
         GentleThresholdPercent = Math.Clamp(GentleThresholdPercent, 10, 50);
@@ -101,7 +108,8 @@ public sealed class AppSettings
         FullChargeTargetPercent = FullChargeTargetPercent,
         SuppressAlertsInFullscreen = SuppressAlertsInFullscreen,
         DismissedCompanionBannerDeviceKeys = new List<string>(DismissedCompanionBannerDeviceKeys ?? new List<string>()),
-        ThemeMode = ThemeMode
+        ThemeMode = ThemeMode,
+        ShowRecentlyInactiveDevices = ShowRecentlyInactiveDevices
     };
 
     public static AppSettings CreateDefaults() => new AppSettings().Normalize();

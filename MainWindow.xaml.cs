@@ -62,6 +62,8 @@ public partial class MainWindow : Window
     private readonly bool _persistSettings;
     private readonly bool _enableCompanionBannerProbing;
     private readonly ObservableCollection<DeviceInfo> _previewDevices = new();
+    private readonly ObservableCollection<DeviceInfo> _activeDashboardDevices = new();
+    private readonly ObservableCollection<DeviceInfo> _inactiveDashboardDevices = new();
     private readonly HashSet<string> _companionProbedDeviceKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private AppSettings _settings;
@@ -73,6 +75,7 @@ public partial class MainWindow : Window
     private IReadOnlyList<CompanionAppAlertSource> _bannerUnmutedSources = Array.Empty<CompanionAppAlertSource>();
     private bool _isSettingsOpen;
     private bool _isNavPaneExpanded = true;
+    private bool _syncingHeaderToggles;
     private int _navTransitionGeneration;
 
     private Forms.NotifyIcon? _trayIcon;
@@ -99,6 +102,9 @@ public partial class MainWindow : Window
     public bool IsSettingsOpen => _isSettingsOpen;
     public bool IsCompanionBannerVisible => CompanionAlertBanner.Visibility == Visibility.Visible;
     public ItemsControl DevicesListControl => DevicesItemsControl;
+    public ItemsControl InactiveDevicesListControl => InactiveDevicesItemsControl;
+    public bool IsRecentlyInactiveSectionVisible => RecentlyInactiveSection.Visibility == Visibility.Visible;
+    public bool IsShowInactiveToggleChecked => ShowInactiveToggle.IsChecked == true;
 
     public MainWindow()
         : this(monitor: null, autoStartMonitor: true, createTrayIcon: true)
@@ -141,10 +147,12 @@ public partial class MainWindow : Window
             IsEnabled = enableLowBatteryNotices ?? createTrayIcon
         };
 
-        ApplySettings(_settings, persist: false);
-
-        DevicesItemsControl.ItemsSource = _monitor.Devices;
+        DevicesItemsControl.ItemsSource = _activeDashboardDevices;
+        InactiveDevicesItemsControl.ItemsSource = _inactiveDashboardDevices;
         NavDevicesItemsControl.ItemsSource = _monitor.Devices;
+
+        ApplySettings(_settings, persist: false);
+        SyncDashboardSections();
 
         _monitor.Devices.CollectionChanged += OnDevicesCollectionChanged;
         _monitor.PollCompleted += OnPollCompleted;
@@ -321,11 +329,12 @@ public partial class MainWindow : Window
 
     private void OnDevicesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
     {
-        // If the currently inspected live device became inactive or was unplugged/unpaired, return to All Devices cleanly
+        // If the currently inspected live device became inactive (when hidden) or was unplugged/unpaired, return to All Devices cleanly
         if (_selectedDevice != null && PreviewToggle.IsChecked != true && !_monitor.Devices.Contains(_selectedDevice))
         {
             NavigateBackToAllDevices();
         }
+        SyncDashboardSections();
         UpdateSummaryUi();
         RefreshCompanionBanner(onlyCheckNewDevices: true);
     }
@@ -336,6 +345,7 @@ public partial class MainWindow : Window
 
         void UpdateUi()
         {
+            SyncDashboardSections();
             UpdateSummaryUi();
             if (_selectedDevice != null)
             {
@@ -391,10 +401,29 @@ public partial class MainWindow : Window
         bool thresholdsChanged = _settings == null
             || _settings.GentleThresholdPercent != normalized.GentleThresholdPercent
             || _settings.CriticalThresholdPercent != normalized.CriticalThresholdPercent;
+        bool showInactiveChanged = _settings == null
+            || _settings.ShowRecentlyInactiveDevices != normalized.ShowRecentlyInactiveDevices;
 
         _settings = normalized;
         _alertService.ApplySettings(_settings);
         DeviceInfo.ConfigureThresholds(_settings.GentleThresholdPercent, _settings.CriticalThresholdPercent);
+
+        _syncingHeaderToggles = true;
+        try
+        {
+            ShowInactiveToggle.IsChecked = _settings.ShowRecentlyInactiveDevices;
+        }
+        finally
+        {
+            _syncingHeaderToggles = false;
+        }
+
+        _monitor.SetShowRecentlyInactiveDevices(_settings.ShowRecentlyInactiveDevices);
+
+        if (_isSettingsOpen && _settingsView != null && _settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices)
+        {
+            _settingsView.LoadSettings(_settings);
+        }
 
         if (persist)
         {
@@ -414,6 +443,18 @@ public partial class MainWindow : Window
 
         SyncTrayMenuChecks();
         UpdateDynamicTrayIcon();
+
+        if (showInactiveChanged)
+        {
+            if (PreviewToggle.IsChecked == true)
+            {
+                PopulatePreviewDevices();
+            }
+            SyncDashboardSections();
+            UpdateSummaryUi();
+            UpdateTrayTooltip();
+            _trayFlyout?.UpdateSummary();
+        }
 
         if (thresholdsChanged)
         {
@@ -795,17 +836,72 @@ public partial class MainWindow : Window
         return true;
     }
 
+    private void SyncDashboardSections()
+    {
+        var source = PreviewToggle.IsChecked == true ? _previewDevices : _monitor.Devices;
+        var active = new List<DeviceInfo>(source.Count);
+        var inactive = new List<DeviceInfo>();
+
+        for (int i = 0; i < source.Count; i++)
+        {
+            var d = source[i];
+            if (d.IsInactive)
+                inactive.Add(d);
+            else
+                active.Add(d);
+        }
+
+        SyncCollectionInPlace(_activeDashboardDevices, active);
+        SyncCollectionInPlace(_inactiveDashboardDevices, inactive);
+
+        DevicesItemsControl.Visibility = _activeDashboardDevices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RecentlyInactiveSection.Visibility = _inactiveDashboardDevices.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RecentlyInactiveCountText.Text = _inactiveDashboardDevices.Count.ToString();
+    }
+
+    private static void SyncCollectionInPlace(ObservableCollection<DeviceInfo> target, List<DeviceInfo> desired)
+    {
+        for (int i = target.Count - 1; i >= 0; i--)
+        {
+            if (!desired.Contains(target[i]))
+            {
+                target.RemoveAt(i);
+            }
+        }
+
+        for (int idx = 0; idx < desired.Count; idx++)
+        {
+            var item = desired[idx];
+            int currentIdx = target.IndexOf(item);
+            if (currentIdx < 0)
+            {
+                if (idx <= target.Count)
+                    target.Insert(idx, item);
+                else
+                    target.Add(item);
+            }
+            else if (currentIdx != idx)
+            {
+                target.Move(currentIdx, idx);
+            }
+        }
+    }
+
     private void UpdateSummaryUi()
     {
         var source = PreviewToggle.IsChecked == true ? _previewDevices : _monitor.Devices;
         int total = source.Count;
+        int active = source.Count(d => d.IsConnectedOrCharging);
+        int inactive = total - active;
         int charging = source.Count(d => d.IsChargingState);
 
         EmptyStatePanel.Visibility = total == 0 ? Visibility.Visible : Visibility.Collapsed;
 
         if (PreviewToggle.IsChecked == true)
         {
-            SubtitleText.Text = "Preview Mode — demonstrating Connected, Charging (hover for ETA), and Inactive states";
+            SubtitleText.Text = _settings.ShowRecentlyInactiveDevices
+                ? "Preview Mode — demonstrating Connected, Charging (hover for ETA), and Recently Inactive states"
+                : "Preview Mode — demonstrating Connected & Charging states (toggle Show Inactive to preview muted inactive cards)";
             return;
         }
 
@@ -813,12 +909,26 @@ public partial class MainWindow : Window
         {
             SubtitleText.Text = "No wireless devices connected";
         }
+        else if (active == 0)
+        {
+            string inactiveNoun = inactive == 1 ? "device" : "devices";
+            SubtitleText.Text = $"{inactive} recently inactive {inactiveNoun} • No active devices connected";
+        }
         else
         {
-            string noun = total == 1 ? "device" : "devices";
+            string noun = active == 1 ? "device" : "devices";
             string chgPart = charging > 0 ? $" • {charging} charging" : string.Empty;
-            SubtitleText.Text = $"{total} {noun} connected{chgPart}";
+            string inactivePart = inactive > 0 ? $" • {inactive} recently inactive" : string.Empty;
+            SubtitleText.Text = $"{active} {noun} connected{chgPart}{inactivePart}";
         }
+    }
+
+    private void ShowInactiveToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_syncingHeaderToggles) return;
+        var updated = _settings.Clone();
+        updated.ShowRecentlyInactiveDevices = ShowInactiveToggle.IsChecked == true;
+        ApplySettings(updated, persist: true);
     }
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
@@ -842,16 +952,15 @@ public partial class MainWindow : Window
         if (PreviewToggle.IsChecked == true)
         {
             PopulatePreviewDevices();
-            DevicesItemsControl.ItemsSource = _previewDevices;
             NavDevicesItemsControl.ItemsSource = _previewDevices;
             CompanionAlertBanner.Visibility = Visibility.Collapsed;
         }
         else
         {
-            DevicesItemsControl.ItemsSource = _monitor.Devices;
             NavDevicesItemsControl.ItemsSource = _monitor.Devices;
             RefreshCompanionBanner(onlyCheckNewDevices: false);
         }
+        SyncDashboardSections();
         UpdateSummaryUi();
     }
 
@@ -868,6 +977,7 @@ public partial class MainWindow : Window
             bool hasNewDevice = false;
             foreach (var d in _monitor.Devices)
             {
+                if (!d.IsConnectedOrCharging) continue;
                 string key = DeviceMonitorService.CanonicalDeviceKey(d);
                 if (_companionProbedDeviceKeys.Add(key))
                 {
@@ -875,7 +985,9 @@ public partial class MainWindow : Window
                 }
             }
 
-            bool bannerDeviceStillPresent = _bannerDevice != null && _monitor.Devices.Contains(_bannerDevice);
+            bool bannerDeviceStillPresent = _bannerDevice != null
+                && _bannerDevice.IsConnectedOrCharging
+                && _monitor.Devices.Contains(_bannerDevice);
             if (!hasNewDevice && (_bannerDevice == null || bannerDeviceStillPresent))
             {
                 return;
@@ -1004,22 +1116,6 @@ public partial class MainWindow : Window
         });
         _previewDevices.Add(new DeviceInfo
         {
-            Id = "preview:mx3mac",
-            Name = "MX Master 3 Mac",
-            Brand = "Logitech",
-            Category = DeviceCategory.Mouse,
-            State = DeviceConnectionState.Inactive,
-            BatteryPercent = 30,
-            IsCharging = false,
-            ConnectionType = ConnectionType.Bluetooth,
-            ConnectionLabel = "Bluetooth",
-            IconKey = "mx_master_3_mac",
-            RelativeMaxCapacityPercent = 52,
-            ChargeCycleCount = 612,
-            DesignedCycleCount = 500
-        });
-        _previewDevices.Add(new DeviceInfo
-        {
             Id = "preview:dav4",
             Name = "Razer DeathAdder V4 Pro",
             Brand = "Razer",
@@ -1092,6 +1188,57 @@ public partial class MainWindow : Window
             ColorName = "White",
             HardwareModelCode = "PID 2027"
         });
+
+        if (_settings.ShowRecentlyInactiveDevices)
+        {
+            DateTime nowUtc = DateTime.UtcNow;
+            DateTime seen3HrsAgo = nowUtc.AddHours(-3);
+            DateTime seen2DaysAgo = nowUtc.AddDays(-2);
+
+            _previewDevices.Add(new DeviceInfo
+            {
+                Id = "preview:mx3mac",
+                Name = "MX Master 3 Mac",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Inactive,
+                BatteryPercent = 30,
+                IsCharging = false,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "mx_master_3_mac",
+                RelativeMaxCapacityPercent = 52,
+                ChargeCycleCount = 612,
+                DesignedCycleCount = 500,
+                LastSeenUtc = seen3HrsAgo,
+                LastSeenText = BatteryHistoryService.FormatLastSeen(seen3HrsAgo, nowUtc),
+                LastUpdated = seen3HrsAgo
+            });
+            _previewDevices.Add(new DeviceInfo
+            {
+                Id = "preview:app3_travel",
+                Name = "Travel AirPods Pro 3",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                State = DeviceConnectionState.Inactive,
+                BatteryPercent = 65,
+                IsCharging = false,
+                LeftBatteryPercent = 65,
+                IsLeftCharging = false,
+                RightBatteryPercent = 70,
+                IsRightCharging = false,
+                CaseBatteryPercent = 40,
+                IsCaseCharging = false,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_pro_3",
+                ColorName = "White",
+                HardwareModelCode = "PID 2027",
+                LastSeenUtc = seen2DaysAgo,
+                LastSeenText = BatteryHistoryService.FormatLastSeen(seen2DaysAgo, nowUtc),
+                LastUpdated = seen2DaysAgo
+            });
+        }
     }
 
     private void InitializeTrayIcon()
@@ -1241,17 +1388,24 @@ public partial class MainWindow : Window
             onExit: ExitApplication);
     }
 
-    private void UpdateTrayTooltip()
+    internal string BuildTrayTooltipText() => BuildTrayTooltipText(_monitor.Devices);
+
+    internal static string BuildTrayTooltipText(IEnumerable<DeviceInfo> devices)
     {
-        if (_trayIcon == null) return;
-        var summary = _monitor.Devices
+        var summary = devices
             .Where(d => d.IsConnectedOrCharging && d.HasBatteryReading)
             .Take(3)
             .Select(d => $"{ShortName(d.Name)}: {d.BatteryPercent}%{(d.IsChargingState ? "⚡" : "")}");
 
         string tip = string.Join(" | ", summary);
         if (string.IsNullOrWhiteSpace(tip)) tip = "Show All Batteries";
-        _trayIcon.Text = tip.Length > 63 ? tip[..63] : tip;
+        return tip.Length > 63 ? tip[..63] : tip;
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_trayIcon == null) return;
+        _trayIcon.Text = BuildTrayTooltipText(_monitor.Devices);
     }
 
     private void UpdateDynamicTrayIcon()
@@ -1370,6 +1524,11 @@ public partial class MainWindow : Window
     public void SetPreviewMode(bool enabled)
     {
         PreviewToggle.IsChecked = enabled;
+    }
+
+    public void SetShowRecentlyInactiveDevices(bool enabled)
+    {
+        ShowInactiveToggle.IsChecked = enabled;
     }
 
     public void ForceExit() => ExitApplication();

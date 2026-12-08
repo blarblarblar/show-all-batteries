@@ -42,15 +42,24 @@ internal static class Program
                     State = d.State,
                     BatteryPercent = d.BatteryPercent,
                     IsCharging = d.IsCharging,
+                    LeftBatteryPercent = d.LeftBatteryPercent,
+                    IsLeftCharging = d.IsLeftCharging,
+                    RightBatteryPercent = d.RightBatteryPercent,
+                    IsRightCharging = d.IsRightCharging,
+                    CaseBatteryPercent = d.CaseBatteryPercent,
+                    IsCaseCharging = d.IsCaseCharging,
                     ConnectionType = d.ConnectionType,
                     ConnectionLabel = d.ConnectionLabel,
                     IconKey = d.IconKey,
+                    ColorName = d.ColorName,
+                    HardwareModelCode = d.HardwareModelCode,
                     StatusDetail = d.StatusDetail,
                     RelativeMaxCapacityPercent = d.RelativeMaxCapacityPercent,
                     ChargeCycleCount = d.ChargeCycleCount,
                     DesignedCycleCount = d.DesignedCycleCount,
                     ReportedBatteryHealth = d.ReportedBatteryHealth,
                     SortPriority = d.SortPriority,
+                    LastSeenUtc = d.LastSeenUtc,
                     LastUpdated = DateTime.UtcNow
                 });
             }
@@ -93,16 +102,17 @@ internal static class Program
         RunTest(results, "10. Companion App Alert Detection, 1-Click Mute & New-Device Banner", TestCompanionAppAlertSilencing);
         RunTest(results, "11. AirPods Pro 3 BLE Multi-Component (L/R/Case) & Hardware Identity", TestAirPodsPro3MultiComponent);
         RunTest(results, "12. Sleep/Wake Coalescing, Zero Steady-State Overhead & Sleep-Gap History", TestSleepWakeCoalescingAndHistoryContinuity);
+        RunTest(results, "13. Recently Inactive Devices Toggle, Hydration & Strict Guardrails < 50ms", TestRecentlyInactiveDevicesAndGuardrails);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "13. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "14. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "14. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "15. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
             results.Add(new TestResult(
-                "13-14. Real Process Startup & Single-Instance",
+                "14-15. Real Process Startup & Single-Instance",
                 false,
                 "App executable not found",
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
@@ -1123,6 +1133,312 @@ internal static class Program
         finally
         {
             try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
+        }
+    }
+
+    private static string TestRecentlyInactiveDevicesAndGuardrails()
+    {
+        var tNow = new DateTime(2026, 12, 5, 18, 0, 0, DateTimeKind.Utc);
+
+        // 1. Verify human-readable "Last seen ..." formatting
+        Assert(BatteryHistoryService.FormatLastSeen(tNow.AddSeconds(-20), tNow) == "Last seen just now",
+            $"Unexpected just-now text: {BatteryHistoryService.FormatLastSeen(tNow.AddSeconds(-20), tNow)}");
+        Assert(BatteryHistoryService.FormatLastSeen(tNow.AddMinutes(-12), tNow) == "Last seen 12 min ago",
+            $"Unexpected minutes text: {BatteryHistoryService.FormatLastSeen(tNow.AddMinutes(-12), tNow)}");
+        Assert(BatteryHistoryService.FormatLastSeen(tNow.AddHours(-1), tNow) == "Last seen 1 hr ago",
+            $"Unexpected singular hr text: {BatteryHistoryService.FormatLastSeen(tNow.AddHours(-1), tNow)}");
+        Assert(BatteryHistoryService.FormatLastSeen(tNow.AddHours(-3), tNow) == "Last seen 3 hrs ago",
+            $"Unexpected plural hrs text: {BatteryHistoryService.FormatLastSeen(tNow.AddHours(-3), tNow)}");
+        Assert(BatteryHistoryService.FormatLastSeen(tNow.AddDays(-1), tNow) == "Last seen 1 day ago",
+            $"Unexpected singular day text: {BatteryHistoryService.FormatLastSeen(tNow.AddDays(-1), tNow)}");
+        Assert(BatteryHistoryService.FormatLastSeen(tNow.AddDays(-2), tNow) == "Last seen 2 days ago",
+            $"Unexpected plural days text: {BatteryHistoryService.FormatLastSeen(tNow.AddDays(-2), tNow)}");
+
+        string tempSettingsPath = Path.Combine(Path.GetTempPath(), $"sab_inactive_settings_{Guid.NewGuid():N}.json");
+        string tempHistoryPath = Path.Combine(Path.GetTempPath(), $"sab_inactive_history_{Guid.NewGuid():N}.json");
+        string tempIdentityPath = Path.Combine(Path.GetTempPath(), $"sab_inactive_ident_{Guid.NewGuid():N}.json");
+        try
+        {
+            // 2. Verify AppSettings default (false) & JSON persistence round-trip
+            var defaultSettings = AppSettings.CreateDefaults();
+            Assert(!defaultSettings.ShowRecentlyInactiveDevices, "ShowRecentlyInactiveDevices must default to false");
+            var settingsSvc = new SettingsService(tempSettingsPath);
+            defaultSettings.DynamicTrayIconEnabled = true;
+            defaultSettings.LowBatteryNoticesEnabled = true;
+            defaultSettings.FullChargeNoticesEnabled = true;
+            defaultSettings.GentleThresholdPercent = 20;
+            defaultSettings.CriticalThresholdPercent = 10;
+            defaultSettings.FullChargeTargetPercent = 100;
+            Assert(settingsSvc.Save(defaultSettings), "Failed to save initial settings");
+            var loadedDefault = settingsSvc.Load();
+            Assert(!loadedDefault.ShowRecentlyInactiveDevices, "Loaded default ShowRecentlyInactiveDevices should remain false");
+
+            // 3. Seed persisted BatteryHistoryService snapshots:
+            //    - Recent multi-component AirPods Pro 3 (3 hrs ago, L 65% / R 70% / Case 40%, was charging -> must become IsCharging=false)
+            //    - Recent 100% full keyboard (2 days ago, tests zero FullCharge alert trigger)
+            //    - Ancient mouse (9 days ago -> outside 7-day window, must be excluded)
+            var histAirPods = new DeviceInfo
+            {
+                Id = "bt:app3-hist",
+                Name = "AirPods Pro 3",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                State = DeviceConnectionState.Charging,
+                BatteryPercent = 65,
+                IsCharging = true,
+                LeftBatteryPercent = 65,
+                IsLeftCharging = true,
+                RightBatteryPercent = 70,
+                IsRightCharging = false,
+                CaseBatteryPercent = 40,
+                IsCaseCharging = true,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_pro_3",
+                SortPriority = 20
+            };
+            var histFullKb = new DeviceInfo
+            {
+                Id = "bt:kb-full-hist",
+                Name = "Keychron Q11 Ultra",
+                Brand = "Keychron",
+                Category = DeviceCategory.Keyboard,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 100,
+                IsCharging = false,
+                ConnectionType = ConnectionType.KeychronUltraLink,
+                ConnectionLabel = "Keychron Ultra-Link 8K",
+                IconKey = "keychron_q11_ultra",
+                SortPriority = 15
+            };
+            var histAncientMouse = new DeviceInfo
+            {
+                Id = "bt:ancient-mouse",
+                Name = "Ancient Travel Mouse",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 15,
+                IsCharging = false,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "mx_master_3",
+                SortPriority = 30
+            };
+
+            using (var seedHistory = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath))
+            {
+                seedHistory.RecordReading(histAirPods, tNow.AddHours(-3));
+                seedHistory.RecordReading(histFullKb, tNow.AddDays(-2));
+                seedHistory.RecordReading(histAncientMouse, tNow.AddDays(-9));
+                seedHistory.Flush();
+            }
+
+            // Reload history from disk to verify persisted snapshot round-trip
+            using var historySvc = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath);
+            var identityStore = new DeviceIdentityStore(tempIdentityPath);
+
+            // 4. Live provider: 1 active device (75%) + 1 device that disconnects at 4% critical battery 12 min before tNow
+            var activeMouse = new DeviceInfo
+            {
+                Id = "live:mx4",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 75,
+                IsCharging = false,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4",
+                SortPriority = 10
+            };
+            var sleepingCriticalMouse = new DeviceInfo
+            {
+                Id = "live:crit-sleep",
+                Name = "DeathAdder V4 Pro",
+                Brand = "Razer",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 4,
+                IsCharging = false,
+                ConnectionType = ConnectionType.RazerHyperPolling,
+                ConnectionLabel = "Razer HyperPolling Dongle",
+                IconKey = "deathadder_v4_pro",
+                SortPriority = 12
+            };
+
+            var provider = new SimulatedDeviceProvider
+            {
+                NextDevices = new List<DeviceInfo> { activeMouse, sleepingCriticalMouse }
+            };
+
+            using var monitor = new DeviceMonitorService(
+                new[] { provider },
+                activeToInactiveGracePeriod: TimeSpan.FromMinutes(2),
+                hideInactiveDevices: true,
+                historyService: historySvc,
+                recentlyInactiveWindow: DeviceMonitorService.DefaultRecentlyInactiveWindow,
+                identityStore: identityStore);
+
+            var win = new MainWindow(
+                monitor,
+                autoStartMonitor: false,
+                createTrayIcon: false,
+                initialSettings: loadedDefault,
+                settingsService: settingsSvc)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false,
+                ShowInTaskbar = false
+            };
+
+            try
+            {
+                win.Show();
+                // Poll 1 at tNow - 12 min: both activeMouse and sleepingCriticalMouse are connected
+                monitor.RefreshNowAsync(tNow.AddMinutes(-12)).GetAwaiter().GetResult();
+                // Poll 2 at tNow: sleepingCriticalMouse is now Inactive (past 2-min disconnect grace period)
+                sleepingCriticalMouse.State = DeviceConnectionState.Inactive;
+                sleepingCriticalMouse.BatteryPercent = null;
+                monitor.RefreshNowAsync(tNow).GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+
+                // Gate check A: Default OFF hides all inactive devices cleanly
+                Assert(!win.IsShowInactiveToggleChecked, "Header Show Inactive toggle must be OFF by default");
+                Assert(!win.IsRecentlyInactiveSectionVisible, "Recently Inactive section must be hidden when toggle is OFF");
+                Assert(monitor.Devices.Count == 1 && monitor.Devices[0].Id == "live:mx4",
+                    $"Expected only 1 active device when ShowRecentlyInactiveDevices=false, got {monitor.Devices.Count}");
+
+                // Gate check B: Toggle ON via Dashboard header and verify render latency < 50ms + hydration
+                var swToggle = Stopwatch.StartNew();
+                win.SetShowRecentlyInactiveDevices(true);
+                PumpWpfLayout(win);
+                swToggle.Stop();
+                double toggleLatencyMs = swToggle.Elapsed.TotalMilliseconds;
+
+                Assert(toggleLatencyMs < MaxOpenAndScanBudgetMs,
+                    $"Toggle Show Inactive latency {toggleLatencyMs:F2} ms exceeded budget {MaxOpenAndScanBudgetMs} ms");
+                Assert(win.IsShowInactiveToggleChecked, "Header toggle should now be checked");
+                Assert(win.IsRecentlyInactiveSectionVisible, "Recently Inactive section must be visible when toggle is ON");
+
+                // Expected: 1 active + 3 recent inactive (DeathAdder 12m ago @ 4%, AirPods Pro 3 3h ago @ L65/R70/Case40, Keychron 2d ago @ 100%)
+                // Ancient 9-day mouse must be excluded!
+                Assert(monitor.Devices.Count == 4,
+                    $"Expected 4 devices (1 active + 3 recent inactive; 9-day device excluded), got {monitor.Devices.Count}: " +
+                    string.Join(", ", monitor.Devices.Select(d => $"{d.Name}({d.State},{d.LastSeenText})")));
+                Assert(monitor.Devices[0].IsConnectedOrCharging && monitor.Devices[0].Id == "live:mx4",
+                    "Active connected device must remain sorted first before inactive devices");
+
+                var inactiveDevices = monitor.Devices.Skip(1).ToList();
+                Assert(inactiveDevices.All(d => d.IsInactive && !d.IsCharging && !d.IsChargingState && !d.IsLowBattery && !d.IsCriticalBattery),
+                    "Every hydrated inactive device must have State=Inactive, IsCharging=false, and suppressed low/critical flags");
+                Assert(!monitor.Devices.Any(d => d.Name == "Ancient Travel Mouse"),
+                    "Device last seen 9 days ago (> 7 day window) must not appear");
+
+                var hydratedCritical = inactiveDevices[0];
+                Assert(hydratedCritical.Name == "DeathAdder V4 Pro"
+                       && hydratedCritical.BatteryPercent == 4
+                       && hydratedCritical.LastSeenText == "Last seen 12 min ago"
+                       && hydratedCritical.StateDisplayText == "Last seen 12 min ago",
+                    $"Unexpected live-inactive hydration: {hydratedCritical.Name}, {hydratedCritical.BatteryPercent}%, '{hydratedCritical.LastSeenText}'");
+
+                var hydratedAirPods = inactiveDevices[1];
+                Assert(hydratedAirPods.Name == "AirPods Pro 3"
+                       && hydratedAirPods.BatteryPercent == 65
+                       && hydratedAirPods.LeftBatteryPercent == 65
+                       && hydratedAirPods.RightBatteryPercent == 70
+                       && hydratedAirPods.CaseBatteryPercent == 40
+                       && !hydratedAirPods.IsLeftCharging && !hydratedAirPods.IsRightCharging && !hydratedAirPods.IsCaseCharging
+                       && hydratedAirPods.LastSeenText == "Last seen 3 hrs ago"
+                       && hydratedAirPods.SubBatteryCompactSummary == "L 65% · R 70% · Case 40%",
+                    $"Unexpected history multi-component hydration: {hydratedAirPods.Name}, pct={hydratedAirPods.BatteryPercent}, sub='{hydratedAirPods.SubBatteryCompactSummary}', seen='{hydratedAirPods.LastSeenText}'");
+
+                var hydratedFullKb = inactiveDevices[2];
+                Assert(hydratedFullKb.Name == "Keychron Q11 Ultra"
+                       && hydratedFullKb.BatteryPercent == 100
+                       && hydratedFullKb.LastSeenText == "Last seen 2 days ago",
+                    $"Unexpected history 2-day hydration: {hydratedFullKb.Name}, {hydratedFullKb.BatteryPercent}%, '{hydratedFullKb.LastSeenText}'");
+
+                // Gate check C: Strict Guardrails (Zero alerts, zero tray icon/tooltip impact, zero charging animations)
+                var currentSettings = settingsSvc.Load();
+                Assert(currentSettings.ShowRecentlyInactiveDevices, "Toggle ON must persist ShowRecentlyInactiveDevices=true to settings.json");
+
+                var alertSvc = new LowBatteryAlertService();
+                alertSvc.ApplySettings(currentSettings);
+                var alerts = alertSvc.Evaluate(monitor.Devices, utcNow: tNow, suppressDueToFullscreenOrDnd: false);
+                Assert(alerts.Count == 0,
+                    $"Inactive devices (4% critical & 100% full) must NEVER trigger alerts, but emitted {alerts.Count}: " +
+                    string.Join(", ", alerts.Select(a => $"{a.Device.Name}:{a.Severity}")));
+
+                var trayState = TrayIconRenderer.ComputeState(monitor.Devices, currentSettings);
+                Assert(trayState.DynamicEnabled
+                       && trayState.Tier == TrayIconAlertTier.Normal
+                       && trayState.FillBucket == 75
+                       && !trayState.AnyCharging,
+                    $"Dynamic tray icon must ignore 4% inactive device and reflect only 75% active device, got {trayState}");
+
+                // Also verify 0 active + 3 inactive yields default tray state (never warning/critical)
+                var inactiveOnlyTrayState = TrayIconRenderer.ComputeState(inactiveDevices, currentSettings);
+                Assert(!inactiveOnlyTrayState.DynamicEnabled && inactiveOnlyTrayState.Tier == TrayIconAlertTier.Default,
+                    $"Tray icon with only inactive devices must fall back to Default, got {inactiveOnlyTrayState}");
+
+                string tooltip = win.BuildTrayTooltipText();
+                Assert(tooltip == "MX4: 75%",
+                    $"Tray tooltip must include only the active device and exclude inactive devices, got: '{tooltip}'");
+
+                string inactiveOnlyTooltip = MainWindow.BuildTrayTooltipText(inactiveDevices);
+                Assert(inactiveOnlyTooltip == "Show All Batteries",
+                    $"Tray tooltip with only inactive devices must fall back to app title, got: '{inactiveOnlyTooltip}'");
+
+                var inactiveCards = FindVisualChildren<DeviceCardControl>(win.InactiveDevicesListControl);
+                Assert(inactiveCards.Count == 3, $"Expected 3 rendered inactive DeviceCardControls, got {inactiveCards.Count}");
+                Assert(inactiveCards.All(c => !c.IsChargingAnimationActive && !c.CardSurfaceHasEffect),
+                    "Inactive cards must never run charging pulse animations or GPU DropShadowEffects");
+
+                // Gate check D: Bidirectional sync with SettingsView
+                win.OpenSettings();
+                PumpWpfLayout(win);
+                Assert(win.SettingsPanelView != null && win.SettingsPanelView.IsShowRecentlyInactiveChecked,
+                    "SettingsView toggle must mirror Dashboard toggle ON state");
+
+                win.SettingsPanelView!.SetShowRecentlyInactiveToggle(false);
+                PumpWpfLayout(win);
+                win.NavigateBackToAllDevices();
+                PumpWpfLayout(win);
+
+                Assert(!win.IsShowInactiveToggleChecked, "Dashboard toggle must sync back to OFF when toggled in SettingsView");
+                Assert(!win.IsRecentlyInactiveSectionVisible, "Recently Inactive section must hide immediately when toggled OFF");
+                Assert(monitor.Devices.Count == 1, $"Expected 1 active device after toggling OFF, got {monitor.Devices.Count}");
+                Assert(!settingsSvc.Load().ShowRecentlyInactiveDevices, "Toggle OFF from SettingsView must persist false to settings.json");
+
+                // Gate check E: Preview Mode respects toggle ON/OFF cleanly
+                win.SetPreviewMode(true);
+                PumpWpfLayout(win);
+                Assert(!win.IsRecentlyInactiveSectionVisible, "Preview Mode with Show Inactive OFF should hide inactive section");
+                int previewActiveCards = FindVisualChildren<DeviceCardControl>(win.DevicesListControl).Count;
+                Assert(previewActiveCards == 6, $"Expected 6 active preview cards, got {previewActiveCards}");
+
+                win.SetShowRecentlyInactiveDevices(true);
+                PumpWpfLayout(win);
+                Assert(win.IsRecentlyInactiveSectionVisible, "Preview Mode with Show Inactive ON should show inactive section");
+                int previewInactiveCards = FindVisualChildren<DeviceCardControl>(win.InactiveDevicesListControl).Count;
+                Assert(previewInactiveCards == 2, $"Expected 2 muted inactive preview cards, got {previewInactiveCards}");
+
+                return $"toggle-on={toggleLatencyMs:F1}ms (<50ms), hydrated=3/4 (9d excluded, L/R/Case OK), alerts=0, tray=Normal/75% (0 inactive impact), settings-sync & preview OK";
+            }
+            finally
+            {
+                win.CloseForTest();
+                DeviceInfo.ConfigureThresholds(AppSettings.DefaultGentleThresholdPercent, AppSettings.DefaultCriticalThresholdPercent);
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }
+            try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
+            try { if (File.Exists(tempIdentityPath)) File.Delete(tempIdentityPath); } catch { }
         }
     }
 
