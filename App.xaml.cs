@@ -617,7 +617,8 @@ public partial class App : System.Windows.Application
             string? topUri = DeviceIconResolver.GetImageSourceUri(d.IconKey, isCharging: false);
             string? chgUri = DeviceIconResolver.GetImageSourceUri(d.IconKey, isCharging: true);
             string visTag = d.IsConnectedOrCharging ? "VISIBLE" : "HIDDEN_INACTIVE";
-            lines.Add($"  - [{visTag}] {d.Name} | Id={d.Id} | Brand={d.Brand} | Cat={d.Category} | Color={d.ColorName ?? "N/A"} | Model={d.HardwareModelCode ?? "N/A"} | State={d.State} | Battery={(d.BatteryPercent.HasValue ? d.BatteryPercent + "%" : "N/A")} | Charging={d.IsCharging} | Conn={d.ConnectionType} ({d.ConnectionLabel}) | Icon={d.IconKey} | Top={topUri} | Chg={chgUri}");
+            string aliasTag = d.HasCustomAlias ? $" (Alias=\"{d.CustomAlias}\")" : string.Empty;
+            lines.Add($"  - [{visTag}] {d.Name}{aliasTag} | Id={d.Id} | Brand={d.Brand} | Cat={d.Category} | Color={d.ColorName ?? "N/A"} | Model={d.HardwareModelCode ?? "N/A"} | State={d.State} | Battery={(d.BatteryPercent.HasValue ? d.BatteryPercent + "%" : "N/A")} | Charging={d.IsCharging} | Conn={d.ConnectionType} ({d.ConnectionLabel}) | Icon={d.IconKey} | Top={topUri} | Chg={chgUri}");
         }
         var beacons = monitor.GetAppleBeaconDiagnostics();
         if (beacons.Count > 0)

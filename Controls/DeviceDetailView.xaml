@@ -44,6 +44,121 @@
             </Setter>
         </Style>
 
+        <!-- Fluent 2 Subtle Icon Button (Inline Rename Pencil) -->
+        <Style x:Key="InlineIconButtonStyle" TargetType="Button">
+            <Setter Property="Width" Value="28" />
+            <Setter Property="Height" Value="28" />
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="ToolTipService.InitialShowDelay" Value="200" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="IconBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="6">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="IconBg" Property="Background" Value="{DynamicResource SubtleFillHoverBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="IconBg" Property="Background" Value="{DynamicResource SubtleFillPressedBrush}" />
+                                <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Fluent 2 Compact Link Button (One-Click Reset Alias) -->
+        <Style x:Key="InlineTextLinkButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Padding" Value="6,1" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="LinkBg"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="4"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="LinkBg" Property="Background" Value="{DynamicResource AccentSoftBgBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="LinkBg" Property="Background" Value="{DynamicResource SubtleFillPressedBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Fluent 2 Inline TextBox for Device Rename -->
+        <Style x:Key="FluentInlineTextBoxStyle" TargetType="TextBox">
+            <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="CaretBrush" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="SelectionBrush" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Padding" Value="10,5" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI" />
+            <Setter Property="FontSize" Value="15" />
+            <Setter Property="FontWeight" Value="SemiBold" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <Grid>
+                            <Border x:Name="InputBorder"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    CornerRadius="6">
+                                <ScrollViewer x:Name="PART_ContentHost"
+                                              Margin="0"
+                                              VerticalAlignment="Center" />
+                            </Border>
+                            <Border x:Name="FocusAccentBar"
+                                    Height="2"
+                                    CornerRadius="1"
+                                    Margin="3,0,3,0"
+                                    VerticalAlignment="Bottom"
+                                    Background="{DynamicResource AccentBrush}"
+                                    Visibility="Collapsed"
+                                    IsHitTestVisible="False" />
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="InputBorder" Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
+                                <Setter TargetName="InputBorder" Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="InputBorder" Property="Background" Value="{DynamicResource ControlFillBrush}" />
+                                <Setter TargetName="InputBorder" Property="BorderBrush" Value="{DynamicResource AccentSoftBorderBrush}" />
+                                <Setter TargetName="FocusAccentBar" Property="Visibility" Value="Visible" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Fluent 2 Range Switcher Pill Style for 24H / 7D / 30D -->
         <Style x:Key="HistoryRangeRadio" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
@@ -105,7 +220,8 @@
                                Foreground="{DynamicResource TextTertiaryBrush}"
                                Margin="6,0,8,2"
                                VerticalAlignment="Center" />
-                    <TextBlock Text="{Binding Name}"
+                    <TextBlock x:Name="BreadcrumbDeviceTitleText"
+                               Text="{Binding DisplayName}"
                                FontFamily="Segoe UI Variable Display, Segoe UI"
                                FontSize="24"
                                FontWeight="SemiBold"
@@ -284,14 +400,136 @@
                                 </StackPanel>
                             </StackPanel>
 
-                            <!-- Device Title -->
-                            <TextBlock Text="{Binding Name}"
-                                       FontFamily="Segoe UI Variable Display, Segoe UI"
-                                       FontSize="24"
-                                       FontWeight="SemiBold"
-                                       Foreground="{DynamicResource TextPrimaryBrush}"
-                                       TextWrapping="Wrap"
-                                       Margin="0,0,0,12" />
+                            <!-- Device Title + Fluent 2 Inline Rename & Reset -->
+                            <StackPanel Margin="0,0,0,12">
+                                <!-- Read Mode: Display Name + Pencil Button + Subtle Hardware Name / Reset Row -->
+                                <StackPanel x:Name="TitleDisplayPanel">
+                                    <Grid HorizontalAlignment="Left">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+
+                                        <TextBlock x:Name="DetailDeviceTitleText"
+                                                   Grid.Column="0"
+                                                   Text="{Binding DisplayName}"
+                                                   FontFamily="Segoe UI Variable Display, Segoe UI"
+                                                   FontSize="24"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextPrimaryBrush}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+
+                                        <Button x:Name="EditAliasButton"
+                                                Grid.Column="1"
+                                                Style="{StaticResource InlineIconButtonStyle}"
+                                                Margin="8,2,0,0"
+                                                VerticalAlignment="Center"
+                                                ToolTip="Rename device"
+                                                AutomationProperties.Name="Rename device"
+                                                Click="EditAliasButton_Click">
+                                            <Viewbox Width="13" Height="13">
+                                                <Canvas Width="16" Height="16">
+                                                    <Path Data="M11.3,2.3 L13.7,4.7 L5.2,13.2 L2.2,13.8 L2.8,10.8 Z"
+                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                          StrokeThickness="1.45"
+                                                          StrokeLineJoin="Round"
+                                                          Fill="Transparent" />
+                                                    <Path Data="M9.6,4.0 L12.0,6.4"
+                                                          Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
+                                                          StrokeThickness="1.35"
+                                                          StrokeStartLineCap="Round"
+                                                          StrokeEndLineCap="Round" />
+                                                </Canvas>
+                                            </Viewbox>
+                                        </Button>
+                                    </Grid>
+
+                                    <!-- Subtle Hardware Name & One-Click Reset (shown only when a custom alias is active) -->
+                                    <StackPanel x:Name="AliasSubtitleRow"
+                                                Orientation="Horizontal"
+                                                VerticalAlignment="Center"
+                                                Margin="0,3,0,0"
+                                                Visibility="{Binding HasCustomAlias, Converter={StaticResource BoolToVis}}">
+                                        <TextBlock Text="Default: "
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock x:Name="HardwareNameSubtitleText"
+                                                   Text="{Binding HardwareName}"
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="12"
+                                                   FontWeight="Medium"
+                                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                                   TextTrimming="CharacterEllipsis"
+                                                   VerticalAlignment="Center" />
+                                        <TextBlock Text="  •  "
+                                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                                   FontSize="12"
+                                                   Foreground="{DynamicResource TextTertiaryBrush}"
+                                                   VerticalAlignment="Center" />
+                                        <Button x:Name="ResetAliasInlineButton"
+                                                Content="Reset to default"
+                                                Style="{StaticResource InlineTextLinkButtonStyle}"
+                                                VerticalAlignment="Center"
+                                                ToolTip="Restore the default hardware name"
+                                                Click="ResetAliasButton_Click" />
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- Edit Mode: Inline Fluent 2 TextBox + Save / Cancel / Reset -->
+                                <StackPanel x:Name="TitleEditPanel" Visibility="Collapsed">
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBox x:Name="AliasTextBox"
+                                                 Style="{StaticResource FluentInlineTextBoxStyle}"
+                                                 Width="248"
+                                                 Height="34"
+                                                 MaxLength="48"
+                                                 Margin="0,0,8,4"
+                                                 AutomationProperties.Name="Custom device name"
+                                                 KeyDown="AliasTextBox_KeyDown" />
+
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,4">
+                                            <Button x:Name="SaveAliasButton"
+                                                    Content="Save"
+                                                    Padding="13,6"
+                                                    Margin="0,0,6,0"
+                                                    Click="SaveAliasButton_Click">
+                                                <Button.Style>
+                                                    <Style TargetType="Button" BasedOn="{StaticResource HeaderActionButton}">
+                                                        <Setter Property="Background" Value="{DynamicResource AccentSoftBgBrush}" />
+                                                        <Setter Property="BorderBrush" Value="{DynamicResource AccentSoftBorderBrush}" />
+                                                        <Setter Property="Foreground" Value="{DynamicResource AccentTextBrush}" />
+                                                    </Style>
+                                                </Button.Style>
+                                            </Button>
+
+                                            <Button x:Name="CancelAliasButton"
+                                                    Content="Cancel"
+                                                    Style="{StaticResource HeaderActionButton}"
+                                                    Padding="11,6"
+                                                    Click="CancelAliasButton_Click" />
+
+                                            <Button x:Name="ResetAliasEditButton"
+                                                    Content="Reset to default"
+                                                    Style="{StaticResource HeaderActionButton}"
+                                                    Padding="11,6"
+                                                    Margin="6,0,0,0"
+                                                    ToolTip="Restore the default hardware name"
+                                                    Visibility="{Binding HasCustomAlias, Converter={StaticResource BoolToVis}}"
+                                                    Click="ResetAliasButton_Click" />
+                                        </StackPanel>
+                                    </WrapPanel>
+
+                                    <TextBlock x:Name="AliasEditHintText"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="2,2,0,0" />
+                                </StackPanel>
+                            </StackPanel>
 
                             <!-- Connection State & Transport Badges -->
                             <WrapPanel Orientation="Horizontal" Margin="0,0,0,16">

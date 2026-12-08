@@ -90,6 +90,14 @@ public sealed class LowBatteryNoticeManager
         }
     }
 
+    public void RefreshDeviceNames()
+    {
+        foreach (var win in _activeNotices)
+        {
+            win.RefreshDeviceName();
+        }
+    }
+
     public void CloseAll()
     {
         foreach (var win in _activeNotices.ToList())

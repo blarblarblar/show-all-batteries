@@ -99,6 +99,7 @@ public partial class MainWindow : Window
     public bool IsSettingsOpen => _isSettingsOpen;
     public bool IsCompanionBannerVisible => CompanionAlertBanner.Visibility == Visibility.Visible;
     public ItemsControl DevicesListControl => DevicesItemsControl;
+    internal ItemsControl NavDevicesListControl => NavDevicesItemsControl;
 
     public MainWindow()
         : this(monitor: null, autoStartMonitor: true, createTrayIcon: true)
@@ -394,6 +395,7 @@ public partial class MainWindow : Window
 
         _settings = normalized;
         _alertService.ApplySettings(_settings);
+        _monitor.ApplyCustomAliases(_settings.CustomDeviceAliases);
         DeviceInfo.ConfigureThresholds(_settings.GentleThresholdPercent, _settings.CriticalThresholdPercent);
 
         if (persist)
@@ -412,8 +414,11 @@ public partial class MainWindow : Window
             _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.FullCharge);
         }
 
+        _noticeManager.RefreshDeviceNames();
         SyncTrayMenuChecks();
+        UpdateTrayTooltip();
         UpdateDynamicTrayIcon();
+        RefreshCompanionBannerTitle();
 
         if (thresholdsChanged)
         {
@@ -548,9 +553,17 @@ public partial class MainWindow : Window
     {
         if (_selectedDevice == null && !_isSettingsOpen) return;
 
+        if (_deviceDetailView != null && _deviceDetailView.IsEditingAlias && e.Key == Key.Escape)
+        {
+            _deviceDetailView.CancelAliasEdit();
+            e.Handled = true;
+            return;
+        }
+
         bool isAltLeft = e.Key == Key.System && e.SystemKey == Key.Left && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
         if (e.Key == Key.Escape || e.Key == Key.BrowserBack || isAltLeft)
         {
+            _deviceDetailView?.CancelAliasEdit();
             NavigateBackToAllDevices();
             e.Handled = true;
         }
@@ -644,6 +657,7 @@ public partial class MainWindow : Window
             _deviceDetailView.AttachCompanionAlertService(_companionAlertService);
             _deviceDetailView.BackRequested += (_, _) => NavigateBackToAllDevices();
             _deviceDetailView.CompanionAlertsChanged += (_, _) => RefreshCompanionBanner(onlyCheckNewDevices: false);
+            _deviceDetailView.AliasChangeRequested += OnDeviceAliasChangeRequested;
             DeviceDetailHost.Content = _deviceDetailView;
         }
 
@@ -787,6 +801,35 @@ public partial class MainWindow : Window
         outgoingHost.BeginAnimation(OpacityProperty, fadeOut);
     }
 
+    public void SetDeviceAlias(DeviceInfo device, string? rawAlias)
+    {
+        string? normalized = AppSettings.NormalizeAlias(rawAlias);
+        if (normalized != null && string.Equals(normalized, device.HardwareName.Trim(), StringComparison.Ordinal))
+        {
+            normalized = null;
+        }
+
+        bool isPreview = PreviewToggle.IsChecked == true
+            || device.Id.StartsWith("preview:", StringComparison.OrdinalIgnoreCase);
+
+        if (isPreview)
+        {
+            // Scope Preview Mode renames strictly to in-memory preview devices (never pollute settings.json)
+            device.CustomAlias = normalized;
+            return;
+        }
+
+        string canonicalKey = DeviceMonitorService.CanonicalDeviceKey(device);
+        var updated = _settings.Clone();
+        updated.SetDeviceAlias(canonicalKey, normalized);
+        ApplySettings(updated, persist: true);
+    }
+
+    private void OnDeviceAliasChangeRequested(object? sender, DeviceAliasChangedEventArgs e)
+    {
+        SetDeviceAlias(e.Device, e.NewAlias);
+    }
+
     public bool OpenDeviceDetailByIndex(int index)
     {
         var source = PreviewToggle.IsChecked == true ? _previewDevices : _monitor.Devices;
@@ -902,7 +945,7 @@ public partial class MainWindow : Window
                 ? unmuted[0].DisplayName
                 : string.Join(" & ", unmuted.Select(s => s.DisplayName));
 
-            CompanionBannerTitleText.Text = $"{device.Name} detected — {appNames} may show duplicate battery alerts";
+            CompanionBannerTitleText.Text = $"{device.DisplayName} detected — {appNames} may show duplicate battery alerts";
             CompanionBannerSubtitleText.Text = "Disable notifications from other apps so only Show All Batteries notifies you for low battery and charging.";
             CompanionBannerMuteButton.Content = unmuted.Count == 1
                 ? $"Mute {unmuted[0].DisplayName}"
@@ -915,6 +958,17 @@ public partial class MainWindow : Window
         _bannerDevice = null;
         _bannerUnmutedSources = Array.Empty<CompanionAppAlertSource>();
         CompanionAlertBanner.Visibility = Visibility.Collapsed;
+    }
+
+    private void RefreshCompanionBannerTitle()
+    {
+        if (_bannerDevice == null || _bannerUnmutedSources.Count == 0 || CompanionAlertBanner.Visibility != Visibility.Visible)
+            return;
+
+        string appNames = _bannerUnmutedSources.Count == 1
+            ? _bannerUnmutedSources[0].DisplayName
+            : string.Join(" & ", _bannerUnmutedSources.Select(s => s.DisplayName));
+        CompanionBannerTitleText.Text = $"{_bannerDevice.DisplayName} detected — {appNames} may show duplicate battery alerts";
     }
 
     private void CompanionBannerMuteButton_Click(object sender, RoutedEventArgs e)
@@ -1241,17 +1295,24 @@ public partial class MainWindow : Window
             onExit: ExitApplication);
     }
 
-    private void UpdateTrayTooltip()
+    internal string CurrentTrayTooltip => FormatTrayTooltip(_monitor.Devices);
+
+    internal static string FormatTrayTooltip(IEnumerable<DeviceInfo> devices)
     {
-        if (_trayIcon == null) return;
-        var summary = _monitor.Devices
+        var summary = devices
             .Where(d => d.IsConnectedOrCharging && d.HasBatteryReading)
             .Take(3)
-            .Select(d => $"{ShortName(d.Name)}: {d.BatteryPercent}%{(d.IsChargingState ? "⚡" : "")}");
+            .Select(d => $"{ShortDisplayName(d)}: {d.BatteryPercent}%{(d.IsChargingState ? "⚡" : "")}");
 
         string tip = string.Join(" | ", summary);
         if (string.IsNullOrWhiteSpace(tip)) tip = "Show All Batteries";
-        _trayIcon.Text = tip.Length > 63 ? tip[..63] : tip;
+        return tip.Length > 63 ? tip[..63] : tip;
+    }
+
+    private void UpdateTrayTooltip()
+    {
+        if (_trayIcon == null) return;
+        _trayIcon.Text = FormatTrayTooltip(_monitor.Devices);
     }
 
     private void UpdateDynamicTrayIcon()
@@ -1277,6 +1338,16 @@ public partial class MainWindow : Window
         {
             DestroyIcon(oldHandle);
         }
+    }
+
+    private static string ShortDisplayName(DeviceInfo device)
+    {
+        if (device.HasCustomAlias)
+        {
+            string alias = device.CustomAlias!;
+            return alias.Length > 14 ? $"{alias[..13]}…" : alias;
+        }
+        return ShortName(device.Name);
     }
 
     private static string ShortName(string name)

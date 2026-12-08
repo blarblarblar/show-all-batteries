@@ -43,6 +43,12 @@ public partial class LowBatteryNoticeWindow : Window
 
     public string DeviceCanonicalKey { get; }
     public LowBatteryAlert Alert => _alert;
+    public string DisplayedDeviceName => DeviceNameText.Text;
+
+    public void RefreshDeviceName()
+    {
+        DeviceNameText.Text = _alert.Device.DisplayName;
+    }
 
     public LowBatteryNoticeWindow(
         LowBatteryAlert alert,
@@ -88,7 +94,7 @@ public partial class LowBatteryNoticeWindow : Window
         bool isFullCharge = alert.Severity == LowBatteryAlertSeverity.FullCharge;
         bool isCritical = alert.Severity == LowBatteryAlertSeverity.Critical;
 
-        DeviceNameText.Text = alert.Device.Name;
+        DeviceNameText.Text = alert.Device.DisplayName;
         PercentText.Text = $"{alert.BatteryPercent}%";
 
         var imgSource = ImageConverter.Convert(

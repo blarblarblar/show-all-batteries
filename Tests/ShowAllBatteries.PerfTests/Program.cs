@@ -93,16 +93,17 @@ internal static class Program
         RunTest(results, "10. Companion App Alert Detection, 1-Click Mute & New-Device Banner", TestCompanionAppAlertSilencing);
         RunTest(results, "11. AirPods Pro 3 BLE Multi-Component (L/R/Case) & Hardware Identity", TestAirPodsPro3MultiComponent);
         RunTest(results, "12. Sleep/Wake Coalescing, Zero Steady-State Overhead & Sleep-Gap History", TestSleepWakeCoalescingAndHistoryContinuity);
+        RunTest(results, "13. Custom Device Aliases Persistence, UI Propagation & Hardware Isolation", TestCustomDeviceAliases);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "13. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "14. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "14. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "15. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
             results.Add(new TestResult(
-                "13-14. Real Process Startup & Single-Instance",
+                "14-15. Real Process Startup & Single-Instance",
                 false,
                 "App executable not found",
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
@@ -1122,6 +1123,305 @@ internal static class Program
         }
         finally
         {
+            try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
+        }
+    }
+
+    private static string TestCustomDeviceAliases()
+    {
+        // 1. Verify alias normalization (trimming, whitespace collapse, blank clearing, max-length clamping, case-insensitive keys)
+        Assert(AppSettings.NormalizeAlias(null) == null, "Null alias should normalize to null");
+        Assert(AppSettings.NormalizeAlias("   \t\r\n  ") == null, "Whitespace-only alias should normalize to null");
+        Assert(AppSettings.NormalizeAlias("  Desk\t\r\n  MX   Master  ") == "Desk MX Master",
+            $"Unexpected whitespace normalization: '{AppSettings.NormalizeAlias("  Desk\t\r\n  MX   Master  ")}'");
+        string overlyLong = new string('A', AppSettings.MaxDeviceAliasLength + 25);
+        string? clamped = AppSettings.NormalizeAlias(overlyLong);
+        Assert(clamped != null && clamped.Length == AppSettings.MaxDeviceAliasLength,
+            $"Expected alias clamped to {AppSettings.MaxDeviceAliasLength} chars, got {clamped?.Length ?? 0}");
+
+        string tempSettingsPath = Path.Combine(Path.GetTempPath(), $"sab_aliases_settings_{Guid.NewGuid():N}.json");
+        string tempHistoryPath = Path.Combine(Path.GetTempPath(), $"sab_aliases_history_{Guid.NewGuid():N}.json");
+        try
+        {
+            var settingsSvc = new SettingsService(tempSettingsPath);
+            var companionBackend = new SimulatedCompanionBackend("Logi Options+");
+            var companionSvc = new CompanionAlertService(companionBackend);
+
+            // Round-trip case-insensitive key normalization check
+            var seedSettings = AppSettings.CreateDefaults();
+            seedSettings.CustomDeviceAliases["  LOGI_MX_MASTER_4  "] = "  Initial   Alias ";
+            seedSettings.CustomDeviceAliases["empty_key"] = "   ";
+            Assert(settingsSvc.Save(seedSettings), "Failed to save initial alias settings");
+            var loadedSeed = settingsSvc.Load();
+            Assert(loadedSeed.CustomDeviceAliases.Count == 1
+                   && loadedSeed.GetDeviceAlias("logi_mx_master_4") == "Initial Alias",
+                "Expected case-insensitive normalized alias round-trip with blank entry stripped");
+
+            // Reset to clean settings before live UI workflow
+            var cleanSettings = AppSettings.CreateDefaults();
+            Assert(settingsSvc.Save(cleanSettings), "Failed to reset temp settings");
+
+            var mx4 = new DeviceInfo
+            {
+                Id = "logi:bolt:mx4_alias_test",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 75,
+                IsCharging = false,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4"
+            };
+            var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { mx4 } };
+            var t0 = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Utc);
+
+            using (var historySvc = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath))
+            using (var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true, historyService: historySvc))
+            {
+                var win = new MainWindow(
+                    monitor,
+                    autoStartMonitor: false,
+                    createTrayIcon: false,
+                    settingsService: settingsSvc,
+                    companionAlertService: companionSvc)
+                {
+                    Left = -20000,
+                    Top = -20000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false
+                };
+
+                try
+                {
+                    win.Show();
+                    monitor.RefreshNowAsync(t0).GetAwaiter().GetResult();
+                    mx4.BatteryPercent = 70;
+                    monitor.RefreshNowAsync(t0.AddHours(1)).GetAwaiter().GetResult();
+                    PumpWpfLayout(win);
+
+                    var liveDev = monitor.Devices[0];
+                    string canonicalKeyBefore = DeviceMonitorService.CanonicalDeviceKey(liveDev);
+                    Assert(canonicalKeyBefore == "logi_mx_master_4", $"Expected canonical key 'logi_mx_master_4', got '{canonicalKeyBefore}'");
+                    Assert(!liveDev.HasCustomAlias && liveDev.DisplayName == "MX Master 4", "Device should start without custom alias");
+
+                    // 2. Rename inline via DeviceDetailView (Dark + Light theme exercise while editing)
+                    win.OpenDeviceDetail(liveDev);
+                    PumpWpfLayout(win);
+                    Assert(win.DetailView != null, "DetailView should be created");
+
+                    win.DetailView!.BeginAliasEdit();
+                    PumpWpfLayout(win);
+                    Assert(win.DetailView.IsEditingAlias, "DetailView should enter inline edit mode");
+
+                    // Verify switching Fluent Light & Dark while inline editor is open works cleanly
+                    ThemeManager.SetPreference(AppThemePreference.Light);
+                    PumpWpfLayout(win);
+                    ThemeManager.SetPreference(AppThemePreference.Dark);
+                    PumpWpfLayout(win);
+
+                    win.DetailView.SaveAliasEdit("  Desk   MX Master \r\n");
+                    PumpWpfLayout(win);
+
+                    Assert(!win.DetailView.IsEditingAlias, "DetailView should exit inline edit mode after Save");
+                    Assert(liveDev.HasCustomAlias
+                           && liveDev.CustomAlias == "Desk MX Master"
+                           && liveDev.DisplayName == "Desk MX Master"
+                           && liveDev.Name == "MX Master 4"
+                           && liveDev.HardwareName == "MX Master 4",
+                        $"Unexpected alias/hardware state: Display='{liveDev.DisplayName}', Hardware='{liveDev.HardwareName}'");
+
+                    // 3. Verify propagation across ALL UI surfaces:
+                    // (a) DeviceDetailView title, breadcrumb, and subtle default-hardware subtitle
+                    Assert(win.DetailView.DisplayedTitleText == "Desk MX Master"
+                           && win.DetailView.BreadcrumbTitleText == "Desk MX Master"
+                           && win.DetailView.IsAliasSubtitleVisible,
+                        $"DetailView mismatch: title='{win.DetailView.DisplayedTitleText}', crumb='{win.DetailView.BreadcrumbTitleText}', subtitleVis={win.DetailView.IsAliasSubtitleVisible}");
+
+                    // (b) Sidebar NavDeviceItemControl
+                    var navItems = FindVisualChildren<NavDeviceItemControl>(win.NavDevicesListControl);
+                    Assert(navItems.Count == 1 && navItems[0].DisplayedNameText == "Desk MX Master",
+                        $"Sidebar nav item did not propagate alias: '{navItems.FirstOrDefault()?.DisplayedNameText}'");
+
+                    // (c) Dashboard DeviceCardControl
+                    win.NavigateBackToAllDevices();
+                    PumpWpfLayout(win);
+                    var cards = FindVisualChildren<DeviceCardControl>(win.DevicesListControl);
+                    Assert(cards.Count == 1 && cards[0].DisplayedNameText == "Desk MX Master",
+                        $"Dashboard card did not propagate alias: '{cards.FirstOrDefault()?.DisplayedNameText}'");
+
+                    // (d) Quick-Glance TrayFlyoutWindow
+                    var flyout = new TrayFlyoutWindow(
+                        monitor.Devices,
+                        onSelectDevice: _ => { },
+                        onOpenDashboard: () => { },
+                        onOpenSettings: () => { },
+                        onRefresh: () => Task.CompletedTask)
+                    {
+                        Left = -20000,
+                        Top = -20000
+                    };
+                    try
+                    {
+                        flyout.Show();
+                        PumpWpfLayout(flyout);
+                        var flyoutTexts = FindVisualChildren<System.Windows.Controls.TextBlock>(flyout).Select(t => t.Text).ToList();
+                        Assert(flyoutTexts.Contains("Desk MX Master"),
+                            $"TrayFlyoutWindow did not display custom alias; found texts: {string.Join(", ", flyoutTexts)}");
+                    }
+                    finally
+                    {
+                        flyout.Detach();
+                        flyout.Close();
+                    }
+
+                    // (e) System Tray Tooltip
+                    string trayTip = win.CurrentTrayTooltip;
+                    Assert(trayTip.Contains("Desk MX Master: 70%", StringComparison.Ordinal),
+                        $"Tray tooltip did not surface custom alias: '{trayTip}'");
+
+                    // (f) Low-Battery & Full-Charge Notices
+                    var gentleNotice = win.ShowSampleNotice(
+                        new LowBatteryAlert(liveDev, 18, LowBatteryAlertSeverity.Gentle, t0.AddHours(1)),
+                        playSound: false);
+                    var fullNotice = win.ShowSampleNotice(
+                        new LowBatteryAlert(liveDev, 100, LowBatteryAlertSeverity.FullCharge, t0.AddHours(1), ThresholdPercent: 100),
+                        playSound: false);
+                    try
+                    {
+                        Assert(gentleNotice != null && gentleNotice.DisplayedDeviceName == "Desk MX Master"
+                               && gentleNotice.DeviceCanonicalKey == "logi_mx_master_4",
+                            $"Gentle notice did not surface alias or preserve canonical key: '{gentleNotice?.DisplayedDeviceName}' / '{gentleNotice?.DeviceCanonicalKey}'");
+                        Assert(fullNotice != null && fullNotice.DisplayedDeviceName == "Desk MX Master"
+                               && fullNotice.DeviceCanonicalKey == "logi_mx_master_4",
+                            $"Full-charge notice did not surface alias or preserve canonical key: '{fullNotice?.DisplayedDeviceName}' / '{fullNotice?.DeviceCanonicalKey}'");
+                    }
+                    finally
+                    {
+                        win.CloseAllNotices();
+                    }
+
+                    // 4. Verify alias survives subsequent hardware polls & underlying identity services NEVER break
+                    mx4.BatteryPercent = 65;
+                    monitor.RefreshNowAsync(t0.AddHours(2)).GetAwaiter().GetResult();
+                    PumpWpfLayout(win);
+
+                    Assert(liveDev.DisplayName == "Desk MX Master" && liveDev.HardwareName == "MX Master 4",
+                        "Custom alias must persist across subsequent hardware polls");
+                    Assert(DeviceMonitorService.CanonicalDeviceKey(liveDev) == "logi_mx_master_4",
+                        "Canonical device key must remain anchored to hardware identity after rename");
+
+                    string resolvedIcon = DeviceIconResolver.ResolveIconKey(liveDev.HardwareName, liveDev.Brand, liveDev.Category);
+                    Assert(!resolvedIcon.StartsWith("generic", StringComparison.OrdinalIgnoreCase),
+                        $"Icon resolution degraded after alias: '{resolvedIcon}'");
+
+                    // Even if brand were empty, CompanionAlertService still detects Logi Options+ from HardwareName ("MX Master 4")
+                    var brandlessAliasedProbe = new DeviceInfo
+                    {
+                        Id = liveDev.Id,
+                        Name = liveDev.HardwareName,
+                        CustomAlias = "Travel Pointer",
+                        Brand = string.Empty,
+                        Category = DeviceCategory.Mouse,
+                        ConnectionType = ConnectionType.Bluetooth
+                    };
+                    var companionDetected = companionSvc.DetectForDevice(brandlessAliasedProbe);
+                    Assert(companionDetected.Any(s => s.DisplayName == "Logi Options+"),
+                        "CompanionAlertService failed to detect Logi Options+ on renamed device");
+
+                    // BatteryHistoryService must keep recording into the exact same canonical history key (3 continuous samples)
+                    var samples = historySvc.GetSamples(liveDev, BatteryHistoryRange.Hours24, t0.AddHours(2));
+                    Assert(samples.Count == 3 && samples[0].Percent == 75 && samples[1].Percent == 70 && samples[2].Percent == 65,
+                        $"Expected 3 continuous history samples across rename (75->70->65), got {samples.Count}");
+
+                    // Confirm persisted in settings.json under canonical hardware key
+                    var persisted = settingsSvc.Load();
+                    Assert(persisted.GetDeviceAlias("logi_mx_master_4") == "Desk MX Master",
+                        $"Expected persisted alias 'Desk MX Master' in settings.json, got '{persisted.GetDeviceAlias("logi_mx_master_4")}'");
+                }
+                finally
+                {
+                    win.CloseForTest();
+                }
+            }
+
+            // 5. Fresh startup reload from settings.json + One-Click Reset + Preview Mode isolation
+            using (var monitorReloaded = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true))
+            {
+                var winReloaded = new MainWindow(
+                    monitorReloaded,
+                    autoStartMonitor: false,
+                    createTrayIcon: false,
+                    settingsService: settingsSvc)
+                {
+                    Left = -20000,
+                    Top = -20000,
+                    ShowActivated = false,
+                    ShowInTaskbar = false
+                };
+
+                try
+                {
+                    winReloaded.Show();
+                    monitorReloaded.RefreshNowAsync(t0.AddHours(3)).GetAwaiter().GetResult();
+                    PumpWpfLayout(winReloaded);
+
+                    var reloadedDev = monitorReloaded.Devices[0];
+                    Assert(reloadedDev.DisplayName == "Desk MX Master" && reloadedDev.HasCustomAlias,
+                        $"Expected reloaded window to restore alias 'Desk MX Master', got '{reloadedDev.DisplayName}'");
+
+                    // One-click Reset to default via DeviceDetailView
+                    winReloaded.OpenDeviceDetail(reloadedDev);
+                    PumpWpfLayout(winReloaded);
+                    winReloaded.DetailView!.ResetAliasToDefault();
+                    PumpWpfLayout(winReloaded);
+
+                    Assert(!reloadedDev.HasCustomAlias
+                           && reloadedDev.DisplayName == "MX Master 4"
+                           && !winReloaded.DetailView.IsAliasSubtitleVisible
+                           && winReloaded.DetailView.DisplayedTitleText == "MX Master 4",
+                        $"One-click reset failed: Display='{reloadedDev.DisplayName}', HasAlias={reloadedDev.HasCustomAlias}");
+
+                    Assert(winReloaded.CurrentTrayTooltip.Contains("MX4: 65%", StringComparison.Ordinal),
+                        $"Tray tooltip did not revert to hardware short name after reset: '{winReloaded.CurrentTrayTooltip}'");
+
+                    var afterReset = settingsSvc.Load();
+                    Assert(afterReset.CustomDeviceAliases.Count == 0,
+                        $"Expected empty CustomDeviceAliases after reset, found {afterReset.CustomDeviceAliases.Count}");
+
+                    // Preview Mode rename must work live in-memory without writing preview keys to settings.json
+                    winReloaded.SetPreviewMode(true);
+                    PumpWpfLayout(winReloaded);
+                    Assert(winReloaded.OpenDeviceDetailByIndex(0), "Failed to open Preview Mode device 0");
+                    PumpWpfLayout(winReloaded);
+
+                    winReloaded.DetailView!.BeginAliasEdit();
+                    winReloaded.DetailView.SaveAliasEdit("Preview Desk Mouse");
+                    PumpWpfLayout(winReloaded);
+
+                    Assert(winReloaded.SelectedDevice != null
+                           && winReloaded.SelectedDevice.DisplayName == "Preview Desk Mouse"
+                           && winReloaded.SelectedDevice.HardwareName == "MX Master 4"
+                           && winReloaded.DetailView.DisplayedTitleText == "Preview Desk Mouse",
+                        "Preview Mode inline rename did not update in-memory preview device");
+
+                    var afterPreview = settingsSvc.Load();
+                    Assert(afterPreview.CustomDeviceAliases.Count == 0,
+                        "Preview Mode rename must NOT persist preview keys into settings.json");
+                }
+                finally
+                {
+                    winReloaded.CloseForTest();
+                }
+            }
+
+            return "Alias normalization/persistence OK, 6 UI surfaces propagated (Detail/Card/Nav/Flyout/Tooltip/Notices), icon/companion/history hardware keys preserved, reset & Preview isolation OK";
+        }
+        finally
+        {
+            ThemeManager.SetPreference(AppThemePreference.System);
+            try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }
             try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
         }
     }
