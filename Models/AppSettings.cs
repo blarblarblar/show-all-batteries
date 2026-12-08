@@ -42,10 +42,10 @@ public sealed class AppSettings
     public bool InlineBatteryStripEnabled { get; set; } = false;
 
     /// <summary>
-    /// Inline battery strip vertical placement: "InsideMenuBar" (default — vertically centered inside a
-    /// detected top menu bar) or "BelowMenuBar" (compact floating pill directly below the top bar / work area edge).
+    /// Inline battery strip vertical placement: "BelowMenuBar" (default — compact frosted Acrylic pill
+    /// docked cleanly below the top menu bar / work-area edge with zero Z-order or Notch/Bubble collisions).
     /// </summary>
-    public string InlineStripPlacement { get; set; } = StripPlacementInsideMenuBar;
+    public string InlineStripPlacement { get; set; } = StripPlacementBelowMenuBar;
 
     /// <summary>
     /// Left-click action for the inline battery percentage strip: "ToggleFlyout" (default) or "OpenDashboard".
@@ -247,9 +247,9 @@ public sealed class AppSettings
         else
             TrayIconStyle = TrayStyleRetroCells;
 
-        InlineStripPlacement = string.Equals(InlineStripPlacement, StripPlacementBelowMenuBar, StringComparison.OrdinalIgnoreCase)
-            ? StripPlacementBelowMenuBar
-            : StripPlacementInsideMenuBar;
+        // Always normalize to BelowMenuBar so the strip sits cleanly in WorkArea without fighting Muelle's
+        // HWND_TOPMOST ticks or colliding with Notch/Bubble/Media/AI Usage islands.
+        InlineStripPlacement = StripPlacementBelowMenuBar;
 
         InlineStripClickAction = string.Equals(InlineStripClickAction, StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase)
             ? StripClickOpenDashboard

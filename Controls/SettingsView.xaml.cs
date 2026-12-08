@@ -63,14 +63,6 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             ApplyTrayHostRestrictions();
 
             InlineBatteryStripToggle.IsChecked = _currentSettings.InlineBatteryStripEnabled;
-            StripPlacementInsideRadio.IsChecked = !string.Equals(
-                _currentSettings.InlineStripPlacement,
-                AppSettings.StripPlacementBelowMenuBar,
-                StringComparison.OrdinalIgnoreCase);
-            StripPlacementBelowRadio.IsChecked = string.Equals(
-                _currentSettings.InlineStripPlacement,
-                AppSettings.StripPlacementBelowMenuBar,
-                StringComparison.OrdinalIgnoreCase);
             StripClickFlyoutRadio.IsChecked = !string.Equals(
                 _currentSettings.InlineStripClickAction,
                 AppSettings.StripClickOpenDashboard,
@@ -198,7 +190,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         if (_isLoading || !IsLoaded) return;
 
         UpdateSubSectionStates();
-        ReadUiIntoSettings(includeTrayStyle: !_isRestrictedTrayHost);
+        ReadUiIntoSettings();
         EmitSettingsChanged("Saved");
     }
 
@@ -236,9 +228,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         }
 
         _currentSettings.InlineBatteryStripEnabled = InlineBatteryStripToggle.IsChecked == true;
-        _currentSettings.InlineStripPlacement = StripPlacementBelowRadio.IsChecked == true
-            ? AppSettings.StripPlacementBelowMenuBar
-            : AppSettings.StripPlacementInsideMenuBar;
+        _currentSettings.InlineStripPlacement = AppSettings.StripPlacementBelowMenuBar;
         _currentSettings.InlineStripClickAction = StripClickDashboardRadio.IsChecked == true
             ? AppSettings.StripClickOpenDashboard
             : AppSettings.StripClickToggleFlyout;
@@ -282,45 +272,33 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
     private void ApplyTrayHostRestrictions()
     {
+        // All 4 styles + Dynamic Tray Icon work live on both standard Windows 11 and proxy hosts like Muelle
+        // (via NotifyIconSnapshotSync). Keep every card enabled and show a concise info banner on proxy hosts.
+        DynamicTrayIconRow.IsEnabled = true;
+        DynamicTrayIconRow.Opacity = 1.0;
+
+        TrayStyleRetroCellsRadio.IsEnabled = true;
+        TrayStyleFluentSpectrumRadio.IsEnabled = true;
+        TrayStyleMonochromeCellsRadio.IsEnabled = true;
+        TrayStyleClassicRainbowRadio.IsEnabled = true;
+
         if (_isRestrictedTrayHost)
         {
-            DynamicTrayIconRow.IsEnabled = false;
-            DynamicTrayIconRow.Opacity = 0.48;
-
-            TrayStyleRetroCellsRadio.IsEnabled = false;
-            TrayStyleFluentSpectrumRadio.IsEnabled = false;
-            TrayStyleMonochromeCellsRadio.IsEnabled = true;
-            TrayStyleClassicRainbowRadio.IsEnabled = true;
-
             string hostLabel = string.IsNullOrWhiteSpace(_detectedHostName)
                 ? "Your active menu bar"
                 : _detectedHostName;
             RestrictedTrayNoticeText.Text =
-                $"{hostLabel} uses static tray icons and does not display live dynamic icons or hover tooltips. " +
-                "Dynamic styles are disabled here — using static Monochrome Cells (or switch to Classic Rainbow), " +
-                "and enable the Glanceable Inline Battery Strip below for live at-a-glance percentages.";
+                $"{hostLabel} detected: Live tray icon sync is active — all 4 styles update live and adapt automatically " +
+                $"to your menu bar's Light/Dark theme. Hover tooltips aren't displayed by {hostLabel}; click the tray icon " +
+                "for the flyout or enable the Inline Battery Strip below.";
             RestrictedTrayNoticeBorder.Visibility = Visibility.Visible;
-
-            var effectiveStyle = TrayIconRenderer.ResolveEffectiveStyle(
-                TrayIconRenderer.ParseStyle(_currentSettings.TrayIconStyle),
-                isRestrictedTrayHost: true);
-            SelectTrayStyleRadio(effectiveStyle == TrayIconStyleKind.ClassicRainbow
-                ? AppSettings.TrayStyleClassicRainbow
-                : AppSettings.TrayStyleMonochromeCells);
         }
         else
         {
-            DynamicTrayIconRow.IsEnabled = true;
-            DynamicTrayIconRow.Opacity = 1.0;
-
-            TrayStyleRetroCellsRadio.IsEnabled = true;
-            TrayStyleFluentSpectrumRadio.IsEnabled = true;
-            TrayStyleMonochromeCellsRadio.IsEnabled = true;
-            TrayStyleClassicRainbowRadio.IsEnabled = true;
             RestrictedTrayNoticeBorder.Visibility = Visibility.Collapsed;
-
-            SelectTrayStyleRadio(_currentSettings.TrayIconStyle);
         }
+
+        SelectTrayStyleRadio(_currentSettings.TrayIconStyle);
     }
 
     private void EmitSettingsChanged(string statusMessage)
@@ -354,12 +332,13 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     private void UpdateThemeSubtitle()
     {
         string active = ThemeManager.IsLightTheme ? "Light" : "Dark";
-        ThemeSubtitleText.Text = _currentSettings.ThemeMode switch
+        string baseText = _currentSettings.ThemeMode switch
         {
             "Light" => "Always use Windows 11 Fluent Light with Acrylic backdrop",
             "Dark" => "Always use Windows 11 Fluent Dark with Acrylic backdrop",
             _ => $"Follows Windows system preference (currently {active}) with Acrylic backdrop"
         };
+        ThemeSubtitleText.Text = $"{baseText} · The tray icon always follows your taskbar/menu-bar Light/Dark theme.";
     }
 
     private static void SelectRadioByTag(RadioButton[] radios, int value, RadioButton fallback)

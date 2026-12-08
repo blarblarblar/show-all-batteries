@@ -501,7 +501,7 @@
                                                FontWeight="SemiBold"
                                                Foreground="{DynamicResource TextPrimaryBrush}"
                                                HorizontalAlignment="Center" />
-                                    <TextBlock Text="Static Light/Dark bar"
+                                    <TextBlock Text="Auto Light/Dark · macOS"
                                                FontFamily="Segoe UI Variable Text, Segoe UI"
                                                FontSize="10.5"
                                                Foreground="{DynamicResource TextSecondaryBrush}"
@@ -580,7 +580,7 @@
                                            FontSize="13.5"
                                            FontWeight="Medium"
                                            Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock Text="Display compact live battery percentages directly inside your top menu bar (or tucked below it) — drag horizontally to position and click to open the flyout"
+                                <TextBlock Text="Display a compact Fluent Acrylic battery strip directly below your top menu bar (or top-right of the desktop) — zero overlap with menu bar widgets; drag horizontally to reposition and click to open the flyout"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="12"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
@@ -595,28 +595,27 @@
                         </Grid>
 
                         <StackPanel x:Name="InlineStripOptionsPanel" Margin="0,14,0,0">
-                            <!-- Strip Placement -->
+                            <!-- Strip Position -->
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
                                 <TextBlock Grid.Column="0"
-                                           Text="Strip Placement"
+                                           Text="Strip Position (docked below top menu bar · drag horizontally to adjust)"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="12.5"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
+                                           TextWrapping="Wrap"
+                                           Margin="0,0,16,0"
                                            VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
-                                    <RadioButton x:Name="StripPlacementInsideRadio" GroupName="InlineStripPlacement" Content="Inside Menu Bar" Tag="InsideMenuBar" Style="{StaticResource PillChoiceRadio}" Checked="SettingControl_Changed" />
-                                    <RadioButton x:Name="StripPlacementBelowRadio" GroupName="InlineStripPlacement" Content="Below Menu Bar" Tag="BelowMenuBar" Style="{StaticResource PillChoiceRadio}" Checked="SettingControl_Changed" />
-                                    <Button x:Name="ResetStripPositionButton"
-                                            Content="Reset Position"
-                                            Style="{StaticResource HeaderActionButton}"
-                                            Padding="10,4"
-                                            FontSize="11.5"
-                                            Click="ResetStripPositionButton_Click" />
-                                </StackPanel>
+                                <Button x:Name="ResetStripPositionButton"
+                                        Grid.Column="1"
+                                        Content="Reset Position"
+                                        Style="{StaticResource HeaderActionButton}"
+                                        Padding="10,4"
+                                        FontSize="11.5"
+                                        Click="ResetStripPositionButton_Click" />
                             </Grid>
 
                             <!-- Strip Click Action -->

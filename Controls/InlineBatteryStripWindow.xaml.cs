@@ -30,7 +30,7 @@ public partial class InlineBatteryStripWindow : Window
 {
     private const int MaxDisplayedDevices = 6;
     private const double DragThresholdDip = 4.0;
-    private const double StripHeightDip = 24.0;
+    private const double StripHeightDip = 26.0;
 
     private const int GWL_STYLE = -16;
     private const int GWL_EXSTYLE = -20;
@@ -41,14 +41,8 @@ public partial class InlineBatteryStripWindow : Window
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
-    private const int DWMWCP_ROUNDSMALL = 3;
+    private const int DWMWCP_ROUND = 2;
     private const int DWMSBT_NONE = 1;
-    private const int DWMSBT_TRANSIENTWINDOW_ACRYLIC = 3;
-
-    private static readonly IntPtr HWND_TOPMOST = new(-1);
-    private const uint SWP_NOSIZE = 0x0001;
-    private const uint SWP_NOMOVE = 0x0002;
-    private const uint SWP_NOACTIVATE = 0x0010;
 
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
@@ -72,9 +66,6 @@ public partial class InlineBatteryStripWindow : Window
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-
     [DllImport("user32.dll")]
     private static extern IntPtr SetWinEventHook(
         uint eventMin,
@@ -88,25 +79,22 @@ public partial class InlineBatteryStripWindow : Window
     [DllImport("user32.dll")]
     private static extern bool UnhookWinEvent(IntPtr hWinEventHook);
 
-    // Pre-frozen palettes for Light & Dark menu bars (zero per-render brush allocations)
-    private static readonly SolidColorBrush LightInsideBg = Freeze(new SolidColorBrush(Color.FromArgb(0x12, 0x00, 0x00, 0x00)));
-    private static readonly SolidColorBrush LightInsideBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0x20, 0x00, 0x00, 0x00)));
-    private static readonly SolidColorBrush LightInsideBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0x00, 0x00, 0x00)));
-    private static readonly SolidColorBrush LightBelowBg = Freeze(new SolidColorBrush(Color.FromArgb(0xEB, 0xFC, 0xFD, 0xFE)));
-    private static readonly SolidColorBrush LightBelowBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0xF6, 0xFF, 0xFF, 0xFF)));
-    private static readonly SolidColorBrush LightBelowBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x24, 0x00, 0x00, 0x00)));
+    // Pre-frozen palettes for Light & Dark translucent Fluent pill (zero per-render brush allocations;
+    // uses lightweight DWM glass composition instead of continuous Acrylic re-blur behind an always-on-top HUD)
+    private static readonly SolidColorBrush LightPillBg = Freeze(new SolidColorBrush(Color.FromArgb(0xEB, 0xFC, 0xFD, 0xFE)));
+    private static readonly SolidColorBrush LightPillBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0xF6, 0xFF, 0xFF, 0xFF)));
+    private static readonly SolidColorBrush LightPillSolidBg = Freeze(new SolidColorBrush(Color.FromArgb(0xF8, 0xF5, 0xF7, 0xFA)));
+    private static readonly SolidColorBrush LightPillBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x2A, 0x00, 0x00, 0x00)));
     private static readonly SolidColorBrush LightInk = Freeze(new SolidColorBrush(Color.FromRgb(0x18, 0x1A, 0x1F)));
     private static readonly SolidColorBrush LightMutedInk = Freeze(new SolidColorBrush(Color.FromRgb(0x57, 0x60, 0x71)));
     private static readonly SolidColorBrush LightChargingInk = Freeze(new SolidColorBrush(Color.FromRgb(0x0B, 0x87, 0x62)));
     private static readonly SolidColorBrush LightLowInk = Freeze(new SolidColorBrush(Color.FromRgb(0xC2, 0x6A, 0x00)));
     private static readonly SolidColorBrush LightCriticalInk = Freeze(new SolidColorBrush(Color.FromRgb(0xC4, 0x2B, 0x1C)));
 
-    private static readonly SolidColorBrush DarkInsideBg = Freeze(new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF)));
-    private static readonly SolidColorBrush DarkInsideBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)));
-    private static readonly SolidColorBrush DarkInsideBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x20, 0xFF, 0xFF, 0xFF)));
-    private static readonly SolidColorBrush DarkBelowBg = Freeze(new SolidColorBrush(Color.FromArgb(0xE8, 0x1E, 0x21, 0x2A)));
-    private static readonly SolidColorBrush DarkBelowBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0xF4, 0x28, 0x2C, 0x38)));
-    private static readonly SolidColorBrush DarkBelowBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF)));
+    private static readonly SolidColorBrush DarkPillBg = Freeze(new SolidColorBrush(Color.FromArgb(0xE8, 0x1D, 0x20, 0x28)));
+    private static readonly SolidColorBrush DarkPillBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0xF4, 0x26, 0x2A, 0x35)));
+    private static readonly SolidColorBrush DarkPillSolidBg = Freeze(new SolidColorBrush(Color.FromArgb(0xF8, 0x1E, 0x21, 0x2A)));
+    private static readonly SolidColorBrush DarkPillBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)));
     private static readonly SolidColorBrush DarkInk = Freeze(new SolidColorBrush(Color.FromRgb(0xF3, 0xF6, 0xFC)));
     private static readonly SolidColorBrush DarkMutedInk = Freeze(new SolidColorBrush(Color.FromRgb(0xA0, 0xAA, 0xBF)));
     private static readonly SolidColorBrush DarkChargingInk = Freeze(new SolidColorBrush(Color.FromRgb(0x5E, 0xEA, 0xD4)));
@@ -146,7 +134,7 @@ public partial class InlineBatteryStripWindow : Window
     private TextBlock? _emptyChipText;
     private TextBlock? _overflowText;
 
-    private string _placementMode = AppSettings.StripPlacementInsideMenuBar;
+    private string _placementMode = AppSettings.StripPlacementBelowMenuBar;
     private bool _autoHideInFullscreen = true;
     private double? _persistedRightOffsetDip;
     private bool _isHiddenByFullscreen;
@@ -155,7 +143,7 @@ public partial class InlineBatteryStripWindow : Window
     private bool _dragMoved;
     private double _dragStartScreenX;
     private double _dragStartWindowLeft;
-    private bool _isInsideMenuBar = true;
+    private bool _isInsideMenuBar;
     private InlineStripPlacement _lastPlacement;
     private string _lastRenderSignature = string.Empty;
     private int _renderedDeviceCount;
@@ -401,15 +389,15 @@ public partial class InlineBatteryStripWindow : Window
                 FontFamily = TabularFont,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                MinWidth = 26,
+                MinWidth = 28,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(3.5, 0, 0, 0)
+                Margin = new Thickness(4.5, 0, 0, 0)
             };
             var root = new StackPanel
             {
                 Orientation = System.Windows.Controls.Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = slotIdx == 0 ? new Thickness(0) : new Thickness(8, 0, 0, 0)
+                Margin = slotIdx == 0 ? new Thickness(0) : new Thickness(11, 0, 0, 0)
             };
             root.Children.Add(viewbox);
             root.Children.Add(percentText);
@@ -493,11 +481,6 @@ public partial class InlineBatteryStripWindow : Window
             Show();
             RepositionStrip();
         }
-
-        if (_isInsideMenuBar)
-        {
-            ReassertTopmostZOrder();
-        }
     }
 
     public void Detach()
@@ -578,37 +561,23 @@ public partial class InlineBatteryStripWindow : Window
         Dispatcher.BeginInvoke(EvaluateFullscreenVisibility);
     }
 
-    private void ReassertTopmostZOrder()
-    {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == IntPtr.Zero || !IsVisible) return;
-
-        try
-        {
-            SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        catch
-        {
-            // Best-effort Z-order assertion
-        }
-    }
-
     private void ApplyChromePalette()
     {
         bool isLightBar = ThemeManager.IsSystemTaskbarLightTheme;
-        if (_isInsideMenuBar)
+        bool useTranslucent = ThemeManager.IsTransparencyEnabled;
+        if (isLightBar)
         {
-            StripChrome.Background = isLightBar
-                ? (_isHovered ? LightInsideBgHover : LightInsideBg)
-                : (_isHovered ? DarkInsideBgHover : DarkInsideBg);
-            StripChrome.BorderBrush = isLightBar ? LightInsideBorder : DarkInsideBorder;
+            StripChrome.Background = useTranslucent
+                ? (_isHovered ? LightPillBgHover : LightPillBg)
+                : LightPillSolidBg;
+            StripChrome.BorderBrush = LightPillBorder;
         }
         else
         {
-            StripChrome.Background = isLightBar
-                ? (_isHovered ? LightBelowBgHover : LightBelowBg)
-                : (_isHovered ? DarkBelowBgHover : DarkBelowBg);
-            StripChrome.BorderBrush = isLightBar ? LightBelowBorder : DarkBelowBorder;
+            StripChrome.Background = useTranslucent
+                ? (_isHovered ? DarkPillBgHover : DarkPillBg)
+                : DarkPillSolidBg;
+            StripChrome.BorderBrush = DarkPillBorder;
         }
 
         ApplyDwmBackdrop(isLightBar);
@@ -630,14 +599,14 @@ public partial class InlineBatteryStripWindow : Window
             int darkMode = isLightBar ? 0 : 1;
             DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
 
-            int cornerPref = DWMWCP_ROUNDSMALL;
+            int cornerPref = DWMWCP_ROUND;
             DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref cornerPref, sizeof(int));
 
+            // Always use DWMSBT_NONE on a persistent always-on-top strip so DWM does not run heavy
+            // multi-pass Gaussian Acrylic blur on every background video/scroll frame (keeps tick latency ~1 ms).
             if (ThemeManager.SupportsWindows11Acrylic)
             {
-                int backdrop = (!_isInsideMenuBar && ThemeManager.IsTransparencyEnabled)
-                    ? DWMSBT_TRANSIENTWINDOW_ACRYLIC
-                    : DWMSBT_NONE;
+                int backdrop = DWMSBT_NONE;
                 DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int));
             }
         }

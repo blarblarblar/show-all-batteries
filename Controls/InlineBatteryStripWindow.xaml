@@ -30,10 +30,10 @@
     </WindowChrome.WindowChrome>
 
     <Border x:Name="StripChrome"
-            Height="24"
-            CornerRadius="4"
+            Height="26"
+            CornerRadius="6"
             BorderThickness="1"
-            Padding="8,0"
+            Padding="10,0"
             Cursor="Hand"
             ToolTip="Click to toggle battery flyout · Drag horizontally to reposition · Right-click for options">
         <StackPanel x:Name="ItemsPanel"

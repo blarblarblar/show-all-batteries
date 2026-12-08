@@ -29,7 +29,8 @@ public readonly record struct TaskbarEnvironmentSnapshot(
     string? DetectedHostName,
     bool IsNativeTaskbarVisible,
     double TopBarHeightDip,
-    Rect? NativeTaskbarRectDip);
+    Rect? NativeTaskbarRectDip,
+    int PromotedTrayIconCount = 0);
 
 public readonly record struct FlyoutPlacement(
     double Left,
@@ -55,9 +56,11 @@ public readonly record struct InlineStripPlacement(
 /// </summary>
 public sealed class TaskbarEnvironmentService
 {
-    public const double DefaultInsideMenuBarRightOffsetDip = 204.0;
     public const double DefaultBelowMenuBarRightOffsetDip = 14.0;
     public const double MinimumMenuBarHeightForDockDip = 24.0;
+
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+    private static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
 
     private const uint ABM_GETTASKBARPOS = 0x00000005;
     private const uint ABE_LEFT = 0;
@@ -108,6 +111,34 @@ public sealed class TaskbarEnvironmentService
         public RECT rcWork;
         public uint dwFlags;
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern IntPtr FindWindowW(string lpClassName, string? lpWindowName);
@@ -343,11 +374,19 @@ public sealed class TaskbarEnvironmentService
             case TaskbarEdge.Top:
             {
                 double left;
+                double top = work.Top;
                 if (anchorPointDip.HasValue)
                 {
                     // Align neatly beneath the clicked tray icon or inline strip, clamped cleanly inside WorkArea
                     double desired = anchorPointDip.Value.X - (w * 0.5);
                     left = Math.Clamp(desired, work.Left, maxLeft);
+
+                    // If opened from the below-bar Inline Battery Strip (inside WorkArea below the top bar),
+                    // drop the flyout neatly right beneath the strip so it never covers it.
+                    if (anchorPointDip.Value.Y > work.Top + 4.0 && anchorPointDip.Value.Y < work.Top + 96.0)
+                    {
+                        top = Math.Clamp(anchorPointDip.Value.Y + 4.0, work.Top, maxTop);
+                    }
                 }
                 else
                 {
@@ -356,7 +395,7 @@ public sealed class TaskbarEnvironmentService
 
                 return new FlyoutPlacement(
                     Left: left,
-                    Top: work.Top,
+                    Top: top,
                     AnchorEdge: TaskbarEdge.Top,
                     SlideHostMargin: new Thickness(14, 8, 14, 16),
                     SlideStartX: 0.0,
@@ -427,8 +466,9 @@ public sealed class TaskbarEnvironmentService
 
     /// <summary>
     /// Computes the clamped WPF placement for the glanceable Inline Battery Percentage Strip.
-    /// Defaults to vertically centered inside a detected top menu bar (e.g. Muelle's 32 DIP bar),
-    /// or cleanly below the top bar / work-area edge when configured or when no top bar is present.
+    /// Always docks cleanly inside <see cref="ScreenGeometry.WorkAreaDip"/> directly below the top
+    /// menu bar / work-area edge so third-party menu bars (Muelle Notch/Bubble/AI/Media islands &amp;
+    /// topmost Z-order refreshes) can never overlap or hide it at any resolution.
     /// </summary>
     public static InlineStripPlacement ComputeInlineStripPlacement(
         TaskbarEnvironmentSnapshot env,
@@ -437,36 +477,16 @@ public sealed class TaskbarEnvironmentService
         double stripHeight,
         double? persistedRightOffsetDip)
     {
-        bool preferInside = !string.Equals(placementMode, Models.AppSettings.StripPlacementBelowMenuBar, StringComparison.OrdinalIgnoreCase);
-        bool canDockInsideTopBar = preferInside && env.TopBarHeightDip >= MinimumMenuBarHeightForDockDip;
-
         double w = Math.Max(48.0, stripWidth);
-        double h = Math.Max(20.0, stripHeight);
+        Rect work = env.Screen.WorkAreaDip;
+        double desiredRightOffset = persistedRightOffsetDip ?? DefaultBelowMenuBarRightOffsetDip;
+        double minLeft = work.Left + 8.0;
+        double maxLeft = Math.Max(minLeft, work.Right - w - 8.0);
+        double left = Math.Clamp(work.Right - w - desiredRightOffset, minLeft, maxLeft);
+        double top = work.Top + (env.Edge == TaskbarEdge.Top ? 6.0 : 8.0);
+        double effectiveRightOffset = Math.Max(8.0, work.Right - w - left);
 
-        if (canDockInsideTopBar)
-        {
-            Rect bounds = env.Screen.MonitorBoundsDip;
-            double desiredRightOffset = persistedRightOffsetDip ?? DefaultInsideMenuBarRightOffsetDip;
-            double minLeft = bounds.Left + 8.0;
-            double maxLeft = Math.Max(minLeft, bounds.Right - w - 8.0);
-            double left = Math.Clamp(bounds.Right - w - desiredRightOffset, minLeft, maxLeft);
-            double top = bounds.Top + Math.Max(0.0, Math.Floor((env.TopBarHeightDip - h) / 2.0));
-            double effectiveRightOffset = Math.Max(8.0, bounds.Right - w - left);
-
-            return new InlineStripPlacement(left, top, IsInsideMenuBar: true, effectiveRightOffset);
-        }
-        else
-        {
-            Rect work = env.Screen.WorkAreaDip;
-            double desiredRightOffset = persistedRightOffsetDip ?? DefaultBelowMenuBarRightOffsetDip;
-            double minLeft = work.Left + 8.0;
-            double maxLeft = Math.Max(minLeft, work.Right - w - 8.0);
-            double left = Math.Clamp(work.Right - w - desiredRightOffset, minLeft, maxLeft);
-            double top = work.Top + (env.Edge == TaskbarEdge.Top ? 6.0 : 8.0);
-            double effectiveRightOffset = Math.Max(8.0, work.Right - w - left);
-
-            return new InlineStripPlacement(left, top, IsInsideMenuBar: false, effectiveRightOffset);
-        }
+        return new InlineStripPlacement(left, top, IsInsideMenuBar: false, effectiveRightOffset);
     }
 
     private static TaskbarEnvironmentSnapshot ProbeLiveEnvironment(Point? clickPointDip)
@@ -533,33 +553,56 @@ public sealed class TaskbarEnvironmentService
             DetectedHostName: hostName,
             IsNativeTaskbarVisible: isNativeVisible,
             TopBarHeightDip: topBarHeight,
-            NativeTaskbarRectDip: nativeRectDip);
+            NativeTaskbarRectDip: nativeRectDip,
+            PromotedTrayIconCount: 0);
     }
 
     private static IReadOnlyList<string> SnapshotRunningProcessNames()
     {
-        var names = new List<string>(64);
+        var names = new List<string>(8);
+        IntPtr snap = IntPtr.Zero;
         try
         {
-            foreach (var proc in Process.GetProcesses())
+            snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+            if (snap == IntPtr.Zero || snap == INVALID_HANDLE_VALUE)
+                return names;
+
+            var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+            if (Process32FirstW(snap, ref entry))
             {
-                try
+                do
                 {
-                    names.Add(proc.ProcessName);
+                    string exe = entry.szExeFile;
+                    if (!string.IsNullOrEmpty(exe))
+                    {
+                        // Fast prefix filter: only allocate strings for known alternative shell hosts
+                        if (exe.Equals("muelle.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            names.Add("muelle");
+                        }
+                        else if (exe.Equals("mydockfinder.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            names.Add("mydockfinder");
+                        }
+                        else if (exe.Equals("dock_64.exe", StringComparison.OrdinalIgnoreCase))
+                        {
+                            names.Add("dock_64");
+                        }
+                    }
                 }
-                catch
-                {
-                    // Skip inaccessible processes
-                }
-                finally
-                {
-                    proc.Dispose();
-                }
+                while (Process32NextW(snap, ref entry));
             }
         }
         catch
         {
-            // Ignore process enumeration errors
+            // Ignore process snapshot errors
+        }
+        finally
+        {
+            if (snap != IntPtr.Zero && snap != INVALID_HANDLE_VALUE)
+            {
+                CloseHandle(snap);
+            }
         }
         return names;
     }

@@ -1860,6 +1860,13 @@ internal static class Program
             Assert(flyout.LastPlacement.SlideStartY < 0 && flyout.LastPlacement.SlideStartX == 0,
                 $"Expected live flyout downward slide motion, got ({flyout.LastPlacement.SlideStartX}, {flyout.LastPlacement.SlideStartY})");
             flyout.HideFlyout(animate: false);
+
+            // Clicking the Below-Menu-Bar strip (anchor Y=64) should drop the flyout neatly beneath it (Top=68)
+            var stripClickPlace = TaskbarEnvironmentService.ComputeFlyoutPlacement(
+                new TaskbarEnvironmentSnapshot(TaskbarEdge.Top, offscreenTopScreen, true, "Muelle", false, 32, null),
+                flyoutW, flyoutH, new System.Windows.Point(-18200, 64));
+            Assert(Math.Abs(stripClickPlace.Top - 68.0) < 0.5,
+                $"Expected flyout below strip at Top=68, got {stripClickPlace.Top}");
         }
         finally
         {
@@ -1920,22 +1927,46 @@ internal static class Program
             new[] { "explorer" }, isNativeTaskbarVisible: true, win11Screen);
         Assert(!nativeRestricted, "Native visible Windows taskbar must not be flagged as restricted");
 
-        // 3. Verify ComputeState automatic fallback & zero dynamic churn in restricted mode
+        // 3. Verify ComputeState live dynamic support across all 4 styles on both Muelle and native Windows 11
         var devices = BuildSimulatedDevices(connectedCount: 3, chargingCount: 1, inactiveCount: 0);
-        var retroSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = AppSettings.TrayStyleRetroCells }.Normalize();
-        var restrictedStateDark = TrayIconRenderer.ComputeState(devices, retroSettings, isLightTaskbarOverride: false, isRestrictedTrayHost: true);
-        var restrictedStateLight = TrayIconRenderer.ComputeState(devices, retroSettings, isLightTaskbarOverride: true, isRestrictedTrayHost: true);
-        Assert(restrictedStateDark.Style == TrayIconStyleKind.MonochromeCells && !restrictedStateDark.DynamicEnabled,
-            $"Expected automatic MonochromeCells static fallback, got {restrictedStateDark}");
-        Assert(restrictedStateLight.Style == TrayIconStyleKind.MonochromeCells && restrictedStateLight.IsLightTaskbar && restrictedStateLight != restrictedStateDark,
+        var monoSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = AppSettings.TrayStyleMonochromeCells }.Normalize();
+        var restrictedMonoDark = TrayIconRenderer.ComputeState(devices, monoSettings, isLightTaskbarOverride: false, isRestrictedTrayHost: true);
+        var restrictedMonoLight = TrayIconRenderer.ComputeState(devices, monoSettings, isLightTaskbarOverride: true, isRestrictedTrayHost: true);
+        Assert(restrictedMonoDark.Style == TrayIconStyleKind.MonochromeCells && restrictedMonoDark.DynamicEnabled && restrictedMonoDark.FillBucket.HasValue,
+            $"Expected live dynamic MonochromeCells state in Muelle, got {restrictedMonoDark}");
+        Assert(restrictedMonoLight.Style == TrayIconStyleKind.MonochromeCells && restrictedMonoLight.IsLightTaskbar && restrictedMonoLight != restrictedMonoDark,
             "MonochromeCells state must flip cleanly between Light and Dark taskbar modes");
 
-        var classicSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = AppSettings.TrayStyleClassicRainbow }.Normalize();
+        var retroSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = AppSettings.TrayStyleRetroCells }.Normalize();
+        var restrictedRetro = TrayIconRenderer.ComputeState(devices, retroSettings, isLightTaskbarOverride: false, isRestrictedTrayHost: true);
+        Assert(restrictedRetro.Style == TrayIconStyleKind.RetroCells && restrictedRetro.DynamicEnabled,
+            $"RetroCells must remain live in Muelle via IconSnapshot sync, got {restrictedRetro}");
+
+        var classicSettings = new AppSettings { DynamicTrayIconEnabled = false, TrayIconStyle = AppSettings.TrayStyleClassicRainbow }.Normalize();
         var restrictedClassic = TrayIconRenderer.ComputeState(devices, classicSettings, isLightTaskbarOverride: false, isRestrictedTrayHost: true);
         Assert(restrictedClassic.Style == TrayIconStyleKind.ClassicRainbow && !restrictedClassic.DynamicEnabled,
-            $"Explicit ClassicRainbow preference should remain honored in restricted mode, got {restrictedClassic}");
+            $"Static ClassicRainbow preference should remain honored in restricted mode, got {restrictedClassic}");
 
-        // 4. Verify SettingsView 4-card gating in restricted vs standard Windows 11 environments
+        // 3b. Verify PNG snapshot encoding (for Muelle NotifyIconSettings IconSnapshot sync) & executable path normalization
+        byte[] darkMonoPng = TrayIconRenderer.RenderPngBytes(restrictedMonoDark);
+        byte[] lightMonoPng = TrayIconRenderer.RenderPngBytes(restrictedMonoLight);
+        byte[] retroPng = TrayIconRenderer.RenderPngBytes(restrictedRetro);
+        byte[] classicPng = TrayIconRenderer.RenderPngBytes(restrictedClassic);
+        static bool HasPngHeader(byte[] b) => b.Length > 32 && b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47;
+        Assert(HasPngHeader(darkMonoPng) && HasPngHeader(lightMonoPng) && HasPngHeader(retroPng) && HasPngHeader(classicPng),
+            "TrayIconRenderer.RenderPngBytes must emit valid PNG bytes for all styles");
+        Assert(!darkMonoPng.AsSpan().SequenceEqual(lightMonoPng),
+            "Dark and Light MonochromeCells PNG snapshots must differ");
+        Assert(!darkMonoPng.AsSpan().SequenceEqual(classicPng) && !darkMonoPng.AsSpan().SequenceEqual(retroPng),
+            "Distinct styles must emit distinct PNG snapshots");
+        Assert(NotifyIconSnapshotSync.NormalizeExecutablePath(@"\\?\UNC\server\share\App\ShowAllBatteries.exe")
+               == @"\\server\share\app\showallbatteries.exe",
+            "NotifyIconSnapshotSync must normalize extended UNC paths");
+        Assert(NotifyIconSnapshotSync.NormalizeExecutablePath(@"\\?\C:\Apps/ShowAllBatteries.exe")
+               == @"c:\apps\showallbatteries.exe",
+            "NotifyIconSnapshotSync must normalize extended local paths");
+
+        // 4. Verify SettingsView shows all 4 styles enabled + Muelle live-sync info banner (hidden on Win11)
         var provider = new SimulatedDeviceProvider { NextDevices = devices };
         using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
 
@@ -1948,7 +1979,7 @@ internal static class Program
             monitor,
             autoStartMonitor: false,
             createTrayIcon: false,
-            initialSettings: retroSettings,
+            initialSettings: monoSettings,
             taskbarEnvironment: envSvc)
         {
             Left = -20000,
@@ -1964,23 +1995,22 @@ internal static class Program
             PumpWpfLayout(win);
 
             var sv = win.SettingsPanelView!;
-            Assert(!sv.IsRetroCellsEnabled && !sv.IsFluentSpectrumEnabled,
-                "Dynamic tray styles (RetroCells, FluentSpectrum) must be disabled in Muelle restricted mode");
-            Assert(sv.IsMonochromeCellsEnabled && sv.IsClassicRainbowEnabled && sv.IsMonochromeCellsSelected,
-                "MonochromeCells (selected) and ClassicRainbow must remain enabled in restricted mode");
+            Assert(sv.IsRetroCellsEnabled && sv.IsFluentSpectrumEnabled && sv.IsMonochromeCellsEnabled && sv.IsClassicRainbowEnabled,
+                "All 4 tray icon styles must be selectable in Muelle with live IconSnapshot sync");
+            Assert(sv.IsMonochromeCellsSelected, "MonochromeCells should remain selected when configured");
             Assert(sv.IsRestrictedTrayNoticeVisible && sv.RestrictedTrayNoticeMessage.Contains("Muelle", StringComparison.OrdinalIgnoreCase),
-                $"Expected explanatory restricted-tray notice mentioning Muelle, got vis={sv.IsRestrictedTrayNoticeVisible}, msg='{sv.RestrictedTrayNoticeMessage}'");
+                $"Expected Muelle live-sync info banner, got vis={sv.IsRestrictedTrayNoticeVisible}, msg='{sv.RestrictedTrayNoticeMessage}'");
 
-            // Switch to standard Windows 11 taskbar -> all 4 styles enabled and notice hidden
+            // Switch to standard Windows 11 taskbar -> all 4 styles enabled and Muelle info banner hidden
             simulateRestricted = false;
             win.NavigateBackToAllDevices();
             win.OpenSettings();
             PumpWpfLayout(win);
             Assert(sv.IsRetroCellsEnabled && sv.IsFluentSpectrumEnabled && sv.IsMonochromeCellsEnabled && sv.IsClassicRainbowEnabled,
                 "All 4 tray icon styles must be enabled on standard Windows 11 taskbar");
-            Assert(!sv.IsRestrictedTrayNoticeVisible, "Restricted-tray notice must hide on standard Windows 11 taskbar");
+            Assert(!sv.IsRestrictedTrayNoticeVisible, "Muelle info banner must hide on standard Windows 11 taskbar");
 
-            return $"MonochromeCells dark(luma={darkStats.avgLuma:F0})/light(luma={lightStats.avgLuma:F0}, chroma<={Math.Max(darkStats.maxChroma, lightStats.maxChroma)}), Muelle fallback & 4-card Settings gating OK";
+            return $"MonochromeCells dark(luma={darkStats.avgLuma:F0})/light(luma={lightStats.avgLuma:F0}, chroma<={Math.Max(darkStats.maxChroma, lightStats.maxChroma)}), live 4-style Muelle PNG sync & Settings info banner OK";
         }
         finally
         {
@@ -1999,7 +2029,7 @@ internal static class Program
 
         bool simFullscreen = false;
         var envSvc = new TaskbarEnvironmentService(_ => new TaskbarEnvironmentSnapshot(
-            TaskbarEdge.Top, offscreenMuelleScreen, true, "Muelle", false, 32, null));
+            TaskbarEdge.Top, offscreenMuelleScreen, true, "Muelle", false, 32, null, PromotedTrayIconCount: 3));
         var notifSvc = new UserNotificationStateService(
             suppressOverride: () => false,
             fullscreenOverride: () => simFullscreen);
@@ -2045,11 +2075,11 @@ internal static class Program
 
             var strip = win.InlineStrip!;
             Assert(strip.RenderedDeviceCount == 6, $"Expected 6 active devices in strip (2 inactive excluded), got {strip.RenderedDeviceCount}");
-            Assert(strip.IsInsideMenuBar, "Expected strip docked inside 32 DIP top menu bar");
-            Assert(Math.Abs(strip.Top - 4.0) < 0.5, $"Expected strip vertically centered at Top=4 inside 32px bar, got Top={strip.Top}");
-            Assert(strip.Left >= offscreenMuelleScreen.MonitorBoundsDip.Left + 8
-                   && strip.Left + strip.ActualWidth <= offscreenMuelleScreen.MonitorBoundsDip.Right - 8,
-                $"Strip Left={strip.Left}, Width={strip.ActualWidth} out of monitor bounds");
+            Assert(!strip.IsInsideMenuBar, "Expected strip docked cleanly below the 32 DIP top menu bar (zero Muelle overlap)");
+            Assert(Math.Abs(strip.Top - 38.0) < 0.5, $"Expected strip docked cleanly below 32px bar at Top=38, got Top={strip.Top}");
+            Assert(strip.Left >= offscreenMuelleScreen.WorkAreaDip.Left + 8
+                   && strip.Left + strip.ActualWidth <= offscreenMuelleScreen.WorkAreaDip.Right - 8,
+                $"Strip Left={strip.Left}, Width={strip.ActualWidth} out of work-area bounds");
 
             // Measure 5 consecutive live battery-tick strip updates (< 50 ms average)
             double totalTickMs = 0;
@@ -2101,7 +2131,7 @@ internal static class Program
             win.ApplySettings(disabled, persist: false);
             Assert(win.InlineStrip == null, "Inline strip should close and release resources when toggled off");
 
-            return $"initial={swRender.Elapsed.TotalMilliseconds:F1}ms, tick-avg={avgTickMs:F2}ms (<50ms), 6/8 active shown, Top=4px centered, 0 effects, fullscreen auto-hide OK";
+            return $"initial={swRender.Elapsed.TotalMilliseconds:F1}ms, tick-avg={avgTickMs:F2}ms (<50ms), 6/8 active shown, Top=38px below bar (0 overlap), 0 effects, fullscreen auto-hide OK";
         }
         finally
         {

@@ -162,7 +162,7 @@ public partial class MainWindow : Window
         DevicesItemsControl.ItemsSource = _monitor.Devices;
         NavDevicesItemsControl.ItemsSource = _monitor.Devices;
 
-        ApplySettings(_settings, persist: false);
+        ApplySettings(_settings, persist: false, deferInlineStrip: true);
         SyncDashboardSections();
 
         _monitor.Devices.CollectionChanged += OnDevicesCollectionChanged;
@@ -443,7 +443,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(UpdateUi);
     }
 
-    public void ApplySettings(AppSettings updatedSettings, bool persist = true)
+    public void ApplySettings(AppSettings updatedSettings, bool persist = true, bool deferInlineStrip = false)
     {
         var normalized = updatedSettings.Clone().Normalize();
         bool thresholdsChanged = _settings == null
@@ -496,7 +496,14 @@ public partial class MainWindow : Window
         SyncTrayMenuChecks();
         UpdateTrayTooltip();
         UpdateDynamicTrayIcon();
-        SyncInlineBatteryStrip();
+        if (deferInlineStrip && _settings.InlineBatteryStripEnabled)
+        {
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, SyncInlineBatteryStrip);
+        }
+        else
+        {
+            SyncInlineBatteryStrip();
+        }
         RefreshCompanionBannerTitle();
 
         if (showInactiveChanged)
@@ -1461,6 +1468,11 @@ public partial class MainWindow : Window
             Visible = true
         };
 
+        if (env.IsRestrictedTrayHost)
+        {
+            NotifyIconSnapshotSync.SyncOwnIconSnapshotAsync(TrayIconRenderer.RenderPngBytes(initialState));
+        }
+
         var menu = new Forms.ContextMenuStrip();
         menu.Items.Add("Show Devices", null, (_, _) => Dispatcher.BeginInvoke(() =>
         {
@@ -1712,6 +1724,11 @@ public partial class MainWindow : Window
         _trayIcon.Icon = newIcon;
         _trayIconHandle = newHandle;
         _lastTrayIconState = nextState;
+
+        if (env.IsRestrictedTrayHost)
+        {
+            NotifyIconSnapshotSync.SyncOwnIconSnapshotAsync(TrayIconRenderer.RenderPngBytes(nextState));
+        }
 
         oldIcon?.Dispose();
         if (oldHandle != IntPtr.Zero)

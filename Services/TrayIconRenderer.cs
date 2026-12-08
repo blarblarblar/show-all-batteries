@@ -77,18 +77,11 @@ public static class TrayIconRenderer
 
     /// <summary>
     /// Resolves the effective tray icon style for the active shell environment.
-    /// In restricted/proxy tray hosts (e.g. Muelle), dynamic styles fall back automatically to
-    /// <see cref="TrayIconStyleKind.MonochromeCells"/> while preserving an explicit Classic Rainbow choice.
+    /// All 4 styles are supported live on both standard Windows 11 and proxy tray hosts (such as Muelle,
+    /// via <see cref="NotifyIconSnapshotSync"/>).
     /// </summary>
-    public static TrayIconStyleKind ResolveEffectiveStyle(TrayIconStyleKind configuredStyle, bool isRestrictedTrayHost)
-    {
-        if (!isRestrictedTrayHost)
-            return configuredStyle;
-
-        return configuredStyle == TrayIconStyleKind.ClassicRainbow
-            ? TrayIconStyleKind.ClassicRainbow
-            : TrayIconStyleKind.MonochromeCells;
-    }
+    public static TrayIconStyleKind ResolveEffectiveStyle(TrayIconStyleKind configuredStyle, bool isRestrictedTrayHost) =>
+        configuredStyle;
 
     public static TrayIconState ComputeState(
         IEnumerable<DeviceInfo> devices,
@@ -96,12 +89,10 @@ public static class TrayIconRenderer
         bool? isLightTaskbarOverride = null,
         bool isRestrictedTrayHost = false)
     {
-        var configuredStyle = ParseStyle(settings.TrayIconStyle);
-        var style = ResolveEffectiveStyle(configuredStyle, isRestrictedTrayHost);
+        var style = ResolveEffectiveStyle(ParseStyle(settings.TrayIconStyle), isRestrictedTrayHost);
         bool isLightTaskbar = isLightTaskbarOverride ?? ThemeManager.IsSystemTaskbarLightTheme;
 
-        // MonochromeCells is always static by design; restricted tray hosts also disable dynamic HICON updates
-        if (style == TrayIconStyleKind.MonochromeCells || isRestrictedTrayHost || !settings.DynamicTrayIconEnabled)
+        if (!settings.DynamicTrayIconEnabled)
         {
             return new TrayIconState(
                 DynamicEnabled: false,
@@ -175,11 +166,6 @@ public static class TrayIconRenderer
 
     public static (Icon icon, IntPtr handle) RenderIcon(TrayIconState state)
     {
-        if (state.Style == TrayIconStyleKind.MonochromeCells)
-        {
-            return RenderMonochromeCellsIcon(state.IsLightTaskbar);
-        }
-
         if (state.Style == TrayIconStyleKind.ClassicRainbow)
         {
             if (!state.DynamicEnabled || !state.FillBucket.HasValue || state.Tier == TrayIconAlertTier.Default)
@@ -197,6 +183,7 @@ public static class TrayIconRenderer
         return state.Style switch
         {
             TrayIconStyleKind.FluentSpectrum => RenderFluentSpectrumIcon(fillPct, effectiveTier, charging, state.IsLightTaskbar),
+            TrayIconStyleKind.MonochromeCells => RenderMonochromeCellsIcon(fillPct, effectiveTier, charging, state.IsLightTaskbar),
             _ => RenderRetroCellsIcon(fillPct, effectiveTier, charging, state.IsLightTaskbar)
         };
     }
@@ -206,7 +193,7 @@ public static class TrayIconRenderer
         bool isLightTaskbar = false)
     {
         if (style == TrayIconStyleKind.MonochromeCells)
-            return RenderMonochromeCellsIcon(isLightTaskbar);
+            return RenderMonochromeCellsIcon(100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
         if (style == TrayIconStyleKind.FluentSpectrum)
             return RenderFluentSpectrumIcon(100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
         if (style == TrayIconStyleKind.RetroCells)
@@ -233,6 +220,48 @@ public static class TrayIconRenderer
     }
 
     /// <summary>
+    /// Renders a 32x32 PNG byte array matching <paramref name="state"/> for synchronizing Windows 11's
+    /// <c>NotifyIconSettings\...\IconSnapshot</c> cache in proxy tray hosts such as Muelle.
+    /// </summary>
+    public static byte[] RenderPngBytes(TrayIconState state)
+    {
+        using var bmp = RenderStateBitmap(state);
+        using var ms = new MemoryStream(1024);
+        bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png);
+        return ms.ToArray();
+    }
+
+    private static Bitmap RenderStateBitmap(TrayIconState state)
+    {
+        if (state.Style == TrayIconStyleKind.ClassicRainbow && (!state.DynamicEnabled || !state.FillBucket.HasValue))
+        {
+            var bmp = new Bitmap(32, 32);
+            using (var g = Graphics.FromImage(bmp))
+            {
+                ConfigureGraphics(g);
+                var baseIcon = CachedBaseIcon.Value;
+                if (baseIcon != null)
+                {
+                    g.DrawImage(baseIcon, new RectangleF(0, 0, 32, 32));
+                }
+                else
+                {
+                    DrawClassicRainbow(g, 80, TrayIconAlertTier.Normal, anyCharging: false);
+                }
+            }
+            return bmp;
+        }
+
+        int fillPct = state.DynamicEnabled && state.FillBucket.HasValue
+            ? Math.Clamp(state.FillBucket.Value, 5, 100)
+            : 100;
+        var tier = state.DynamicEnabled && state.FillBucket.HasValue ? state.Tier : TrayIconAlertTier.Normal;
+        bool charging = state.DynamicEnabled && state.AnyCharging;
+
+        return RenderPreviewBitmap(state.Style, fillPct, tier, charging, state.IsLightTaskbar);
+    }
+
+    /// <summary>
     /// Renders a 32x32 GDI bitmap of any style/state (used both for live tray HICON creation
     /// and for exact pixel-matched visual verification / tests).
     /// </summary>
@@ -253,7 +282,7 @@ public static class TrayIconRenderer
                     DrawFluentSpectrum(g, fillPercent, tier, anyCharging, isLightTaskbar);
                     break;
                 case TrayIconStyleKind.MonochromeCells:
-                    DrawMonochromeCells(g, isLightTaskbar);
+                    DrawMonochromeCells(g, fillPercent, tier, anyCharging, isLightTaskbar);
                     break;
                 case TrayIconStyleKind.ClassicRainbow:
                     DrawClassicRainbow(g, fillPercent, tier, anyCharging);
@@ -280,9 +309,9 @@ public static class TrayIconRenderer
         return (Icon.FromHandle(hIcon), hIcon);
     }
 
-    private static (Icon icon, IntPtr handle) RenderMonochromeCellsIcon(bool isLightTaskbar)
+    private static (Icon icon, IntPtr handle) RenderMonochromeCellsIcon(int fillPercent, TrayIconAlertTier tier, bool anyCharging, bool isLightTaskbar)
     {
-        using var bmp = RenderPreviewBitmap(TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
+        using var bmp = RenderPreviewBitmap(TrayIconStyleKind.MonochromeCells, fillPercent, tier, anyCharging, isLightTaskbar);
         IntPtr hIcon = bmp.GetHicon();
         return (Icon.FromHandle(hIcon), hIcon);
     }
@@ -295,13 +324,18 @@ public static class TrayIconRenderer
     }
 
     /// <summary>
-    /// Static macOS-style monochrome variant of 2A-1 ("Retro Cells"): crisp single-color shell,
-    /// terminal nub, and 4 uniform vertical cells. Automatically adapts between Dark (white)
-    /// and Light (charcoal) menu bars / taskbars with zero per-tick GDI churn.
+    /// macOS-style monochrome variant of 2A-1 ("Retro Cells"): crisp single-color shell,
+    /// terminal nub, and 4 vertical cells. Supports both static (100% 4-bar) and live dynamic
+    /// fill + charging bolt + subtle Low/Critical dot while staying pure monochrome at normal levels.
+    /// Automatically adapts between Dark (white) and Light (charcoal) menu bars / taskbars.
     /// </summary>
-    private static void DrawMonochromeCells(Graphics g, bool isLightTaskbar)
+    private static void DrawMonochromeCells(Graphics g, int fillPercent, TrayIconAlertTier tier, bool anyCharging, bool isLightTaskbar)
     {
         Color ink = isLightTaskbar ? Color.FromArgb(0x18, 0x1A, 0x1F) : Color.White;
+        Color cutout = isLightTaskbar ? Color.FromArgb(0xEB, 0xF0, 0xF7) : Color.FromArgb(0x1C, 0x1E, 0x26);
+        Color emptyCell = isLightTaskbar
+            ? Color.FromArgb(30, 0x18, 0x1A, 0x1F)
+            : Color.FromArgb(34, 255, 255, 255);
 
         const float shellX = 1.5f;
         const float shellY = 9.2f;
@@ -314,13 +348,16 @@ public static class TrayIconRenderer
         const float cellW = 3.6f;
         const float cellH = 9.2f;
 
-        using (var cellBrush = new SolidBrush(ink))
+        int clampedPct = Math.Clamp(fillPercent, 0, 100);
+        for (int i = 0; i < 4; i++)
         {
-            for (int i = 0; i < 4; i++)
-            {
-                using var cellPath = CreateRoundedRect(xs[i], cellY, cellW, cellH, 0.9f);
-                g.FillPath(cellBrush, cellPath);
-            }
+            float cellStart = i * 25f;
+            float cellFrac = Math.Clamp((clampedPct - cellStart) / 25f, 0f, 1f);
+            bool filled = cellFrac >= 0.35f || (i == 0 && clampedPct > 0);
+
+            using var cellPath = CreateRoundedRect(xs[i], cellY, cellW, cellH, 0.9f);
+            using var cellBrush = new SolidBrush(filled ? ink : emptyCell);
+            g.FillPath(cellBrush, cellPath);
         }
 
         using (var shellPath = CreateRoundedRect(shellX, shellY, shellW, shellH, shellR))
@@ -333,6 +370,16 @@ public static class TrayIconRenderer
         using (var nubBrush = new SolidBrush(ink))
         {
             g.FillPath(nubBrush, nubPath);
+        }
+
+        if (anyCharging)
+        {
+            DrawChargingBolt(g, ink, cutout, centerY: 16.0f);
+        }
+
+        if (!anyCharging && tier is TrayIconAlertTier.Low or TrayIconAlertTier.Critical)
+        {
+            DrawAlertDot(g, tier == TrayIconAlertTier.Critical ? CriticalRed : LowAmber, cutout, cx: 26.6f, cy: 8.2f);
         }
     }
 
