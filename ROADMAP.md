@@ -1,6 +1,6 @@
 # Show All Batteries — Feature Roadmap & Hardware Backlog
 
-This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v1.3.0** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
+This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (latest released tag: **v1.3.0**; `v1.4.0` features implemented on `main` — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
 
 > **Hardware Verification Policy:** Hardware-specific integrations are prioritized only when physical hardware is on hand for end-to-end verification. Devices without hardware on hand remain in the **Hardware-Gated Backlog** until they can be tested live.
 
@@ -13,9 +13,10 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | Implemented |
 | **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Implemented |
 | **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Implemented |
-| **4** | `v1.5.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
-| **5** | `v1.6.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
-| **6** | `v1.6.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
+| **4** | `v1.5.0` | **Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M | None | In Progress |
+| **5** | `v1.6.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
+| **6** | `v1.7.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
+| **7** | `v1.7.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
 ---
 
@@ -25,39 +26,58 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 - Hook `Microsoft.Win32.SystemEvents.PowerModeChanged` (`Suspend` / `Resume`) — passive OS event with zero steady-state polling or extra background system calls.
 - Coalesce `PowerModes.Resume` with any post-wake `WM_DEVICECHANGE` re-enumeration storm into a single debounced hardware rescan (~2 s after wake) so devices refresh cleanly without CPU spikes.
 - Record suspend/resume boundaries in `BatteryHistoryService` so PC-asleep gaps do not skew observed drain rates or discharge ETAs.
-- **Verification Gate:** Add an automated E2E perf test confirming zero steady-state call overhead, wake-burst coalescing, and clean drain-rate continuity across simulated sleep gaps.
+- **Verification Gate:** Automated E2E perf test confirming zero steady-state call overhead, wake-burst coalescing, and clean drain-rate continuity across simulated sleep gaps.
 
 ### 2. Custom Device Aliases
 - Allow renaming any device (e.g., *"Desk MX Master"* vs. *"Travel Mouse"*) via inline editing in `DeviceDetailView`, persisted in `settings.json` keyed by canonical hardware ID.
 - Keep the underlying hardware name intact for icon resolution (`DeviceIconResolver`), hardware catalog lookups, companion-app detection, and battery history keys while surfacing the alias across Dashboard cards, Sidebar nav, Tray Flyout, Tray Tooltip, and Low-Battery / Full-Charge notices.
-- Include a one-click reset back to the default hardware name and an E2E persistence/isolation test.
+- One-click reset back to the default hardware name and automated E2E persistence/isolation test.
 
 ### 3. "Show Recently Inactive Devices" Toggle
-- Add an optional toggle (persisted in `settings.json`, accessible in Dashboard / Settings) to display recently disconnected or sleeping devices using recorded `BatteryHistoryService` / `DeviceIdentityStore` snapshots.
+- Optional toggle (persisted in `settings.json`, accessible in Dashboard / Settings) to display recently disconnected or sleeping devices using recorded `BatteryHistoryService` / `DeviceIdentityStore` snapshots.
 - Render inactive devices visually muted (grayscale Standard artwork, last-known `%`, and *"Last seen X ago"* subtitle) separated from active devices.
 - Guardrails: inactive devices never trigger low-battery notices, never tint or override the dynamic tray icon, and keep Gate 1 rendering under `< 50 ms` for both toggle states.
 
 ---
 
-## Milestone `v1.5.0` — Desktop Glanceability
+## Milestone `v1.5.0` — Adaptive Taskbar & Alternative Shell Support
 
-### 4. Compact Always-on-Top Mini-HUD Strip
-- Minimal, borderless, draggable floating desk bar using Windows 11 Fluent Light/Dark styling and DWM Acrylic backdrop (`ThemeManager`), designed for multi-monitor setups.
-- Displays compact device icons, live battery `%`, and charging/low-battery indicators; click a device to open its Detail View, right-click for quick actions (Lock position, Hide, Open Dashboard).
+First-class support for Windows 11 movable taskbars (**Top, Left, Right, Bottom**) and macOS-style Windows shell / menu-bar replacements (such as [Muelle](https://github.com/crafter-station/Muelle), YASB, or Seelen UI):
+
+### 4. Taskbar-Aware Flyout, Monochrome Static Icon & Inline Percentage Strip
+- **Taskbar- & Click-Aware Flyout Positioning (All 4 Edges):**
+  - Dynamically detect the active taskbar / menu-bar edge (combining Win32 `SHAppBarMessage(ABM_GETTASKBARPOS)` with tray click cursor / `Shell_NotifyIconGetRect` coordinates so both native Windows 11 Top/Left/Right taskbars and third-party top menu bars like Muelle work reliably).
+  - Anchor and animate `TrayFlyoutWindow` smoothly from the matching screen edge: **Top** (drops down from top bar near the tray icon), **Left** (slides in from left edge/corner), **Right** (slides in from right edge), and **Bottom** (default right-anchored slide-up/in).
+- **Monochrome Static Tray Icon (`Monochrome Cells`) & Restricted-Tray Compatibility UX:**
+  - Add a 4th tray icon style: a static, macOS-style **monochromatic** variant of the `2A-1` Retro Cells battery geometry (clean monochrome contrast, no dynamic per-tick GDI icon updates required).
+  - When a restricted tray host is detected (e.g., Muelle or similar shells that cache static tray icons and suppress dynamic `HICON` updates & hover tooltips), automatically fall back to the Monochrome static icon (while preserving full-color UI inside the app).
+  - Display all **4 tray icon styles** in Settings (`Retro Cells`, `Fluent Spectrum`, `Monochrome Cells`, `Classic Rainbow`), greying out / disabling the unsupported dynamic styles with a clear inline explanation note when running in a restricted tray environment while keeping `Monochrome Cells` and `Classic Rainbow` selectable.
+- **Glanceable Inline Battery Percentage Strip (Menu-Bar Mode):**
+  - Toggleable setting to display live connected-device battery percentages directly in a razor-thin, macOS-menu-bar-style inline strip (inspired by Muelle's system monitor widget) so users retain instant, zero-click glanceability even when dynamic tray icons and hover tooltips are unavailable.
+  - Clicking the strip toggles the Flyout or jumps to the Dashboard; designed to share its core overlay architecture cleanly with the `v1.6.0` floating Mini-HUD Strip.
+- **Verification Gate:** Automated E2E tests covering all 4 taskbar edges + third-party top-bar geometry, restricted-tray icon fallback/gating, and zero-regression GPU/CPU hygiene for the inline percentage strip.
+
+---
+
+## Milestone `v1.6.0` — Desktop Glanceability
+
+### 5. Compact Always-on-Top Mini-HUD Strip
+- Expands the `v1.5.0` inline strip architecture into a full draggable, free-floating Fluent Acrylic desk bar for multi-monitor setups.
+- Displays compact device icons, live battery `%`, and charging/low-battery indicators; click a device to open its Detail View, right-click for quick actions (Lock position, Dock/Float mode, Hide, Open Dashboard).
 - Persist enabled state and screen position with **multi-monitor DPI and disconnected-monitor bounds clamping**, plus optional fullscreen auto-hide via `UserNotificationStateService`.
 - **Verification Gate:** Confirm Gate 5 GPU hygiene (zero unnecessary animations) and bounds-clamping stability.
 
 ---
 
-## Milestone `v1.6.0` — Hardware Expansion (Hardware-Verified)
+## Milestone `v1.7.0` — Hardware Expansion (Hardware-Verified)
 
-### 5. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
+### 6. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
 - **2-Component (`Left / Right`) Multi-Battery UI & Model:** Generalize the AirPods Pro 3 3-column (`L / R / Case`) layout so split keyboards render a clean 2-column **LEFT / RIGHT** breakdown across `DeviceCardControl`, `DeviceDetailView`, `TrayFlyoutWindow`, tooltips, and lowest-half low-battery alerting (catching asymmetric drain where one half drains faster than the other).
 - **BLE GATT Multi-Instance Support (`BluetoothBatteryProvider`):** Enumerate multiple `0x180F` Battery Service instances and `0x2901` / `0x2904` descriptors on ZMK-based wireless split keyboards without unnecessarily waking sleeping peripheral halves.
 - **Keychron Q11 Ultra 8K Raw HID Extension (`KeychronHidProvider`):** Prepare extensible single- and per-half Raw HID battery parsing aligned with upstream `Keychron/zmk` firmware work, ready to validate live on the Q11 Ultra 8K as firmware telemetry lands.
 - Include Preview Mode states and simulated protocol E2E tests.
 
-### 6. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
+### 7. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
 - Introduce `GameControllerProvider` (`IDeviceProvider`) supporting:
   - **Bluetooth (BLE GATT `0x180F`)** for exact battery percentage when paired over Bluetooth.
   - **Xbox Wireless / XInput (`XInputGetBatteryInformation`)** when connected via Xbox Wireless Adapter.
@@ -81,7 +101,7 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 
 ### Ecosystem & System Integrations
 - **Optional Laptop / USB HID UPS System Battery:** Track laptop or USB HID UPS battery alongside wireless peripherals (`GetSystemPowerStatus` / HID UPS).
-- **Local JSON API / Webhook:** Opt-in `127.0.0.1` localhost endpoint for Stream Deck, Rainmeter, and Home Assistant.
+- **Local JSON API / Webhook:** Opt-in `127.0.0.1` localhost endpoint for Stream Deck, Rainmeter, Muelle/YASB widgets, and Home Assistant.
 
 ---
 
