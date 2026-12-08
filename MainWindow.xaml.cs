@@ -14,13 +14,16 @@ using ShowAllBatteries.Models;
 using ShowAllBatteries.Services;
 using Forms = System.Windows.Forms;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
+using Point = System.Windows.Point;
 
 namespace ShowAllBatteries;
 
 public partial class MainWindow : Window
 {
     private const int WM_SETTINGCHANGE = 0x001A;
+    private const int WM_DISPLAYCHANGE = 0x007E;
     private const int WM_DEVICECHANGE = 0x0219;
+    private const int SPI_SETWORKAREA = 0x002F;
 
     // Microsoft Fluent Motion constants (Directionality & Gravity)
     private const double ForwardInOffsetY = 92.0;
@@ -55,6 +58,7 @@ public partial class MainWindow : Window
     private readonly StartupRegistrationService _startupService;
     private readonly UserNotificationStateService _notificationStateService;
     private readonly CompanionAlertService _companionAlertService;
+    private readonly TaskbarEnvironmentService _taskbarEnvironment;
     private readonly LowBatteryAlertService _alertService = new();
     private readonly LowBatteryNoticeManager _noticeManager;
     private readonly bool _ownsMonitor;
@@ -70,6 +74,7 @@ public partial class MainWindow : Window
     private DeviceDetailView? _deviceDetailView;
     private SettingsView? _settingsView;
     private TrayFlyoutWindow? _trayFlyout;
+    private InlineBatteryStripWindow? _inlineStrip;
     private DeviceInfo? _selectedDevice;
     private DeviceInfo? _bannerDevice;
     private IReadOnlyList<CompanionAppAlertSource> _bannerUnmutedSources = Array.Empty<CompanionAppAlertSource>();
@@ -79,6 +84,7 @@ public partial class MainWindow : Window
     private int _navTransitionGeneration;
 
     private Forms.NotifyIcon? _trayIcon;
+    private Forms.ToolStripMenuItem? _inlineStripMenuItem;
     private Forms.ToolStripMenuItem? _lowNoticesMenuItem;
     private Forms.ToolStripMenuItem? _fullChargeNoticesMenuItem;
     private bool _syncingTrayMenu;
@@ -98,6 +104,9 @@ public partial class MainWindow : Window
     public DeviceDetailView? DetailView => _deviceDetailView;
     public SettingsView? SettingsPanelView => _settingsView;
     public TrayFlyoutWindow? TrayFlyout => _trayFlyout;
+    public InlineBatteryStripWindow? InlineStrip => _inlineStrip;
+    public TaskbarEnvironmentService TaskbarEnvironment => _taskbarEnvironment;
+    internal TrayIconState LastTrayIconState => _lastTrayIconState;
     public AppSettings CurrentSettings => _settings;
     public bool IsSettingsOpen => _isSettingsOpen;
     public bool IsCompanionBannerVisible => CompanionAlertBanner.Visibility == Visibility.Visible;
@@ -120,7 +129,8 @@ public partial class MainWindow : Window
         AppSettings? initialSettings = null,
         SettingsService? settingsService = null,
         UserNotificationStateService? notificationStateService = null,
-        CompanionAlertService? companionAlertService = null)
+        CompanionAlertService? companionAlertService = null,
+        TaskbarEnvironmentService? taskbarEnvironment = null)
     {
         InitializeComponent();
 
@@ -129,6 +139,7 @@ public partial class MainWindow : Window
         _startupService = new StartupRegistrationService();
         _notificationStateService = notificationStateService ?? new UserNotificationStateService();
         _companionAlertService = companionAlertService ?? new CompanionAlertService();
+        _taskbarEnvironment = taskbarEnvironment ?? new TaskbarEnvironmentService();
         _ownsMonitor = monitor == null;
         _autoStartMonitor = autoStartMonitor;
         _persistSettings = createTrayIcon || settingsService != null;
@@ -221,6 +232,7 @@ public partial class MainWindow : Window
             }
             _deviceDetailView?.RefreshThemeVisuals();
             _trayFlyout?.ApplyThemeBackdrop();
+            _inlineStrip?.RefreshTheme();
             _noticeManager.ApplyThemeToActiveNotices();
             UpdateDynamicTrayIcon();
         }
@@ -317,15 +329,38 @@ public partial class MainWindow : Window
         {
             _monitor.NotifyHardwareChanged();
         }
-        else if (msg == WM_SETTINGCHANGE && lParam != IntPtr.Zero)
+        else if (msg == WM_DISPLAYCHANGE)
         {
-            string? area = Marshal.PtrToStringUni(lParam);
-            if (string.Equals(area, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
+            Dispatcher.BeginInvoke(HandleShellGeometryChanged);
+        }
+        else if (msg == WM_SETTINGCHANGE)
+        {
+            if (lParam != IntPtr.Zero)
             {
-                Dispatcher.BeginInvoke(ThemeManager.NotifySystemThemeChanged);
+                string? area = Marshal.PtrToStringUni(lParam);
+                if (string.Equals(area, "ImmersiveColorSet", StringComparison.OrdinalIgnoreCase))
+                {
+                    Dispatcher.BeginInvoke(ThemeManager.NotifySystemThemeChanged);
+                }
+            }
+            if (wParam.ToInt64() == SPI_SETWORKAREA)
+            {
+                Dispatcher.BeginInvoke(HandleShellGeometryChanged);
             }
         }
         return IntPtr.Zero;
+    }
+
+    private void HandleShellGeometryChanged()
+    {
+        if (_resourcesCleanedUp) return;
+        var env = _taskbarEnvironment.Refresh();
+        _inlineStrip?.RepositionStrip();
+        UpdateDynamicTrayIcon();
+        if (_isSettingsOpen)
+        {
+            _settingsView?.LoadSettings(_settings, env);
+        }
     }
 
     private void OnDevicesCollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
@@ -348,6 +383,7 @@ public partial class MainWindow : Window
         }
         SyncDashboardSections();
         UpdateSummaryUi();
+        _inlineStrip?.RefreshDevices();
         RefreshCompanionBanner(onlyCheckNewDevices: true);
     }
 
@@ -366,6 +402,7 @@ public partial class MainWindow : Window
             UpdateTrayTooltip();
             UpdateDynamicTrayIcon();
             _trayFlyout?.UpdateSummary();
+            _inlineStrip?.RefreshDevices();
 
             if (_noticeManager.IsEnabled)
             {
@@ -432,9 +469,11 @@ public partial class MainWindow : Window
 
         _monitor.SetShowRecentlyInactiveDevices(_settings.ShowRecentlyInactiveDevices);
 
-        if (_isSettingsOpen && _settingsView != null && _settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices)
+        if (_isSettingsOpen && _settingsView != null &&
+            (_settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices
+             || _settingsView.IsInlineBatteryStripChecked != _settings.InlineBatteryStripEnabled))
         {
-            _settingsView.LoadSettings(_settings);
+            _settingsView.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
         }
 
         if (persist)
@@ -457,6 +496,7 @@ public partial class MainWindow : Window
         SyncTrayMenuChecks();
         UpdateTrayTooltip();
         UpdateDynamicTrayIcon();
+        SyncInlineBatteryStrip();
         RefreshCompanionBannerTitle();
 
         if (showInactiveChanged)
@@ -754,7 +794,7 @@ public partial class MainWindow : Window
         DeviceDetailHost.Visibility = Visibility.Collapsed;
 
         _isSettingsOpen = true;
-        _settingsView.LoadSettings(_settings);
+        _settingsView.LoadSettings(_settings, _taskbarEnvironment.Refresh());
 
         DashboardContainer.Visibility = Visibility.Collapsed;
         SettingsHost.Visibility = Visibility.Visible;
@@ -1399,7 +1439,10 @@ public partial class MainWindow : Window
 
     private void InitializeTrayIcon()
     {
-        var initialStyle = TrayIconRenderer.ParseStyle(_settings.TrayIconStyle);
+        var env = _taskbarEnvironment.GetCurrentEnvironment();
+        var initialStyle = TrayIconRenderer.ResolveEffectiveStyle(
+            TrayIconRenderer.ParseStyle(_settings.TrayIconStyle),
+            env.IsRestrictedTrayHost);
         bool isLightTaskbar = ThemeManager.IsSystemTaskbarLightTheme;
         var initialState = new TrayIconState(
             DynamicEnabled: false,
@@ -1427,6 +1470,24 @@ public partial class MainWindow : Window
         menu.Items.Add("Refresh Now", null, (_, _) => _ = _monitor.RefreshNowAsync());
         menu.Items.Add(new Forms.ToolStripSeparator());
 
+        _inlineStripMenuItem = new Forms.ToolStripMenuItem("Inline Battery Strip")
+        {
+            Checked = _settings.InlineBatteryStripEnabled,
+            CheckOnClick = true
+        };
+        _inlineStripMenuItem.CheckedChanged += (_, _) =>
+        {
+            if (_syncingTrayMenu) return;
+            var updated = _settings.Clone();
+            updated.InlineBatteryStripEnabled = _inlineStripMenuItem.Checked;
+            Dispatcher.BeginInvoke(() =>
+            {
+                ApplySettings(updated, persist: true);
+                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
+            });
+        };
+        menu.Items.Add(_inlineStripMenuItem);
+
         _lowNoticesMenuItem = new Forms.ToolStripMenuItem("Low Battery Notices")
         {
             Checked = _settings.LowBatteryNoticesEnabled,
@@ -1440,7 +1501,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 ApplySettings(updated, persist: true);
-                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings);
+                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
             });
         };
         menu.Items.Add(_lowNoticesMenuItem);
@@ -1458,7 +1519,7 @@ public partial class MainWindow : Window
             Dispatcher.BeginInvoke(() =>
             {
                 ApplySettings(updated, persist: true);
-                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings);
+                if (_isSettingsOpen) _settingsView?.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
             });
         };
         menu.Items.Add(_fullChargeNoticesMenuItem);
@@ -1484,10 +1545,14 @@ public partial class MainWindow : Window
 
     private void SyncTrayMenuChecks()
     {
-        if (_lowNoticesMenuItem == null && _fullChargeNoticesMenuItem == null) return;
+        if (_inlineStripMenuItem == null && _lowNoticesMenuItem == null && _fullChargeNoticesMenuItem == null) return;
         _syncingTrayMenu = true;
         try
         {
+            if (_inlineStripMenuItem != null)
+            {
+                _inlineStripMenuItem.Checked = _settings.InlineBatteryStripEnabled;
+            }
             if (_lowNoticesMenuItem != null)
             {
                 _lowNoticesMenuItem.Checked = _settings.LowBatteryNoticesEnabled;
@@ -1506,10 +1571,11 @@ public partial class MainWindow : Window
     private void OnTrayIconMouseClick(object? sender, Forms.MouseEventArgs e)
     {
         if (e.Button != Forms.MouseButtons.Left) return;
-        Dispatcher.BeginInvoke(ToggleTrayFlyout);
+        Point? clickPointDip = TaskbarEnvironmentService.TryCaptureCursorPointDip();
+        Dispatcher.BeginInvoke(() => ToggleTrayFlyout(clickPointDip));
     }
 
-    public void ToggleTrayFlyout()
+    public void ToggleTrayFlyout(Point? anchorPointDip = null)
     {
         if (_trayFlyout != null && _trayFlyout.IsVisible)
         {
@@ -1524,7 +1590,7 @@ public partial class MainWindow : Window
         }
 
         EnsureTrayFlyoutCreated();
-        _trayFlyout!.ShowNearTray();
+        _trayFlyout!.ShowNearTray(anchorPointDip);
     }
 
     private void EnsureTrayFlyoutCreated()
@@ -1541,7 +1607,66 @@ public partial class MainWindow : Window
                 OpenSettings();
             },
             onRefresh: () => _monitor.RefreshNowAsync(),
-            onExit: ExitApplication);
+            onExit: ExitApplication,
+            taskbarEnvironment: _taskbarEnvironment);
+    }
+
+    private void SyncInlineBatteryStrip()
+    {
+        if (_resourcesCleanedUp) return;
+
+        if (!_settings.InlineBatteryStripEnabled)
+        {
+            if (_inlineStrip != null)
+            {
+                _inlineStrip.Detach();
+                try { _inlineStrip.Close(); } catch { }
+                _inlineStrip = null;
+            }
+            return;
+        }
+
+        if (_inlineStrip == null)
+        {
+            _inlineStrip = new InlineBatteryStripWindow(
+                _monitor.Devices,
+                _taskbarEnvironment,
+                _notificationStateService,
+                onStripClicked: OnInlineStripClicked,
+                onOpenDashboard: RestoreFromTray,
+                onOpenSettings: () =>
+                {
+                    RestoreFromTray();
+                    OpenSettings();
+                },
+                onRefresh: () => _monitor.RefreshNowAsync(),
+                onHideStrip: () =>
+                {
+                    var updated = _settings.Clone();
+                    updated.InlineBatteryStripEnabled = false;
+                    ApplySettings(updated, persist: true);
+                },
+                onRightOffsetCommitted: newOffset =>
+                {
+                    var updated = _settings.Clone();
+                    updated.InlineStripRightOffsetDip = newOffset;
+                    ApplySettings(updated, persist: true);
+                });
+        }
+
+        _inlineStrip.Configure(_settings);
+    }
+
+    private void OnInlineStripClicked(Point anchorPointDip)
+    {
+        if (string.Equals(_settings.InlineStripClickAction, AppSettings.StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase))
+        {
+            _trayFlyout?.HideFlyout();
+            RestoreFromTray();
+            return;
+        }
+
+        ToggleTrayFlyout(anchorPointDip);
     }
 
     internal string CurrentTrayTooltip => FormatTrayTooltip(_monitor.Devices);
@@ -1570,7 +1695,11 @@ public partial class MainWindow : Window
     {
         if (_trayIcon == null) return;
 
-        var nextState = TrayIconRenderer.ComputeState(_monitor.Devices, _settings);
+        var env = _taskbarEnvironment.GetCurrentEnvironment();
+        var nextState = TrayIconRenderer.ComputeState(
+            _monitor.Devices,
+            _settings,
+            isRestrictedTrayHost: env.IsRestrictedTrayHost);
         if (nextState == _lastTrayIconState)
         {
             return;
@@ -1668,6 +1797,13 @@ public partial class MainWindow : Window
             _trayFlyout.Detach();
             try { _trayFlyout.Close(); } catch { }
             _trayFlyout = null;
+        }
+
+        if (_inlineStrip != null)
+        {
+            _inlineStrip.Detach();
+            try { _inlineStrip.Close(); } catch { }
+            _inlineStrip = null;
         }
 
         if (_ownsMonitor)

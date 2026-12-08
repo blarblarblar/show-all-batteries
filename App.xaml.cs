@@ -257,6 +257,8 @@ public partial class App : System.Windows.Application
             SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 75, TrayIconAlertTier.Normal, false, false, Path.Combine(outDir, "tray_spectrum_dark.png"));
             SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 75, TrayIconAlertTier.Normal, true, false, Path.Combine(outDir, "tray_spectrum_charging.png"));
             SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 8, TrayIconAlertTier.Critical, false, true, Path.Combine(outDir, "tray_spectrum_critical_light.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Default, false, false, Path.Combine(outDir, "tray_monochrome_dark.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Default, false, true, Path.Combine(outDir, "tray_monochrome_light.png"));
 
             // Capture Single-Click System Tray Flyout
             win.ToggleTrayFlyout();
@@ -537,7 +539,7 @@ public partial class App : System.Windows.Application
                 BatteryPercent = 75
             }
         };
-        foreach (string styleName in new[] { AppSettings.TrayStyleRetroCells, AppSettings.TrayStyleFluentSpectrum, AppSettings.TrayStyleClassicRainbow })
+        foreach (string styleName in new[] { AppSettings.TrayStyleRetroCells, AppSettings.TrayStyleFluentSpectrum, AppSettings.TrayStyleMonochromeCells, AppSettings.TrayStyleClassicRainbow })
         {
             var stSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = styleName }.Normalize();
             var darkState = TrayIconRenderer.ComputeState(styleSampleDevices, stSettings, isLightTaskbarOverride: false);

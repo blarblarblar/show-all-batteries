@@ -17,6 +17,7 @@ public enum TrayIconStyleKind
 {
     RetroCells,
     FluentSpectrum,
+    MonochromeCells,
     ClassicRainbow
 }
 
@@ -35,9 +36,10 @@ public readonly record struct TrayIconState(
 /// <summary>
 /// Computes and renders crisp, high-DPI system tray icons following Segoe Fluent Icons
 /// 1 epx single-stroke principles (auto-adapting to Windows Light/Dark taskbar themes):
-///   - RetroCells: Thin-stroke squared-pill shell + dark LED bay + 4 crisp 1980s Google rainbow bars
-///   - FluentSpectrum: Thin-stroke Windows 11 2025 capsule + smooth Google rainbow live fill
-///   - ClassicRainbow: Original Google rainbow battery icon with sleek live level bar underneath
+///   - RetroCells: Thin-stroke squared-pill shell + 4 crisp 1980s Google rainbow bars (dynamic)
+///   - FluentSpectrum: Thin-stroke Windows 11 2025 capsule + smooth Google rainbow live fill (dynamic)
+///   - MonochromeCells: Static macOS-style monochrome variant of RetroCells (auto Light/Dark, zero churn)
+///   - ClassicRainbow: Original Google rainbow battery icon (with live level bar on native Windows taskbars)
 /// Uses an immutable <see cref="TrayIconState"/> key so steady-state polls perform zero GDI allocations.
 /// </summary>
 public static class TrayIconRenderer
@@ -60,20 +62,46 @@ public static class TrayIconRenderer
     {
         if (string.Equals(raw, AppSettings.TrayStyleFluentSpectrum, StringComparison.OrdinalIgnoreCase))
             return TrayIconStyleKind.FluentSpectrum;
+        if (string.Equals(raw, AppSettings.TrayStyleMonochromeCells, StringComparison.OrdinalIgnoreCase))
+            return TrayIconStyleKind.MonochromeCells;
         if (string.Equals(raw, AppSettings.TrayStyleClassicRainbow, StringComparison.OrdinalIgnoreCase))
             return TrayIconStyleKind.ClassicRainbow;
         return TrayIconStyleKind.RetroCells;
     }
 
+    /// <summary>
+    /// Returns true for styles that require live dynamic HICON updates (unsupported by static-caching proxy tray hosts).
+    /// </summary>
+    public static bool IsDynamicStyle(TrayIconStyleKind style) =>
+        style is TrayIconStyleKind.RetroCells or TrayIconStyleKind.FluentSpectrum;
+
+    /// <summary>
+    /// Resolves the effective tray icon style for the active shell environment.
+    /// In restricted/proxy tray hosts (e.g. Muelle), dynamic styles fall back automatically to
+    /// <see cref="TrayIconStyleKind.MonochromeCells"/> while preserving an explicit Classic Rainbow choice.
+    /// </summary>
+    public static TrayIconStyleKind ResolveEffectiveStyle(TrayIconStyleKind configuredStyle, bool isRestrictedTrayHost)
+    {
+        if (!isRestrictedTrayHost)
+            return configuredStyle;
+
+        return configuredStyle == TrayIconStyleKind.ClassicRainbow
+            ? TrayIconStyleKind.ClassicRainbow
+            : TrayIconStyleKind.MonochromeCells;
+    }
+
     public static TrayIconState ComputeState(
         IEnumerable<DeviceInfo> devices,
         AppSettings settings,
-        bool? isLightTaskbarOverride = null)
+        bool? isLightTaskbarOverride = null,
+        bool isRestrictedTrayHost = false)
     {
-        var style = ParseStyle(settings.TrayIconStyle);
+        var configuredStyle = ParseStyle(settings.TrayIconStyle);
+        var style = ResolveEffectiveStyle(configuredStyle, isRestrictedTrayHost);
         bool isLightTaskbar = isLightTaskbarOverride ?? ThemeManager.IsSystemTaskbarLightTheme;
 
-        if (!settings.DynamicTrayIconEnabled)
+        // MonochromeCells is always static by design; restricted tray hosts also disable dynamic HICON updates
+        if (style == TrayIconStyleKind.MonochromeCells || isRestrictedTrayHost || !settings.DynamicTrayIconEnabled)
         {
             return new TrayIconState(
                 DynamicEnabled: false,
@@ -147,6 +175,11 @@ public static class TrayIconRenderer
 
     public static (Icon icon, IntPtr handle) RenderIcon(TrayIconState state)
     {
+        if (state.Style == TrayIconStyleKind.MonochromeCells)
+        {
+            return RenderMonochromeCellsIcon(state.IsLightTaskbar);
+        }
+
         if (state.Style == TrayIconStyleKind.ClassicRainbow)
         {
             if (!state.DynamicEnabled || !state.FillBucket.HasValue || state.Tier == TrayIconAlertTier.Default)
@@ -172,6 +205,8 @@ public static class TrayIconRenderer
         TrayIconStyleKind style = TrayIconStyleKind.ClassicRainbow,
         bool isLightTaskbar = false)
     {
+        if (style == TrayIconStyleKind.MonochromeCells)
+            return RenderMonochromeCellsIcon(isLightTaskbar);
         if (style == TrayIconStyleKind.FluentSpectrum)
             return RenderFluentSpectrumIcon(100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
         if (style == TrayIconStyleKind.RetroCells)
@@ -217,6 +252,9 @@ public static class TrayIconRenderer
                 case TrayIconStyleKind.FluentSpectrum:
                     DrawFluentSpectrum(g, fillPercent, tier, anyCharging, isLightTaskbar);
                     break;
+                case TrayIconStyleKind.MonochromeCells:
+                    DrawMonochromeCells(g, isLightTaskbar);
+                    break;
                 case TrayIconStyleKind.ClassicRainbow:
                     DrawClassicRainbow(g, fillPercent, tier, anyCharging);
                     break;
@@ -242,11 +280,60 @@ public static class TrayIconRenderer
         return (Icon.FromHandle(hIcon), hIcon);
     }
 
+    private static (Icon icon, IntPtr handle) RenderMonochromeCellsIcon(bool isLightTaskbar)
+    {
+        using var bmp = RenderPreviewBitmap(TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Normal, anyCharging: false, isLightTaskbar);
+        IntPtr hIcon = bmp.GetHicon();
+        return (Icon.FromHandle(hIcon), hIcon);
+    }
+
     private static (Icon icon, IntPtr handle) RenderClassicRainbowIcon(int fillPercent, TrayIconAlertTier tier, bool anyCharging)
     {
         using var bmp = RenderPreviewBitmap(TrayIconStyleKind.ClassicRainbow, fillPercent, tier, anyCharging, isLightTaskbar: false);
         IntPtr hIcon = bmp.GetHicon();
         return (Icon.FromHandle(hIcon), hIcon);
+    }
+
+    /// <summary>
+    /// Static macOS-style monochrome variant of 2A-1 ("Retro Cells"): crisp single-color shell,
+    /// terminal nub, and 4 uniform vertical cells. Automatically adapts between Dark (white)
+    /// and Light (charcoal) menu bars / taskbars with zero per-tick GDI churn.
+    /// </summary>
+    private static void DrawMonochromeCells(Graphics g, bool isLightTaskbar)
+    {
+        Color ink = isLightTaskbar ? Color.FromArgb(0x18, 0x1A, 0x1F) : Color.White;
+
+        const float shellX = 1.5f;
+        const float shellY = 9.2f;
+        const float shellW = 25.4f;
+        const float shellH = 13.6f;
+        const float shellR = 3.2f;
+
+        float[] xs = { 3.8f, 9.5f, 15.2f, 20.9f };
+        const float cellY = 11.4f;
+        const float cellW = 3.6f;
+        const float cellH = 9.2f;
+
+        using (var cellBrush = new SolidBrush(ink))
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                using var cellPath = CreateRoundedRect(xs[i], cellY, cellW, cellH, 0.9f);
+                g.FillPath(cellBrush, cellPath);
+            }
+        }
+
+        using (var shellPath = CreateRoundedRect(shellX, shellY, shellW, shellH, shellR))
+        using (var shellPen = new Pen(ink, 1.55f))
+        {
+            g.DrawPath(shellPen, shellPath);
+        }
+
+        using (var nubPath = CreateRoundedRect(28.1f, 13.2f, 2.0f, 5.6f, 1.0f))
+        using (var nubBrush = new SolidBrush(ink))
+        {
+            g.FillPath(nubBrush, nubPath);
+        }
     }
 
     /// <summary>

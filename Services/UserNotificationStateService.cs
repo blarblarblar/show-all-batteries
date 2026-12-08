@@ -24,10 +24,14 @@ public sealed class UserNotificationStateService
     private static extern int SHQueryUserNotificationState(out QueryUserNotificationState pquns);
 
     private readonly Func<bool>? _suppressOverride;
+    private readonly Func<bool>? _fullscreenOverride;
 
-    public UserNotificationStateService(Func<bool>? suppressOverride = null)
+    public UserNotificationStateService(
+        Func<bool>? suppressOverride = null,
+        Func<bool>? fullscreenOverride = null)
     {
         _suppressOverride = suppressOverride;
+        _fullscreenOverride = fullscreenOverride;
     }
 
     public bool ShouldSuppressNotifications()
@@ -50,6 +54,42 @@ public sealed class UserNotificationStateService
                 or QueryUserNotificationState.RunningD3dFullScreen
                 or QueryUserNotificationState.PresentationMode
                 or QueryUserNotificationState.QuietTime;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns true when a fullscreen game, borderless fullscreen video, presentation, or lock screen
+    /// is active. Deliberately excludes QuietTime (Windows Focus Assist / DND) so non-intrusive
+    /// menu-bar overlays remain visible while Focus Assist is turned on.
+    /// </summary>
+    public bool IsFullscreenActive()
+    {
+        if (_fullscreenOverride != null)
+        {
+            return _fullscreenOverride();
+        }
+
+        if (_suppressOverride != null)
+        {
+            return _suppressOverride();
+        }
+
+        try
+        {
+            int hr = SHQueryUserNotificationState(out var state);
+            if (hr != 0)
+            {
+                return false;
+            }
+
+            return state is QueryUserNotificationState.NotPresent
+                or QueryUserNotificationState.Busy
+                or QueryUserNotificationState.RunningD3dFullScreen
+                or QueryUserNotificationState.PresentationMode;
         }
         catch
         {

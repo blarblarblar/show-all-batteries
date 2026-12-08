@@ -15,16 +15,53 @@ public sealed class AppSettings
 
     public const string TrayStyleRetroCells = "RetroCells";
     public const string TrayStyleFluentSpectrum = "FluentSpectrum";
+    public const string TrayStyleMonochromeCells = "MonochromeCells";
     public const string TrayStyleClassicRainbow = "ClassicRainbow";
+
+    public const string StripPlacementInsideMenuBar = "InsideMenuBar";
+    public const string StripPlacementBelowMenuBar = "BelowMenuBar";
+
+    public const string StripClickToggleFlyout = "ToggleFlyout";
+    public const string StripClickOpenDashboard = "OpenDashboard";
 
     public bool StartWithWindows { get; set; }
     public bool DynamicTrayIconEnabled { get; set; } = true;
 
     /// <summary>
     /// System tray icon style: "RetroCells" (4-bar retro Google cells in thin Fluent shell),
-    /// "FluentSpectrum" (Win11 2025 capsule with smooth rainbow fill), or "ClassicRainbow" (original app icon).
+    /// "FluentSpectrum" (Win11 2025 capsule with smooth rainbow fill),
+    /// "MonochromeCells" (static macOS-style monochrome 4-bar cells for Light/Dark bars),
+    /// or "ClassicRainbow" (original app icon).
     /// </summary>
     public string TrayIconStyle { get; set; } = TrayStyleRetroCells;
+
+    /// <summary>
+    /// Displays a compact, always-on-top inline battery percentage strip (designed for top menu bars
+    /// like Muelle as well as standard Windows desktops) for instant zero-click glanceability.
+    /// </summary>
+    public bool InlineBatteryStripEnabled { get; set; } = false;
+
+    /// <summary>
+    /// Inline battery strip vertical placement: "InsideMenuBar" (default — vertically centered inside a
+    /// detected top menu bar) or "BelowMenuBar" (compact floating pill directly below the top bar / work area edge).
+    /// </summary>
+    public string InlineStripPlacement { get; set; } = StripPlacementInsideMenuBar;
+
+    /// <summary>
+    /// Left-click action for the inline battery percentage strip: "ToggleFlyout" (default) or "OpenDashboard".
+    /// </summary>
+    public string InlineStripClickAction { get; set; } = StripClickToggleFlyout;
+
+    /// <summary>
+    /// Automatically hide the inline battery percentage strip while a fullscreen game, video, or presentation is active.
+    /// </summary>
+    public bool InlineStripAutoHideInFullscreen { get; set; } = true;
+
+    /// <summary>
+    /// Optional user-dragged horizontal distance (in WPF DIPs) from the right edge of the target screen.
+    /// Null uses the automatic default offset for the active placement mode.
+    /// </summary>
+    public double? InlineStripRightOffsetDip { get; set; }
 
     public bool LowBatteryNoticesEnabled { get; set; } = true;
     public int GentleThresholdPercent { get; set; } = DefaultGentleThresholdPercent;
@@ -203,10 +240,28 @@ public sealed class AppSettings
 
         if (string.Equals(TrayIconStyle, TrayStyleFluentSpectrum, StringComparison.OrdinalIgnoreCase))
             TrayIconStyle = TrayStyleFluentSpectrum;
+        else if (string.Equals(TrayIconStyle, TrayStyleMonochromeCells, StringComparison.OrdinalIgnoreCase))
+            TrayIconStyle = TrayStyleMonochromeCells;
         else if (string.Equals(TrayIconStyle, TrayStyleClassicRainbow, StringComparison.OrdinalIgnoreCase))
             TrayIconStyle = TrayStyleClassicRainbow;
         else
             TrayIconStyle = TrayStyleRetroCells;
+
+        InlineStripPlacement = string.Equals(InlineStripPlacement, StripPlacementBelowMenuBar, StringComparison.OrdinalIgnoreCase)
+            ? StripPlacementBelowMenuBar
+            : StripPlacementInsideMenuBar;
+
+        InlineStripClickAction = string.Equals(InlineStripClickAction, StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase)
+            ? StripClickOpenDashboard
+            : StripClickToggleFlyout;
+
+        if (InlineStripRightOffsetDip.HasValue)
+        {
+            double offset = InlineStripRightOffsetDip.Value;
+            InlineStripRightOffsetDip = double.IsFinite(offset)
+                ? Math.Clamp(offset, 0.0, 10000.0)
+                : null;
+        }
 
         if (!string.Equals(ThemeMode, "Dark", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(ThemeMode, "Light", StringComparison.OrdinalIgnoreCase))
@@ -240,6 +295,11 @@ public sealed class AppSettings
             StartWithWindows = StartWithWindows,
             DynamicTrayIconEnabled = DynamicTrayIconEnabled,
             TrayIconStyle = TrayIconStyle,
+            InlineBatteryStripEnabled = InlineBatteryStripEnabled,
+            InlineStripPlacement = InlineStripPlacement,
+            InlineStripClickAction = InlineStripClickAction,
+            InlineStripAutoHideInFullscreen = InlineStripAutoHideInFullscreen,
+            InlineStripRightOffsetDip = InlineStripRightOffsetDip,
             LowBatteryNoticesEnabled = LowBatteryNoticesEnabled,
             GentleThresholdPercent = GentleThresholdPercent,
             CriticalThresholdPercent = CriticalThresholdPercent,

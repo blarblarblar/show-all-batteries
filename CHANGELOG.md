@@ -2,6 +2,26 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [Unreleased]
+
+Adaptive Taskbar & Alternative Shell Support (`v1.5.0` milestone) introducing 4-edge taskbar/menu-bar flyout anchoring, a macOS-style Light/Dark `Monochrome Cells` static tray icon with automatic restricted-tray detection & Settings gating, and a hardware-composited Glanceable Inline Battery Percentage Strip—backed by an expanded 19-gate automated E2E performance suite.
+
+### Added
+- **Adaptive 4-Edge Taskbar & Alternative Shell Flyout Positioning (`TaskbarEnvironmentService`)**:
+  - Combines Win32 `SHAppBarMessage(ABM_GETTASKBARPOS)`, per-monitor `WorkArea` vs. `MonitorBounds` insets, and synchronous tray click cursor coordinates so both native Windows 11 movable taskbars (**Top, Left, Right, Bottom**) and third-party top menu bars (such as **Muelle** and **MyDockFinder**) anchor `TrayFlyoutWindow` cleanly on the active monitor.
+  - Adapts flyout anchor geometry, drop-shadow margins, and slide-in/slide-out animations per edge (**Top**: drops down beneath the bar near the tray icon; **Left**: slides in from the left; **Right** / **Bottom**: slides in from the right) and responds automatically to `WM_DISPLAYCHANGE` and `SPI_SETWORKAREA` layout changes.
+- **Monochrome Cells Static Tray Icon & Restricted-Tray Compatibility UX**:
+  - Added a 4th tray icon style (`MonochromeCells`) modeled on the `2A-1` Retro Cells geometry in crisp macOS-style monochrome that automatically swaps dark ink (`#181A1F`) on Light menu bars and white ink (`#FFFFFF`) on Dark menu bars (following `SystemUsesLightTheme` / PowerToys Light Switch seamlessly with zero per-tick dynamic icon churn).
+  - Automatically detects proxy/restricted tray hosts (such as Muelle or MyDockFinder) where dynamic `HICON` updates and hover tooltips aren't reflected: automatically activates `Monochrome Cells` (preserving an explicit `Classic Rainbow` choice and keeping the user's saved native dynamic preference intact when returning to standard Windows Explorer).
+  - Expanded the Settings tray icon picker to 4 cards (`Retro Cells`, `Fluent Spectrum`, `Monochrome Cells`, `Classic Rainbow`), disabling the 2 dynamic styles with a clear inline compatibility banner when running under a restricted tray host.
+- **Glanceable Inline Battery Percentage Strip (`InlineBatteryStripWindow`)**:
+  - Added a toggleable, hardware-composited (DWM `WindowChrome` + `DWMWCP_ROUNDSMALL`, non-focus-stealing `WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`), zero-animation inline battery strip displaying live connected-device category icons and tabular `%` readings (with charging/low/critical tinting and automatic Light/Dark menu-bar adaptation).
+  - Supports **Inside Menu Bar** (default, vertically centered in top menu bars with transparent DWM glass blending) and **Below Menu Bar** (floating Windows 11 Acrylic pill) placement modes, horizontal drag-to-reposition with persisted bounds-clamped offset + one-click Reset Position, configurable left-click action (**Toggle Quick-Glance Flyout** or **Open Dashboard**), right-click quick menu, tray menu toggle, and passive `EVENT_SYSTEM_FOREGROUND` fullscreen auto-hide (`UserNotificationStateService.IsFullscreenActive()`).
+- **Expanded Automated E2E Performance Suite (19 Gates)**:
+  - Added Gate 15 (Adaptive 4-edge taskbar & Muelle top-bar flyout positioning), Gate 16 (`Monochrome Cells` Light/Dark rendering, restricted-tray detection & 4-card Settings gating), and Gate 17 (Inline battery strip `< 50 ms` update latency, fullscreen auto-hide, bounds clamping & GPU hygiene).
+
+---
+
 ## [1.4.0] - 2026-12-08
 
 Reliability and per-device controls update introducing passive Sleep/Wake fast refresh with sleep-gap drain continuity, inline Custom Device Aliases, and an optional "Show Recently Inactive Devices" view—backed by an expanded 16-gate automated E2E performance suite.

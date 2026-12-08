@@ -19,9 +19,12 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 - **Windows 11 Fluent Light & Dark Themes + Acrylic Backdrop**
   - Automatically follows your Windows Light/Dark mode preference by default (`System`, `Dark`, or `Light` selectable in Settings).
   - Native Windows 11 DWM Acrylic backdrops (`DWMWA_SYSTEMBACKDROP_TYPE`) with clean solid fallback when transparency effects are disabled.
-- **Quick-Glance System Tray Flyout & Dynamic Tray Icon**
-  - Minimalist, icon-first tray flyout anchored above the Windows 11 notification area with smooth slide/fade animations, live battery overview, click-to-inspect, refresh, dashboard, and settings shortcuts.
-  - Dynamic high-DPI tray icon with selectable styles (**Retro Cells**, **Fluent Spectrum**, or **Classic Rainbow**), live battery level bar, charging/alert indicators, and automatic Windows 11 taskbar Light/Dark contrast adaptation (zero steady-state GDI allocations), configurable in Settings.
+- **Quick-Glance System Tray Flyout, Adaptive 4-Edge Taskbar & Dynamic/Monochrome Tray Icons**
+  - Minimalist, icon-first tray flyout that automatically detects all 4 taskbar edges (**Top, Left, Right, Bottom**) and third-party macOS-style top menu bars (such as **Muelle** and **MyDockFinder**), adjusting both anchor geometry and directional slide animations (`TaskbarEnvironmentService`).
+  - High-DPI tray icon with 4 selectable styles in Settings (**Retro Cells**, **Fluent Spectrum**, **Monochrome Cells**, and **Classic Rainbow**) plus automatic Windows Light/Dark taskbar contrast adaptation (`SystemUsesLightTheme`). When a restricted/proxy tray host (such as Muelle) is detected, the app automatically switches to the static Light/Dark **Monochrome Cells** icon and surfaces a clear compatibility note in Settings while keeping `Monochrome Cells` and `Classic Rainbow` selectable.
+- **Glanceable Inline Battery Percentage Strip (Menu-Bar Mode)**
+  - Optional, razor-thin, hardware-composited inline battery strip displaying live connected-device silhouettes and tabular percentages directly **Inside Menu Bar** (default, blending seamlessly into top menu bars like Muelle) or **Below Menu Bar** (floating Fluent Acrylic pill).
+  - Supports horizontal drag-to-reposition with persisted bounds-clamped offset, click-to-flyout or click-to-dashboard actions, automatic Light/Dark theme sync, right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
 - **30-Day Battery History, Discharge Insights & Health Detail View**
   - Automatically records rolling 30-day battery snapshots to `%LocalAppData%\ShowAllBatteries\battery_history.json` (debounced persistence).
   - Interactive battery history chart with selectable time ranges plus observed discharge ETA, average drain rate, last-charged timestamp, and charge cadence.
@@ -83,7 +86,7 @@ The published executable will be created in `publish\ShowAllBatteries.exe`.
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 16 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 19 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -98,18 +101,21 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 12. Sleep / wake burst coalescing, zero steady-state overhead & sleep-gap history continuity
 13. Custom device aliases persistence, UI propagation across all surfaces & hardware-key isolation
 14. Recently inactive devices toggle, 7-day hydration, `< 50 ms` latency & strict alert/tray/GPU guardrails
-15. Real-process low startup CPU impact
-16. Real-process single-instance enforcement
+15. Adaptive 4-edge taskbar & Muelle top-bar flyout positioning and directional animation
+16. `Monochrome Cells` Light/Dark rendering, restricted-tray host detection & 4-card Settings gating
+17. Inline battery strip update latency (`< 50 ms`), fullscreen auto-hide, bounds clamping & GPU hygiene
+18. Real-process low startup CPU impact
+19. Real-process single-instance enforcement
 
 ## Project Structure
 
 - `App.xaml` / `App.xaml.cs` — Single-instance activation, CLI modes, and shared resources
 - `MainWindow.xaml` / `MainWindow.xaml.cs` — Navigation shell, device grid, duplicate-alert InfoBar, Preview Mode, tray flyout host, `WM_DEVICECHANGE` hook, and detail/settings views
 - `Themes/` — Windows 11 Fluent Dark (`FluentDark.xaml`) and Fluent Light (`FluentLight.xaml`) resource dictionaries
-- `Controls/` — `TrayFlyoutWindow`, `SettingsView`, `DeviceDetailView`, `BatteryHistoryChartControl`, `BatteryHealthSection`, `DeviceCardControl`, `NavDeviceItemControl`, `BatteryMeterControl`, `ConnectionBadgeControl`, `ChargingPulseHelper`, and `LowBatteryNoticeWindow`
+- `Controls/` — `TrayFlyoutWindow`, `InlineBatteryStripWindow`, `SettingsView`, `DeviceDetailView`, `BatteryHistoryChartControl`, `BatteryHealthSection`, `DeviceCardControl`, `NavDeviceItemControl`, `BatteryMeterControl`, `ConnectionBadgeControl`, `ChargingPulseHelper`, and `LowBatteryNoticeWindow`
 - `Models/` — `DeviceInfo`, `AppSettings`, `BatteryHistoryModels`, `CompanionAlertModels`, and enums
-- `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
+- `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 16-gate E2E WPF performance and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 19-gate E2E WPF performance and stability test suite
 - `ROADMAP.md` — Prioritized feature roadmap, milestone schedule, and hardware-gated backlog

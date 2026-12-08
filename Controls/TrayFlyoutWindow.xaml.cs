@@ -6,18 +6,18 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using ShowAllBatteries.Models;
 using ShowAllBatteries.Services;
+using Point = System.Windows.Point;
 using KeyEventArgs = System.Windows.Input.KeyEventArgs;
 
 namespace ShowAllBatteries.Controls;
 
 /// <summary>
-/// Minimalist, icon-first Windows 11 quick-glance tray flyout anchored to the right edge above
-/// the notification area. Smoothly fades and slides in from the right on open, and fades and
-/// slides back out to the right when dismissed.
+/// Minimalist, icon-first Windows 11 quick-glance tray flyout with adaptive 4-edge anchoring
+/// (Top, Left, Right, Bottom) supporting both native movable Windows 11 taskbars and
+/// third-party top menu bars such as Muelle. Slides smoothly in/out along the active edge axis.
 /// </summary>
 public partial class TrayFlyoutWindow : Window
 {
-    private const double SlideOffsetX = 44.0;
     private static readonly Duration SlideInDuration = new(TimeSpan.FromMilliseconds(240));
     private static readonly Duration FadeInDuration = new(TimeSpan.FromMilliseconds(200));
     private static readonly Duration SlideOutDuration = new(TimeSpan.FromMilliseconds(180));
@@ -45,14 +45,28 @@ public partial class TrayFlyoutWindow : Window
     private readonly Action _onOpenDashboard;
     private readonly Action _onOpenSettings;
     private readonly Func<Task> _onRefresh;
+    private readonly TaskbarEnvironmentService _taskbarEnvironment;
 
     private DateTime _lastDeactivatedUtc = DateTime.MinValue;
     private bool _suppressDeactivateClose;
     private bool _isClosingAnimated;
     private int _animGeneration;
+    private Point? _lastAnchorPointDip;
+    private FlyoutPlacement _lastPlacement = new(
+        Left: 0,
+        Top: 0,
+        AnchorEdge: TaskbarEdge.Bottom,
+        SlideHostMargin: new Thickness(16, 14, 12, 12),
+        SlideStartX: 44.0,
+        SlideStartY: 0.0,
+        SlideOutX: 44.0,
+        SlideOutY: 0.0);
 
     public bool WasRecentlyDeactivated =>
         _isClosingAnimated || (DateTime.UtcNow - _lastDeactivatedUtc) < TimeSpan.FromMilliseconds(320);
+
+    public FlyoutPlacement LastPlacement => _lastPlacement;
+    public TaskbarEdge ActiveAnchorEdge => _lastPlacement.AnchorEdge;
 
     public TrayFlyoutWindow(
         ObservableCollection<DeviceInfo> devices,
@@ -60,7 +74,8 @@ public partial class TrayFlyoutWindow : Window
         Action onOpenDashboard,
         Action onOpenSettings,
         Func<Task> onRefresh,
-        Action? onExit = null)
+        Action? onExit = null,
+        TaskbarEnvironmentService? taskbarEnvironment = null)
     {
         InitializeComponent();
 
@@ -69,12 +84,13 @@ public partial class TrayFlyoutWindow : Window
         _onOpenDashboard = onOpenDashboard;
         _onOpenSettings = onOpenSettings;
         _onRefresh = onRefresh;
+        _taskbarEnvironment = taskbarEnvironment ?? new TaskbarEnvironmentService();
         _ = onExit;
 
         FlyoutDevicesList.ItemsSource = _devices;
         _devices.CollectionChanged += OnDevicesChanged;
         SourceInitialized += (_, _) => ApplyThemeBackdrop();
-        SizeChanged += (_, _) => PositionNearTray();
+        SizeChanged += (_, _) => PositionNearTray(_lastAnchorPointDip);
         UpdateSummary();
     }
 
@@ -85,38 +101,61 @@ public partial class TrayFlyoutWindow : Window
             ThemeManager.IsTransparencyEnabled ? "FlyoutTintBrush" : "FlyoutSolidBrush");
     }
 
-    public void ShowNearTray()
+    public void ShowNearTray(Point? anchorPointDip = null)
     {
         _animGeneration++;
         _isClosingAnimated = false;
+        _lastAnchorPointDip = anchorPointDip;
 
         UpdateSummary();
-        PositionNearTray();
+        PositionNearTray(anchorPointDip);
 
-        // Cancel any in-flight exit animation and start cleanly from the right edge
+        // Cancel any in-flight exit animation and start cleanly from the active edge
         SlideHost.BeginAnimation(OpacityProperty, null);
         FlyoutSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+        FlyoutSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
         SlideHost.Opacity = 0;
-        FlyoutSlideTransform.X = SlideOffsetX;
+        FlyoutSlideTransform.X = _lastPlacement.SlideStartX;
+        FlyoutSlideTransform.Y = _lastPlacement.SlideStartY;
 
         if (!IsVisible)
         {
             Show();
         }
         ApplyThemeBackdrop();
-        PositionNearTray();
+        PositionNearTray(anchorPointDip);
         Activate();
 
-        var slideIn = new DoubleAnimation(SlideOffsetX, 0, SlideInDuration)
+        if (Math.Abs(_lastPlacement.SlideStartX) > 0.01)
         {
-            EasingFunction = SlideInEase
-        };
+            var slideInX = new DoubleAnimation(_lastPlacement.SlideStartX, 0, SlideInDuration)
+            {
+                EasingFunction = SlideInEase
+            };
+            FlyoutSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideInX);
+        }
+        else
+        {
+            FlyoutSlideTransform.X = 0;
+        }
+
+        if (Math.Abs(_lastPlacement.SlideStartY) > 0.01)
+        {
+            var slideInY = new DoubleAnimation(_lastPlacement.SlideStartY, 0, SlideInDuration)
+            {
+                EasingFunction = SlideInEase
+            };
+            FlyoutSlideTransform.BeginAnimation(TranslateTransform.YProperty, slideInY);
+        }
+        else
+        {
+            FlyoutSlideTransform.Y = 0;
+        }
+
         var fadeIn = new DoubleAnimation(0, 1, FadeInDuration)
         {
             EasingFunction = SlideInEase
         };
-
-        FlyoutSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideIn);
         SlideHost.BeginAnimation(OpacityProperty, fadeIn);
     }
 
@@ -130,8 +169,10 @@ public partial class TrayFlyoutWindow : Window
             _isClosingAnimated = false;
             SlideHost.BeginAnimation(OpacityProperty, null);
             FlyoutSlideTransform.BeginAnimation(TranslateTransform.XProperty, null);
+            FlyoutSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
             SlideHost.Opacity = 0;
-            FlyoutSlideTransform.X = SlideOffsetX;
+            FlyoutSlideTransform.X = _lastPlacement.SlideOutX;
+            FlyoutSlideTransform.Y = _lastPlacement.SlideOutY;
 
             _suppressDeactivateClose = true;
             Hide();
@@ -144,12 +185,27 @@ public partial class TrayFlyoutWindow : Window
         int gen = ++_animGeneration;
 
         double startX = FlyoutSlideTransform.X;
+        double startY = FlyoutSlideTransform.Y;
         double startOpacity = SlideHost.Opacity;
 
-        var slideOut = new DoubleAnimation(startX, SlideOffsetX, SlideOutDuration)
+        if (Math.Abs(_lastPlacement.SlideOutX) > 0.01 || Math.Abs(startX) > 0.01)
         {
-            EasingFunction = SlideOutEase
-        };
+            var slideOutX = new DoubleAnimation(startX, _lastPlacement.SlideOutX, SlideOutDuration)
+            {
+                EasingFunction = SlideOutEase
+            };
+            FlyoutSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideOutX);
+        }
+
+        if (Math.Abs(_lastPlacement.SlideOutY) > 0.01 || Math.Abs(startY) > 0.01)
+        {
+            var slideOutY = new DoubleAnimation(startY, _lastPlacement.SlideOutY, SlideOutDuration)
+            {
+                EasingFunction = SlideOutEase
+            };
+            FlyoutSlideTransform.BeginAnimation(TranslateTransform.YProperty, slideOutY);
+        }
+
         var fadeOut = new DoubleAnimation(startOpacity, 0, FadeOutDuration)
         {
             EasingFunction = SlideOutEase
@@ -163,7 +219,6 @@ public partial class TrayFlyoutWindow : Window
             _suppressDeactivateClose = false;
         };
 
-        FlyoutSlideTransform.BeginAnimation(TranslateTransform.XProperty, slideOut);
         SlideHost.BeginAnimation(OpacityProperty, fadeOut);
     }
 
@@ -183,19 +238,26 @@ public partial class TrayFlyoutWindow : Window
         UpdateSummary();
         if (IsVisible)
         {
-            PositionNearTray();
+            PositionNearTray(_lastAnchorPointDip);
         }
     }
 
-    private void PositionNearTray()
+    private void PositionNearTray(Point? anchorPointDip = null)
     {
-        Rect workArea = SystemParameters.WorkArea;
+        var env = _taskbarEnvironment.ResolveForAnchor(anchorPointDip);
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : 180;
 
-        // Flush to the right edge of the work area (inner SlideHost margin provides crisp 12px resting inset)
-        Left = Math.Max(workArea.Left, workArea.Right - w);
-        Top = Math.Max(workArea.Top, workArea.Bottom - h);
+        var placement = TaskbarEnvironmentService.ComputeFlyoutPlacement(env, w, h, anchorPointDip);
+        _lastPlacement = placement;
+
+        if (SlideHost.Margin != placement.SlideHostMargin)
+        {
+            SlideHost.Margin = placement.SlideHostMargin;
+        }
+
+        Left = placement.Left;
+        Top = placement.Top;
     }
 
     private void Window_Deactivated(object? sender, EventArgs e)

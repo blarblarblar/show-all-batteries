@@ -12,6 +12,8 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     private readonly Action<AppSettings> _onSettingsChanged;
     private AppSettings _currentSettings = AppSettings.CreateDefaults();
     private bool _isLoading;
+    private bool _isRestrictedTrayHost;
+    private string? _detectedHostName;
 
     public SettingsView(StartupRegistrationService startupService, Action<AppSettings> onSettingsChanged)
     {
@@ -21,18 +23,32 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     }
 
     public bool IsShowRecentlyInactiveChecked => ShowRecentlyInactiveToggle.IsChecked == true;
+    public bool IsInlineBatteryStripChecked => InlineBatteryStripToggle.IsChecked == true;
+    public bool IsRetroCellsEnabled => TrayStyleRetroCellsRadio.IsEnabled;
+    public bool IsFluentSpectrumEnabled => TrayStyleFluentSpectrumRadio.IsEnabled;
+    public bool IsMonochromeCellsEnabled => TrayStyleMonochromeCellsRadio.IsEnabled;
+    public bool IsClassicRainbowEnabled => TrayStyleClassicRainbowRadio.IsEnabled;
+    public bool IsMonochromeCellsSelected => TrayStyleMonochromeCellsRadio.IsChecked == true;
+    public bool IsClassicRainbowSelected => TrayStyleClassicRainbowRadio.IsChecked == true;
+    public bool IsRestrictedTrayNoticeVisible => RestrictedTrayNoticeBorder.Visibility == Visibility.Visible;
+    public string RestrictedTrayNoticeMessage => RestrictedTrayNoticeText.Text;
 
     public void SetShowRecentlyInactiveToggle(bool enabled)
     {
         ShowRecentlyInactiveToggle.IsChecked = enabled;
     }
 
-    public void LoadSettings(AppSettings settings)
+    public void LoadSettings(AppSettings settings, TaskbarEnvironmentSnapshot? environment = null)
     {
         _isLoading = true;
         try
         {
             _currentSettings = settings.Clone().Normalize();
+            if (environment.HasValue)
+            {
+                _isRestrictedTrayHost = environment.Value.IsRestrictedTrayHost;
+                _detectedHostName = environment.Value.DetectedHostName;
+            }
 
             // Reflect actual HKCU Run registration state for Start with Windows
             bool actualStartup = _startupService.IsEnabled();
@@ -44,7 +60,27 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
             StartWithWindowsToggle.IsChecked = actualStartup;
             DynamicTrayIconToggle.IsChecked = _currentSettings.DynamicTrayIconEnabled;
-            SelectTrayStyleRadio(_currentSettings.TrayIconStyle);
+            ApplyTrayHostRestrictions();
+
+            InlineBatteryStripToggle.IsChecked = _currentSettings.InlineBatteryStripEnabled;
+            StripPlacementInsideRadio.IsChecked = !string.Equals(
+                _currentSettings.InlineStripPlacement,
+                AppSettings.StripPlacementBelowMenuBar,
+                StringComparison.OrdinalIgnoreCase);
+            StripPlacementBelowRadio.IsChecked = string.Equals(
+                _currentSettings.InlineStripPlacement,
+                AppSettings.StripPlacementBelowMenuBar,
+                StringComparison.OrdinalIgnoreCase);
+            StripClickFlyoutRadio.IsChecked = !string.Equals(
+                _currentSettings.InlineStripClickAction,
+                AppSettings.StripClickOpenDashboard,
+                StringComparison.OrdinalIgnoreCase);
+            StripClickDashboardRadio.IsChecked = string.Equals(
+                _currentSettings.InlineStripClickAction,
+                AppSettings.StripClickOpenDashboard,
+                StringComparison.OrdinalIgnoreCase);
+            StripAutoHideFullscreenToggle.IsChecked = _currentSettings.InlineStripAutoHideInFullscreen;
+            ResetStripPositionButton.IsEnabled = _currentSettings.InlineStripRightOffsetDip.HasValue;
 
             LowBatteryNoticesToggle.IsChecked = _currentSettings.LowBatteryNoticesEnabled;
             GentleThresholdSlider.Value = _currentSettings.GentleThresholdPercent;
@@ -141,8 +177,20 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     {
         if (_isLoading || !IsLoaded) return;
 
-        ReadUiIntoSettings();
+        if (sender is RadioButton rb && rb.Tag is string tag)
+        {
+            _currentSettings.TrayIconStyle = tag;
+        }
+        ReadUiIntoSettings(includeTrayStyle: false);
         EmitSettingsChanged("Tray icon style updated");
+    }
+
+    private void ResetStripPositionButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        _currentSettings.InlineStripRightOffsetDip = null;
+        ResetStripPositionButton.IsEnabled = false;
+        EmitSettingsChanged("Strip position reset");
     }
 
     private void SettingControl_Changed(object sender, RoutedEventArgs e)
@@ -150,7 +198,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         if (_isLoading || !IsLoaded) return;
 
         UpdateSubSectionStates();
-        ReadUiIntoSettings();
+        ReadUiIntoSettings(includeTrayStyle: !_isRestrictedTrayHost);
         EmitSettingsChanged("Saved");
     }
 
@@ -163,7 +211,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         EmitSettingsChanged("Restored default settings");
     }
 
-    private void ReadUiIntoSettings()
+    private void ReadUiIntoSettings(bool includeTrayStyle = true)
     {
         if (ThemeLightRadio.IsChecked == true)
             _currentSettings.ThemeMode = "Light";
@@ -174,12 +222,28 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
         _currentSettings.ShowRecentlyInactiveDevices = ShowRecentlyInactiveToggle.IsChecked == true;
         _currentSettings.DynamicTrayIconEnabled = DynamicTrayIconToggle.IsChecked == true;
-        if (TrayStyleFluentSpectrumRadio.IsChecked == true)
-            _currentSettings.TrayIconStyle = AppSettings.TrayStyleFluentSpectrum;
-        else if (TrayStyleClassicRainbowRadio.IsChecked == true)
-            _currentSettings.TrayIconStyle = AppSettings.TrayStyleClassicRainbow;
-        else
-            _currentSettings.TrayIconStyle = AppSettings.TrayStyleRetroCells;
+
+        if (includeTrayStyle)
+        {
+            if (TrayStyleFluentSpectrumRadio.IsChecked == true)
+                _currentSettings.TrayIconStyle = AppSettings.TrayStyleFluentSpectrum;
+            else if (TrayStyleMonochromeCellsRadio.IsChecked == true)
+                _currentSettings.TrayIconStyle = AppSettings.TrayStyleMonochromeCells;
+            else if (TrayStyleClassicRainbowRadio.IsChecked == true)
+                _currentSettings.TrayIconStyle = AppSettings.TrayStyleClassicRainbow;
+            else
+                _currentSettings.TrayIconStyle = AppSettings.TrayStyleRetroCells;
+        }
+
+        _currentSettings.InlineBatteryStripEnabled = InlineBatteryStripToggle.IsChecked == true;
+        _currentSettings.InlineStripPlacement = StripPlacementBelowRadio.IsChecked == true
+            ? AppSettings.StripPlacementBelowMenuBar
+            : AppSettings.StripPlacementInsideMenuBar;
+        _currentSettings.InlineStripClickAction = StripClickDashboardRadio.IsChecked == true
+            ? AppSettings.StripClickOpenDashboard
+            : AppSettings.StripClickToggleFlyout;
+        _currentSettings.InlineStripAutoHideInFullscreen = StripAutoHideFullscreenToggle.IsChecked == true;
+
         _currentSettings.LowBatteryNoticesEnabled = LowBatteryNoticesToggle.IsChecked == true;
         _currentSettings.GentleThresholdPercent = (int)Math.Round(GentleThresholdSlider.Value);
         _currentSettings.CriticalThresholdPercent = (int)Math.Round(CriticalThresholdSlider.Value);
@@ -205,11 +269,58 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
     private void UpdateSubSectionStates()
     {
+        InlineStripOptionsPanel.IsEnabled = InlineBatteryStripToggle.IsChecked == true;
+        InlineStripOptionsPanel.Opacity = InlineStripOptionsPanel.IsEnabled ? 1.0 : 0.48;
+        ResetStripPositionButton.IsEnabled = InlineStripOptionsPanel.IsEnabled && _currentSettings.InlineStripRightOffsetDip.HasValue;
+
         LowBatteryOptionsPanel.IsEnabled = LowBatteryNoticesToggle.IsChecked == true;
         LowBatteryOptionsPanel.Opacity = LowBatteryOptionsPanel.IsEnabled ? 1.0 : 0.48;
 
         FullChargeTargetRow.IsEnabled = FullChargeNoticesToggle.IsChecked == true;
         FullChargeTargetRow.Opacity = FullChargeTargetRow.IsEnabled ? 1.0 : 0.48;
+    }
+
+    private void ApplyTrayHostRestrictions()
+    {
+        if (_isRestrictedTrayHost)
+        {
+            DynamicTrayIconRow.IsEnabled = false;
+            DynamicTrayIconRow.Opacity = 0.48;
+
+            TrayStyleRetroCellsRadio.IsEnabled = false;
+            TrayStyleFluentSpectrumRadio.IsEnabled = false;
+            TrayStyleMonochromeCellsRadio.IsEnabled = true;
+            TrayStyleClassicRainbowRadio.IsEnabled = true;
+
+            string hostLabel = string.IsNullOrWhiteSpace(_detectedHostName)
+                ? "Your active menu bar"
+                : _detectedHostName;
+            RestrictedTrayNoticeText.Text =
+                $"{hostLabel} uses static tray icons and does not display live dynamic icons or hover tooltips. " +
+                "Dynamic styles are disabled here — using static Monochrome Cells (or switch to Classic Rainbow), " +
+                "and enable the Glanceable Inline Battery Strip below for live at-a-glance percentages.";
+            RestrictedTrayNoticeBorder.Visibility = Visibility.Visible;
+
+            var effectiveStyle = TrayIconRenderer.ResolveEffectiveStyle(
+                TrayIconRenderer.ParseStyle(_currentSettings.TrayIconStyle),
+                isRestrictedTrayHost: true);
+            SelectTrayStyleRadio(effectiveStyle == TrayIconStyleKind.ClassicRainbow
+                ? AppSettings.TrayStyleClassicRainbow
+                : AppSettings.TrayStyleMonochromeCells);
+        }
+        else
+        {
+            DynamicTrayIconRow.IsEnabled = true;
+            DynamicTrayIconRow.Opacity = 1.0;
+
+            TrayStyleRetroCellsRadio.IsEnabled = true;
+            TrayStyleFluentSpectrumRadio.IsEnabled = true;
+            TrayStyleMonochromeCellsRadio.IsEnabled = true;
+            TrayStyleClassicRainbowRadio.IsEnabled = true;
+            RestrictedTrayNoticeBorder.Visibility = Visibility.Collapsed;
+
+            SelectTrayStyleRadio(_currentSettings.TrayIconStyle);
+        }
     }
 
     private void EmitSettingsChanged(string statusMessage)
@@ -232,6 +343,8 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     {
         if (string.Equals(trayStyle, AppSettings.TrayStyleFluentSpectrum, StringComparison.OrdinalIgnoreCase))
             TrayStyleFluentSpectrumRadio.IsChecked = true;
+        else if (string.Equals(trayStyle, AppSettings.TrayStyleMonochromeCells, StringComparison.OrdinalIgnoreCase))
+            TrayStyleMonochromeCellsRadio.IsChecked = true;
         else if (string.Equals(trayStyle, AppSettings.TrayStyleClassicRainbow, StringComparison.OrdinalIgnoreCase))
             TrayStyleClassicRainbowRadio.IsChecked = true;
         else

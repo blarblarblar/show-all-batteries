@@ -88,11 +88,11 @@
         </Style>
     </Window.Resources>
 
-    <!-- Stationary Right-Edge Clipped Host: card slides smoothly in/out from the right without bleeding onto adjacent monitors -->
+    <!-- Clipped Host: card slides smoothly in/out from the active taskbar edge (Top/Left/Right/Bottom) without bleeding onto adjacent monitors -->
     <Grid ClipToBounds="True">
         <Grid x:Name="SlideHost" Margin="16,14,12,12">
             <Grid.RenderTransform>
-                <TranslateTransform x:Name="FlyoutSlideTransform" X="0" />
+                <TranslateTransform x:Name="FlyoutSlideTransform" X="0" Y="0" />
             </Grid.RenderTransform>
 
             <!-- Decoupled Soft Elevation Shadow -->

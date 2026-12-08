@@ -104,16 +104,19 @@ internal static class Program
         RunTest(results, "12. Sleep/Wake Coalescing, Zero Steady-State Overhead & Sleep-Gap History", TestSleepWakeCoalescingAndHistoryContinuity);
         RunTest(results, "13. Custom Device Aliases Persistence, UI Propagation & Hardware Isolation", TestCustomDeviceAliases);
         RunTest(results, "14. Recently Inactive Devices Toggle, Hydration & Strict Guardrails < 50ms", TestRecentlyInactiveDevicesAndGuardrails);
+        RunTest(results, "15. Adaptive 4-Edge Taskbar & Muelle Top-Bar Flyout Positioning", TestAdaptiveTaskbarAndFlyoutPositioning);
+        RunTest(results, "16. Monochrome Cells Icon, Restricted-Tray Detection & Settings Gating", TestMonochromeIconAndRestrictedTrayGating);
+        RunTest(results, "17. Inline Battery Strip Latency (< 50ms), Fullscreen Auto-Hide & GPU Hygiene", TestInlineBatteryStripLatencyAndGpuHygiene);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "15. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "16. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "18. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "19. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
             results.Add(new TestResult(
-                "15-16. Real Process Startup & Single-Instance",
+                "18-19. Real Process Startup & Single-Instance",
                 false,
                 "App executable not found",
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
@@ -1743,6 +1746,366 @@ internal static class Program
             try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }
             try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
             try { if (File.Exists(tempIdentityPath)) File.Delete(tempIdentityPath); } catch { }
+        }
+    }
+
+    private static string TestAdaptiveTaskbarAndFlyoutPositioning()
+    {
+        const double flyoutW = 360;
+        const double flyoutH = 260;
+
+        // 1. Muelle Top Bar (Shell_TrayWnd hidden, 32 DIP top WorkArea inset)
+        var muelleScreen = new ScreenGeometry(
+            MonitorBoundsDip: new Rect(0, 0, 3008, 1692),
+            WorkAreaDip: new Rect(0, 32, 3008, 1660),
+            DpiScaleX: 1.0,
+            DpiScaleY: 1.0,
+            IsPrimary: true);
+
+        var muelleEdgeClick = TaskbarEnvironmentService.ResolveEdge(
+            muelleScreen,
+            clickPointDip: new System.Windows.Point(2810, 16),
+            isNativeTaskbarVisible: false,
+            nativeTaskbarEdge: TaskbarEdge.Bottom,
+            nativeTaskbarRectDip: new Rect(0, 1644, 3008, 48));
+        Assert(muelleEdgeClick == TaskbarEdge.Top, $"Expected Top edge for Muelle click, got {muelleEdgeClick}");
+
+        var muelleEdgeNoClick = TaskbarEnvironmentService.ResolveEdge(
+            muelleScreen,
+            clickPointDip: null,
+            isNativeTaskbarVisible: false,
+            nativeTaskbarEdge: TaskbarEdge.Bottom,
+            nativeTaskbarRectDip: new Rect(0, 1644, 3008, 48));
+        Assert(muelleEdgeNoClick == TaskbarEdge.Top, $"Expected Top edge for Muelle work-area inset, got {muelleEdgeNoClick}");
+
+        var muelleEnv = new TaskbarEnvironmentSnapshot(TaskbarEdge.Top, muelleScreen, true, "Muelle", false, 32, null);
+        var topPlacement = TaskbarEnvironmentService.ComputeFlyoutPlacement(muelleEnv, flyoutW, flyoutH, new System.Windows.Point(2810, 16));
+        Assert(topPlacement.AnchorEdge == TaskbarEdge.Top
+               && Math.Abs(topPlacement.Top - 32) < 0.5
+               && topPlacement.Left >= 0 && topPlacement.Left + flyoutW <= 3008
+               && topPlacement.SlideStartY < 0 && topPlacement.SlideStartX == 0,
+            $"Unexpected Muelle Top flyout placement: {topPlacement}");
+
+        // 2. Native Windows 11 Top Taskbar on secondary multi-monitor offset
+        var secTopScreen = new ScreenGeometry(
+            MonitorBoundsDip: new Rect(1920, 0, 1920, 1080),
+            WorkAreaDip: new Rect(1920, 40, 1920, 1040),
+            DpiScaleX: 1.25,
+            DpiScaleY: 1.25,
+            IsPrimary: false);
+        var secTopEdge = TaskbarEnvironmentService.ResolveEdge(
+            secTopScreen,
+            clickPointDip: new System.Windows.Point(3780, 18),
+            isNativeTaskbarVisible: true,
+            nativeTaskbarEdge: TaskbarEdge.Top,
+            nativeTaskbarRectDip: new Rect(1920, 0, 1920, 40));
+        Assert(secTopEdge == TaskbarEdge.Top, $"Expected secondary Top edge, got {secTopEdge}");
+        var secTopPlace = TaskbarEnvironmentService.ComputeFlyoutPlacement(
+            new TaskbarEnvironmentSnapshot(secTopEdge, secTopScreen, false, null, true, 40, null),
+            flyoutW, flyoutH, new System.Windows.Point(3780, 18));
+        Assert(secTopPlace.Left >= 1920 && secTopPlace.Left + flyoutW <= 3840 && Math.Abs(secTopPlace.Top - 40) < 0.5,
+            $"Secondary Top flyout not clamped inside monitor bounds: {secTopPlace}");
+
+        // 3. Left Taskbar
+        var leftScreen = new ScreenGeometry(new Rect(0, 0, 1920, 1080), new Rect(64, 0, 1856, 1080), 1, 1, true);
+        var leftEdge = TaskbarEnvironmentService.ResolveEdge(leftScreen, new System.Windows.Point(32, 980), true, TaskbarEdge.Left, new Rect(0, 0, 64, 1080));
+        Assert(leftEdge == TaskbarEdge.Left, $"Expected Left edge, got {leftEdge}");
+        var leftPlace = TaskbarEnvironmentService.ComputeFlyoutPlacement(
+            new TaskbarEnvironmentSnapshot(leftEdge, leftScreen, false, null, true, 0, null),
+            flyoutW, flyoutH, new System.Windows.Point(32, 980));
+        Assert(leftPlace.AnchorEdge == TaskbarEdge.Left && Math.Abs(leftPlace.Left - 64) < 0.5 && leftPlace.SlideStartX < 0 && leftPlace.SlideStartY == 0,
+            $"Unexpected Left flyout placement: {leftPlace}");
+
+        // 4. Right Taskbar
+        var rightScreen = new ScreenGeometry(new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1856, 1080), 1, 1, true);
+        var rightEdge = TaskbarEnvironmentService.ResolveEdge(rightScreen, new System.Windows.Point(1888, 960), true, TaskbarEdge.Right, new Rect(1856, 0, 64, 1080));
+        Assert(rightEdge == TaskbarEdge.Right, $"Expected Right edge, got {rightEdge}");
+        var rightPlace = TaskbarEnvironmentService.ComputeFlyoutPlacement(
+            new TaskbarEnvironmentSnapshot(rightEdge, rightScreen, false, null, true, 0, null),
+            flyoutW, flyoutH, new System.Windows.Point(1888, 960));
+        Assert(rightPlace.AnchorEdge == TaskbarEdge.Right && Math.Abs(rightPlace.Left - (1856 - flyoutW)) < 0.5 && rightPlace.SlideStartX > 0 && rightPlace.SlideStartY == 0,
+            $"Unexpected Right flyout placement: {rightPlace}");
+
+        // 5. Bottom Taskbar (default)
+        var bottomScreen = new ScreenGeometry(new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1, 1, true);
+        var bottomEdge = TaskbarEnvironmentService.ResolveEdge(bottomScreen, new System.Windows.Point(1840, 1056), true, TaskbarEdge.Bottom, new Rect(0, 1032, 1920, 48));
+        Assert(bottomEdge == TaskbarEdge.Bottom, $"Expected Bottom edge, got {bottomEdge}");
+        var bottomPlace = TaskbarEnvironmentService.ComputeFlyoutPlacement(
+            new TaskbarEnvironmentSnapshot(bottomEdge, bottomScreen, false, null, true, 0, null),
+            flyoutW, flyoutH, new System.Windows.Point(1840, 1056));
+        Assert(bottomPlace.AnchorEdge == TaskbarEdge.Bottom && Math.Abs(bottomPlace.Top - (1032 - flyoutH)) < 0.5 && bottomPlace.SlideStartX > 0 && bottomPlace.SlideStartY == 0,
+            $"Unexpected Bottom flyout placement: {bottomPlace}");
+
+        // 6. Real TrayFlyoutWindow live positioning check on offscreen Muelle monitor
+        var offscreenTopScreen = new ScreenGeometry(new Rect(-20000, 0, 1920, 1080), new Rect(-20000, 32, 1920, 1048), 1, 1, true);
+        var envSvc = new TaskbarEnvironmentService(_ => new TaskbarEnvironmentSnapshot(
+            TaskbarEdge.Top, offscreenTopScreen, true, "Muelle", false, 32, null));
+        var devices = new System.Collections.ObjectModel.ObservableCollection<DeviceInfo>(BuildSimulatedDevices(3, 1, 0));
+        var flyout = new TrayFlyoutWindow(
+            devices,
+            onSelectDevice: _ => { },
+            onOpenDashboard: () => { },
+            onOpenSettings: () => { },
+            onRefresh: () => Task.CompletedTask,
+            taskbarEnvironment: envSvc)
+        {
+            ShowActivated = false
+        };
+        try
+        {
+            flyout.ShowNearTray(new System.Windows.Point(-18300, 16));
+            PumpWpfLayout(flyout);
+            Assert(flyout.ActiveAnchorEdge == TaskbarEdge.Top, $"Expected live flyout edge Top, got {flyout.ActiveAnchorEdge}");
+            Assert(Math.Abs(flyout.Top - 32.0) < 0.5, $"Expected live flyout Top=32 below top bar, got {flyout.Top}");
+            Assert(flyout.LastPlacement.SlideStartY < 0 && flyout.LastPlacement.SlideStartX == 0,
+                $"Expected live flyout downward slide motion, got ({flyout.LastPlacement.SlideStartX}, {flyout.LastPlacement.SlideStartY})");
+            flyout.HideFlyout(animate: false);
+        }
+        finally
+        {
+            flyout.Detach();
+            flyout.Close();
+        }
+
+        return "Top (Muelle + Win11 multi-mon), Left (-X), Right (+X), Bottom (+X) & live TrayFlyoutWindow drop-down verified";
+    }
+
+    private static string TestMonochromeIconAndRestrictedTrayGating()
+    {
+        // 1. Verify MonochromeCells pixel rendering is strictly monochromatic & adapts Light vs Dark
+        static (int opaquePixels, double avgLuma, int maxChroma) InspectMonochromeBitmap(bool isLightBar)
+        {
+            using var bmp = TrayIconRenderer.RenderPreviewBitmap(
+                TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Default, anyCharging: false, isLightTaskbar: isLightBar);
+            Assert(bmp.Width == 32 && bmp.Height == 32, "Expected 32x32 MonochromeCells bitmap");
+            int count = 0;
+            double lumaSum = 0;
+            int maxChroma = 0;
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                for (int x = 0; x < bmp.Width; x++)
+                {
+                    var px = bmp.GetPixel(x, y);
+                    if (px.A < 180) continue;
+                    count++;
+                    int cMax = Math.Max(px.R, Math.Max(px.G, px.B));
+                    int cMin = Math.Min(px.R, Math.Min(px.G, px.B));
+                    maxChroma = Math.Max(maxChroma, cMax - cMin);
+                    lumaSum += 0.2126 * px.R + 0.7152 * px.G + 0.0722 * px.B;
+                }
+            }
+            return (count, count > 0 ? lumaSum / count : 0, maxChroma);
+        }
+
+        var darkStats = InspectMonochromeBitmap(isLightBar: false);
+        var lightStats = InspectMonochromeBitmap(isLightBar: true);
+        Assert(darkStats.opaquePixels >= 120 && darkStats.avgLuma > 235 && darkStats.maxChroma <= 12,
+            $"Dark MonochromeCells icon failed contrast/monochrome check: px={darkStats.opaquePixels}, luma={darkStats.avgLuma:F1}, chroma={darkStats.maxChroma}");
+        Assert(lightStats.opaquePixels >= 120 && lightStats.avgLuma < 45 && lightStats.maxChroma <= 12,
+            $"Light MonochromeCells icon failed contrast/monochrome check: px={lightStats.opaquePixels}, luma={lightStats.avgLuma:F1}, chroma={lightStats.maxChroma}");
+
+        // 2. Verify restricted-tray host detection rules
+        var muelleScreen = new ScreenGeometry(new Rect(0, 0, 3008, 1692), new Rect(0, 32, 3008, 1660), 1, 1, true);
+        var win11Screen = new ScreenGeometry(new Rect(0, 0, 1920, 1080), new Rect(0, 0, 1920, 1032), 1, 1, true);
+
+        var (muelleRestricted, muelleName) = TaskbarEnvironmentService.DetectRestrictedTrayHost(
+            new[] { "explorer", "muelle" }, isNativeTaskbarVisible: false, muelleScreen);
+        Assert(muelleRestricted && muelleName == "Muelle", $"Expected Muelle detection, got ({muelleRestricted}, '{muelleName}')");
+
+        var (fallbackRestricted, fallbackName) = TaskbarEnvironmentService.DetectRestrictedTrayHost(
+            new[] { "explorer" }, isNativeTaskbarVisible: false, muelleScreen);
+        Assert(fallbackRestricted && !string.IsNullOrWhiteSpace(fallbackName), "Expected structural top-bar restricted fallback");
+
+        var (nativeRestricted, _) = TaskbarEnvironmentService.DetectRestrictedTrayHost(
+            new[] { "explorer" }, isNativeTaskbarVisible: true, win11Screen);
+        Assert(!nativeRestricted, "Native visible Windows taskbar must not be flagged as restricted");
+
+        // 3. Verify ComputeState automatic fallback & zero dynamic churn in restricted mode
+        var devices = BuildSimulatedDevices(connectedCount: 3, chargingCount: 1, inactiveCount: 0);
+        var retroSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = AppSettings.TrayStyleRetroCells }.Normalize();
+        var restrictedStateDark = TrayIconRenderer.ComputeState(devices, retroSettings, isLightTaskbarOverride: false, isRestrictedTrayHost: true);
+        var restrictedStateLight = TrayIconRenderer.ComputeState(devices, retroSettings, isLightTaskbarOverride: true, isRestrictedTrayHost: true);
+        Assert(restrictedStateDark.Style == TrayIconStyleKind.MonochromeCells && !restrictedStateDark.DynamicEnabled,
+            $"Expected automatic MonochromeCells static fallback, got {restrictedStateDark}");
+        Assert(restrictedStateLight.Style == TrayIconStyleKind.MonochromeCells && restrictedStateLight.IsLightTaskbar && restrictedStateLight != restrictedStateDark,
+            "MonochromeCells state must flip cleanly between Light and Dark taskbar modes");
+
+        var classicSettings = new AppSettings { DynamicTrayIconEnabled = true, TrayIconStyle = AppSettings.TrayStyleClassicRainbow }.Normalize();
+        var restrictedClassic = TrayIconRenderer.ComputeState(devices, classicSettings, isLightTaskbarOverride: false, isRestrictedTrayHost: true);
+        Assert(restrictedClassic.Style == TrayIconStyleKind.ClassicRainbow && !restrictedClassic.DynamicEnabled,
+            $"Explicit ClassicRainbow preference should remain honored in restricted mode, got {restrictedClassic}");
+
+        // 4. Verify SettingsView 4-card gating in restricted vs standard Windows 11 environments
+        var provider = new SimulatedDeviceProvider { NextDevices = devices };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+
+        bool simulateRestricted = true;
+        var envSvc = new TaskbarEnvironmentService(_ => simulateRestricted
+            ? new TaskbarEnvironmentSnapshot(TaskbarEdge.Top, muelleScreen, true, "Muelle", false, 32, null)
+            : new TaskbarEnvironmentSnapshot(TaskbarEdge.Bottom, win11Screen, false, null, true, 0, null));
+
+        var win = new MainWindow(
+            monitor,
+            autoStartMonitor: false,
+            createTrayIcon: false,
+            initialSettings: retroSettings,
+            taskbarEnvironment: envSvc)
+        {
+            Left = -20000,
+            Top = -20000,
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+        try
+        {
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            win.OpenSettings();
+            PumpWpfLayout(win);
+
+            var sv = win.SettingsPanelView!;
+            Assert(!sv.IsRetroCellsEnabled && !sv.IsFluentSpectrumEnabled,
+                "Dynamic tray styles (RetroCells, FluentSpectrum) must be disabled in Muelle restricted mode");
+            Assert(sv.IsMonochromeCellsEnabled && sv.IsClassicRainbowEnabled && sv.IsMonochromeCellsSelected,
+                "MonochromeCells (selected) and ClassicRainbow must remain enabled in restricted mode");
+            Assert(sv.IsRestrictedTrayNoticeVisible && sv.RestrictedTrayNoticeMessage.Contains("Muelle", StringComparison.OrdinalIgnoreCase),
+                $"Expected explanatory restricted-tray notice mentioning Muelle, got vis={sv.IsRestrictedTrayNoticeVisible}, msg='{sv.RestrictedTrayNoticeMessage}'");
+
+            // Switch to standard Windows 11 taskbar -> all 4 styles enabled and notice hidden
+            simulateRestricted = false;
+            win.NavigateBackToAllDevices();
+            win.OpenSettings();
+            PumpWpfLayout(win);
+            Assert(sv.IsRetroCellsEnabled && sv.IsFluentSpectrumEnabled && sv.IsMonochromeCellsEnabled && sv.IsClassicRainbowEnabled,
+                "All 4 tray icon styles must be enabled on standard Windows 11 taskbar");
+            Assert(!sv.IsRestrictedTrayNoticeVisible, "Restricted-tray notice must hide on standard Windows 11 taskbar");
+
+            return $"MonochromeCells dark(luma={darkStats.avgLuma:F0})/light(luma={lightStats.avgLuma:F0}, chroma<={Math.Max(darkStats.maxChroma, lightStats.maxChroma)}), Muelle fallback & 4-card Settings gating OK";
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+    }
+
+    private static string TestInlineBatteryStripLatencyAndGpuHygiene()
+    {
+        var offscreenMuelleScreen = new ScreenGeometry(
+            MonitorBoundsDip: new Rect(-20000, 0, 1920, 1080),
+            WorkAreaDip: new Rect(-20000, 32, 1920, 1048),
+            DpiScaleX: 1.0,
+            DpiScaleY: 1.0,
+            IsPrimary: true);
+
+        bool simFullscreen = false;
+        var envSvc = new TaskbarEnvironmentService(_ => new TaskbarEnvironmentSnapshot(
+            TaskbarEdge.Top, offscreenMuelleScreen, true, "Muelle", false, 32, null));
+        var notifSvc = new UserNotificationStateService(
+            suppressOverride: () => false,
+            fullscreenOverride: () => simFullscreen);
+
+        var devices = BuildSimulatedDevices(connectedCount: 6, chargingCount: 2, inactiveCount: 2);
+        devices[2].BatteryPercent = 18; // Low
+        devices[3].BatteryPercent = 7;  // Critical
+        devices[4].LeftBatteryPercent = 90;
+        devices[4].RightBatteryPercent = 85;
+        devices[4].CaseBatteryPercent = 70;
+
+        var provider = new SimulatedDeviceProvider { NextDevices = devices };
+        using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: false);
+
+        var settings = AppSettings.CreateDefaults();
+        settings.InlineBatteryStripEnabled = true;
+        settings.InlineStripPlacement = AppSettings.StripPlacementInsideMenuBar;
+        settings.InlineStripAutoHideInFullscreen = true;
+
+        var win = new MainWindow(
+            monitor,
+            autoStartMonitor: false,
+            createTrayIcon: false,
+            initialSettings: settings,
+            notificationStateService: notifSvc,
+            taskbarEnvironment: envSvc)
+        {
+            Left = -20000,
+            Top = -20000,
+            ShowActivated = false,
+            ShowInTaskbar = false
+        };
+
+        try
+        {
+            var swRender = Stopwatch.StartNew();
+            win.Show();
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+            Assert(win.InlineStrip != null, "InlineBatteryStripWindow should be instantiated when enabled");
+            PumpWpfLayout(win.InlineStrip!);
+            swRender.Stop();
+
+            var strip = win.InlineStrip!;
+            Assert(strip.RenderedDeviceCount == 6, $"Expected 6 active devices in strip (2 inactive excluded), got {strip.RenderedDeviceCount}");
+            Assert(strip.IsInsideMenuBar, "Expected strip docked inside 32 DIP top menu bar");
+            Assert(Math.Abs(strip.Top - 4.0) < 0.5, $"Expected strip vertically centered at Top=4 inside 32px bar, got Top={strip.Top}");
+            Assert(strip.Left >= offscreenMuelleScreen.MonitorBoundsDip.Left + 8
+                   && strip.Left + strip.ActualWidth <= offscreenMuelleScreen.MonitorBoundsDip.Right - 8,
+                $"Strip Left={strip.Left}, Width={strip.ActualWidth} out of monitor bounds");
+
+            // Measure 5 consecutive live battery-tick strip updates (< 50 ms average)
+            double totalTickMs = 0;
+            double totalPollMs = 0;
+            double totalPumpMs = 0;
+            for (int iter = 0; iter < 5; iter++)
+            {
+                devices[0].BatteryPercent = Math.Max(15, (devices[0].BatteryPercent ?? 80) - 1);
+                var swTick = Stopwatch.StartNew();
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                double pollEnd = swTick.Elapsed.TotalMilliseconds;
+                PumpWpfLayout(strip);
+                swTick.Stop();
+                totalPollMs += pollEnd;
+                totalPumpMs += swTick.Elapsed.TotalMilliseconds - pollEnd;
+                totalTickMs += swTick.Elapsed.TotalMilliseconds;
+            }
+            double avgTickMs = totalTickMs / 5.0;
+            Assert(avgTickMs < MaxOpenAndScanBudgetMs,
+                $"Inline strip average update latency was {avgTickMs:F2} ms (poll={totalPollMs / 5.0:F2}ms, pump={totalPumpMs / 5.0:F2}ms, budget < {MaxOpenAndScanBudgetMs} ms)");
+
+            // Gate 5 GPU hygiene: zero DropShadowEffects or perpetual animations inside the strip
+            var borders = FindVisualChildren<System.Windows.Controls.Border>(strip);
+            Assert(borders.All(b => b.Effect == null), "Inline strip must use zero GPU DropShadowEffects");
+
+            // Placement clamping check (BelowMenuBar + extreme persisted offset)
+            var belowPlacement = TaskbarEnvironmentService.ComputeInlineStripPlacement(
+                envSvc.GetCurrentEnvironment(),
+                AppSettings.StripPlacementBelowMenuBar,
+                stripWidth: 220,
+                stripHeight: 24,
+                persistedRightOffsetDip: 99999);
+            Assert(!belowPlacement.IsInsideMenuBar && Math.Abs(belowPlacement.Top - 38.0) < 0.5
+                   && Math.Abs(belowPlacement.Left - (offscreenMuelleScreen.WorkAreaDip.Left + 8.0)) < 0.5,
+                $"BelowMenuBar placement/clamping mismatch: {belowPlacement}");
+
+            // Fullscreen auto-hide & clean restore
+            simFullscreen = true;
+            strip.EvaluateFullscreenVisibility();
+            Assert(strip.IsHiddenByFullscreen && !strip.IsVisible, "Inline strip must auto-hide when fullscreen is active");
+
+            simFullscreen = false;
+            strip.EvaluateFullscreenVisibility();
+            Assert(!strip.IsHiddenByFullscreen && strip.IsVisible, "Inline strip must restore once fullscreen ends");
+
+            // Disabling setting disposes/clears strip lazily
+            var disabled = win.CurrentSettings.Clone();
+            disabled.InlineBatteryStripEnabled = false;
+            win.ApplySettings(disabled, persist: false);
+            Assert(win.InlineStrip == null, "Inline strip should close and release resources when toggled off");
+
+            return $"initial={swRender.Elapsed.TotalMilliseconds:F1}ms, tick-avg={avgTickMs:F2}ms (<50ms), 6/8 active shown, Top=4px centered, 0 effects, fullscreen auto-hide OK";
+        }
+        finally
+        {
+            win.CloseForTest();
         }
     }
 
