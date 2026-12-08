@@ -101,12 +101,13 @@ public partial class InlineBatteryStripWindow : Window
     private static readonly SolidColorBrush DarkLowInk = Freeze(new SolidColorBrush(Color.FromRgb(0xF5, 0xA6, 0x23)));
     private static readonly SolidColorBrush DarkCriticalInk = Freeze(new SolidColorBrush(Color.FromRgb(0xF8, 0x71, 0x71)));
 
-    // Pre-frozen 16x16 vector category geometries (single-stroke crisp at 12px)
-    private static readonly Geometry MouseGlyph = FreezeGeometry("M4.2,2.0 A3.8,3.8 0 0 1 11.8,2.0 L11.8,10.2 A3.8,3.8 0 0 1 4.2,10.2 Z M8,4.2 L8,6.6");
-    private static readonly Geometry KeyboardGlyph = FreezeGeometry("M1.6,4.0 L14.4,4.0 L14.4,12.0 L1.6,12.0 Z M4.0,6.8 L5.4,6.8 M7.3,6.8 L8.7,6.8 M10.6,6.8 L12.0,6.8 M4.8,9.6 L11.2,9.6");
+    // Pre-frozen vector category geometries (16-unit vertical coordinate space, vertically centered at Y=8.0
+    // with uniform stroke weight so Mouse, Headphones, Keyboard, Gamepad & Battery align crisply at 12.5 DIP)
+    private static readonly Geometry MouseGlyph = FreezeGeometry("M1.6,6.0 A3.4,3.4 0 0 1 8.4,6.0 L8.4,10.0 A3.4,3.4 0 0 1 1.6,10.0 Z M5.0,4.8 L5.0,6.8");
+    private static readonly Geometry KeyboardGlyph = FreezeGeometry("M1.4,3.8 L14.6,3.8 L14.6,12.2 L1.4,12.2 Z M3.8,6.6 L5.2,6.6 M7.3,6.6 L8.7,6.6 M10.8,6.6 L12.2,6.6 M4.6,9.6 L11.4,9.6");
     private static readonly Geometry HeadphonesGlyph = FreezeGeometry("M2.6,9.4 L2.6,8.0 A5.4,5.4 0 0 1 13.4,8.0 L13.4,9.4 M1.8,9.0 L4.4,9.0 L4.4,13.4 L1.8,13.4 Z M11.6,9.0 L14.2,9.0 L14.2,13.4 L11.6,13.4 Z");
-    private static readonly Geometry GamepadGlyph = FreezeGeometry("M3.4,5.0 L12.6,5.0 A2.2,2.2 0 0 1 14.6,7.6 L13.8,11.6 A1.6,1.6 0 0 1 11.0,12.1 L9.8,10.6 L6.2,10.6 L5.0,12.1 A1.6,1.6 0 0 1 2.2,11.6 L1.4,7.6 A2.2,2.2 0 0 1 3.4,5.0 Z M4.6,7.8 L6.6,7.8 M5.6,6.8 L5.6,8.8");
-    private static readonly Geometry BatteryGlyph = FreezeGeometry("M1.6,4.4 L12.6,4.4 L12.6,11.6 L1.6,11.6 Z M13.8,6.4 L14.8,6.4 L14.8,9.6 L13.8,9.6 Z");
+    private static readonly Geometry GamepadGlyph = FreezeGeometry("M3.4,4.2 L12.6,4.2 A2.2,2.2 0 0 1 14.6,7.0 L13.8,11.2 A1.6,1.6 0 0 1 11.0,11.8 L9.8,10.2 L6.2,10.2 L5.0,11.8 A1.6,1.6 0 0 1 2.2,11.2 L1.4,7.0 A2.2,2.2 0 0 1 3.4,4.2 Z M4.6,7.2 L6.6,7.2 M5.6,6.2 L5.6,8.2");
+    private static readonly Geometry BatteryGlyph = FreezeGeometry("M1.4,3.8 L12.4,3.8 L12.4,12.2 L1.4,12.2 Z M13.8,6.2 L14.6,6.2 L14.6,9.8 L13.8,9.8 Z");
 
     private static readonly System.Windows.Media.FontFamily TabularFont = new("Segoe UI Variable Text, Segoe UI");
 
@@ -290,6 +291,7 @@ public partial class InlineBatteryStripWindow : Window
             if (slot.LastCategory != d.Category)
             {
                 slot.IconPath.Data = GetCategoryGeometry(d.Category);
+                slot.IconPath.Width = GetCategoryBoxWidth(d.Category);
                 slot.LastCategory = d.Category;
             }
             if (!ReferenceEquals(slot.IconPath.Stroke, itemBrush))
@@ -337,7 +339,7 @@ public partial class InlineBatteryStripWindow : Window
                     FontSize = 11,
                     FontWeight = FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(7, 0, 0, 0)
+                    Margin = new Thickness(7, 0, 0, 0.75)
                 };
                 ItemsPanel.Children.Add(_overflowText);
             }
@@ -366,7 +368,7 @@ public partial class InlineBatteryStripWindow : Window
             FontWeight = FontWeights.SemiBold,
             Foreground = mutedInk,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 0, 0)
+            Margin = new Thickness(4, 0, 0, 0.75)
         };
         _emptyChip = new StackPanel
         {
@@ -389,9 +391,9 @@ public partial class InlineBatteryStripWindow : Window
                 FontFamily = TabularFont,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                MinWidth = 28,
+                MinWidth = 24,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(4.5, 0, 0, 0)
+                Margin = new Thickness(4, 0, 0, 0.75)
             };
             var root = new StackPanel
             {
@@ -750,6 +752,12 @@ public partial class InlineBatteryStripWindow : Window
         _ => BatteryGlyph
     };
 
+    private static double GetCategoryBoxWidth(DeviceCategory category) => category switch
+    {
+        DeviceCategory.Mouse => 10.0,
+        _ => 16.0
+    };
+
     private static (Viewbox Viewbox, Path IconPath) CreateCategoryGlyph(DeviceCategory category, Brush strokeBrush)
     {
         var path = new Path
@@ -761,14 +769,14 @@ public partial class InlineBatteryStripWindow : Window
             StrokeEndLineCap = PenLineCap.Round,
             StrokeLineJoin = PenLineJoin.Round,
             Fill = Brushes.Transparent,
-            Width = 16,
+            Width = GetCategoryBoxWidth(category),
             Height = 16
         };
 
         var viewbox = new Viewbox
         {
-            Width = 12.5,
             Height = 12.5,
+            Stretch = Stretch.Uniform,
             VerticalAlignment = VerticalAlignment.Center,
             Child = path
         };
