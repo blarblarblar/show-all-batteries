@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using Microsoft.Win32;
 using ShowAllBatteries.Controls;
 using ShowAllBatteries.Models;
 using ShowAllBatteries.Services;
@@ -85,9 +86,11 @@ public partial class MainWindow : Window
     private bool _wasInBackground;
     private bool _reallyExiting;
     private bool _resourcesCleanedUp;
+    private bool _powerModeHooked;
     private HwndSource? _hwndSource;
 
     public DeviceMonitorService Monitor => _monitor;
+    internal bool IsPowerModeHooked => _powerModeHooked;
     public DeviceInfo? SelectedDevice => _selectedDevice;
     public DeviceDetailView? DetailView => _deviceDetailView;
     public SettingsView? SettingsPanelView => _settingsView;
@@ -147,6 +150,8 @@ public partial class MainWindow : Window
         _monitor.PollCompleted += OnPollCompleted;
 
         ThemeManager.ThemeChanged += OnThemeChanged;
+        SystemEvents.PowerModeChanged += OnPowerModeChanged;
+        _powerModeHooked = true;
 
         SourceInitialized += OnSourceInitialized;
         Loaded += OnLoaded;
@@ -281,6 +286,20 @@ public partial class MainWindow : Window
         bool returningFromBackground = isForeground && _wasInBackground;
         _wasInBackground = !isForeground;
         _monitor.SetForegroundActive(isForeground, refreshImmediately: returningFromBackground);
+    }
+
+    private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
+    {
+        if (_resourcesCleanedUp) return;
+
+        if (e.Mode == PowerModes.Suspend)
+        {
+            _monitor.NotifySystemSuspend();
+        }
+        else if (e.Mode == PowerModes.Resume)
+        {
+            _monitor.NotifySystemResume();
+        }
     }
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
@@ -1307,6 +1326,11 @@ public partial class MainWindow : Window
         _resourcesCleanedUp = true;
 
         ThemeManager.ThemeChanged -= OnThemeChanged;
+        if (_powerModeHooked)
+        {
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
+            _powerModeHooked = false;
+        }
         if (_hwndSource != null)
         {
             _hwndSource.RemoveHook(WndProc);

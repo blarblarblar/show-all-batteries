@@ -10,6 +10,14 @@ public readonly record struct BatterySample(
     [property: JsonPropertyName("p")] int Percent,
     [property: JsonPropertyName("c")] bool IsCharging);
 
+/// <summary>
+/// Compact persisted PC suspend/resume boundary so multi-hour sleep gaps do not distort
+/// observed active discharge rates or discharge ETAs.
+/// </summary>
+public readonly record struct SystemSleepGap(
+    [property: JsonPropertyName("s")] DateTime SuspendUtc,
+    [property: JsonPropertyName("r")] DateTime ResumeUtc);
+
 public enum BatteryHistoryRange
 {
     Hours24,

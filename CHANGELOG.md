@@ -2,6 +2,17 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Sleep / Wake Fast Refresh & Sleep-Gap Battery History Continuity** (`v1.4.0` Feature #1):
+  - Hooked passive `Microsoft.Win32.SystemEvents.PowerModeChanged` (`Suspend` / `Resume`) in `MainWindow` with guaranteed unsubscribe on shutdown/teardown (zero steady-state polling or extra system calls).
+  - Replaced per-event `Task.Run` / `Task.Delay` hardware-change debouncing in `DeviceMonitorService` with a single dormant `System.Threading.Timer` that coalesces back-to-back `PowerModes.Resume` notifications (`PBT_APMRESUMEAUTOMATIC` + `PBT_APMRESUMESUSPEND`) and post-wake `WM_DEVICECHANGE` USB/Bluetooth re-enumeration storms into one debounced hardware rescan (~2 s after wake).
+  - Added persisted `SystemSleepGap` boundaries in `BatteryHistoryService` (`battery_history.json`) and zero-allocation `O(N + G)` segment splitting in `ComputeInsights` so multi-hour PC sleep gaps do not skew observed active drain rates or discharge ETAs.
+  - Added E2E Gate 12 in `Tests/ShowAllBatteries.PerfTests` (14 gates total) verifying zero steady-state/suspend overhead, wake-burst coalescing, clean power-hook teardown, and sleep-gap drain-rate continuity.
+
+---
+
 ## [1.3.0] - 2026-12-07
 
 Selectable high-DPI Windows 11 system tray icon styles with automatic taskbar theme adaptation, photorealistic 3-pose AirPods Pro 3 artwork & locked-in perspective design standard, and Apple AirPods Max Silver colorway / Bluetooth PnP fixes.

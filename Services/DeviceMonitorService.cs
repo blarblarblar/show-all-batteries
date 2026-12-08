@@ -14,6 +14,8 @@ public sealed class DeviceMonitorService : IDisposable
 {
     public static readonly TimeSpan ForegroundPollInterval = TimeSpan.FromSeconds(5);
     public static readonly TimeSpan BackgroundPollInterval = TimeSpan.FromSeconds(30);
+    public static readonly TimeSpan DefaultHardwareChangeDebounce = TimeSpan.FromMilliseconds(700);
+    public static readonly TimeSpan DefaultWakeRefreshDelay = TimeSpan.FromSeconds(2);
 
     // Keep previously active wireless devices showing as Connected during brief idle/sleep
     // cycles or HID contention before transitioning cleanly to Inactive.
@@ -47,6 +49,7 @@ public sealed class DeviceMonitorService : IDisposable
     }
 
     private readonly object _providerInitLock = new();
+    private readonly object _scheduleLock = new();
     private List<IDeviceProvider>? _providers;
     private readonly Func<List<IDeviceProvider>> _providerFactory;
     private readonly ChargingEtaEstimator _etaEstimator = new();
@@ -55,10 +58,15 @@ public sealed class DeviceMonitorService : IDisposable
     private readonly Dictionary<string, DeviceStabilityRecord> _stabilityByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly SemaphoreSlim _pollLock = new(1, 1);
     private readonly System.Threading.Timer _pollTimer;
+    private readonly System.Threading.Timer _debouncedRefreshTimer;
     private readonly TimeSpan _activeToInactiveGracePeriod;
+    private readonly TimeSpan _hardwareChangeDebounce;
+    private readonly TimeSpan _wakeRefreshDelay;
     private readonly bool _hideInactiveDevices;
     private bool _started;
     private bool _isForegroundActive = true;
+    private bool _isSuspended;
+    private bool _wakeRefreshPending;
     private bool _disposed;
 
     public ObservableCollection<DeviceInfo> Devices { get; } = new();
@@ -70,6 +78,8 @@ public sealed class DeviceMonitorService : IDisposable
 
     public bool HideInactiveDevices => _hideInactiveDevices;
     public bool IsForegroundActive => _isForegroundActive;
+    public bool IsSystemSuspended => _isSuspended;
+    public bool IsWakeRefreshPending => _wakeRefreshPending;
     public TimeSpan CurrentPollInterval => _isForegroundActive ? ForegroundPollInterval : BackgroundPollInterval;
     public BatteryHistoryService History => _historyService;
 
@@ -84,9 +94,13 @@ public sealed class DeviceMonitorService : IDisposable
         IEnumerable<IDeviceProvider>? providers,
         TimeSpan? activeToInactiveGracePeriod = null,
         bool hideInactiveDevices = true,
-        BatteryHistoryService? historyService = null)
+        BatteryHistoryService? historyService = null,
+        TimeSpan? hardwareChangeDebounce = null,
+        TimeSpan? wakeRefreshDelay = null)
     {
         _activeToInactiveGracePeriod = activeToInactiveGracePeriod ?? DefaultActiveToInactiveGracePeriod;
+        _hardwareChangeDebounce = hardwareChangeDebounce ?? DefaultHardwareChangeDebounce;
+        _wakeRefreshDelay = wakeRefreshDelay ?? DefaultWakeRefreshDelay;
         _hideInactiveDevices = hideInactiveDevices;
         _ownsHistoryService = historyService == null;
         // Persist history automatically for live monitoring; keep simulated test monitors in-memory unless supplied
@@ -109,7 +123,8 @@ public sealed class DeviceMonitorService : IDisposable
             };
         }
 
-        _pollTimer = new System.Threading.Timer(_ => _ = RefreshNowAsync(), null, Timeout.Infinite, Timeout.Infinite);
+        _pollTimer = new System.Threading.Timer(OnPollTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
+        _debouncedRefreshTimer = new System.Threading.Timer(OnDebouncedRefreshTimerElapsed, null, Timeout.Infinite, Timeout.Infinite);
     }
 
     private List<IDeviceProvider> EnsureProvidersInitialized()
@@ -124,36 +139,57 @@ public sealed class DeviceMonitorService : IDisposable
 
     public void Start(bool startInForeground = true)
     {
-        if (_disposed) return;
-        _isForegroundActive = startInForeground;
-        _started = true;
+        bool runImmediate = false;
+        lock (_scheduleLock)
+        {
+            if (_disposed) return;
+            _isForegroundActive = startInForeground;
+            _started = true;
 
-        var interval = CurrentPollInterval;
-        if (startInForeground)
+            if (!_isSuspended)
+            {
+                var interval = CurrentPollInterval;
+                if (startInForeground)
+                {
+                    runImmediate = !_wakeRefreshPending;
+                    _pollTimer.Change(interval, interval);
+                }
+                else
+                {
+                    // Low-impact background startup: delay initial hardware scan slightly so Windows login stays snappy
+                    _pollTimer.Change(TimeSpan.FromSeconds(3), interval);
+                }
+            }
+        }
+
+        if (runImmediate)
         {
             _ = Task.Run(RefreshNowAsync);
-            _pollTimer.Change(interval, interval);
-        }
-        else
-        {
-            // Low-impact background startup: delay initial hardware scan slightly so Windows login stays snappy
-            _pollTimer.Change(TimeSpan.FromSeconds(3), interval);
         }
     }
 
     public void SetForegroundActive(bool isForeground, bool refreshImmediately = false)
     {
-        if (_disposed) return;
-        bool changed = _isForegroundActive != isForeground;
-        _isForegroundActive = isForeground;
-
-        if (_started && changed)
+        bool runImmediate = false;
+        lock (_scheduleLock)
         {
-            var interval = CurrentPollInterval;
-            _pollTimer.Change(interval, interval);
+            if (_disposed) return;
+            bool changed = _isForegroundActive != isForeground;
+            _isForegroundActive = isForeground;
+
+            if (_started && changed && !_isSuspended)
+            {
+                var interval = CurrentPollInterval;
+                _pollTimer.Change(interval, interval);
+            }
+
+            if (refreshImmediately && isForeground && _started && !_isSuspended && !_wakeRefreshPending)
+            {
+                runImmediate = true;
+            }
         }
 
-        if (refreshImmediately && isForeground && _started)
+        if (runImmediate)
         {
             _ = Task.Run(RefreshNowAsync);
         }
@@ -161,13 +197,84 @@ public sealed class DeviceMonitorService : IDisposable
 
     public void NotifyHardwareChanged()
     {
-        if (_disposed) return;
-        // Short debounce after WM_DEVICECHANGE so Windows finishes enumerating HID/BT interfaces
-        _ = Task.Run(async () =>
+        lock (_scheduleLock)
         {
-            await Task.Delay(700);
-            await RefreshNowAsync();
-        });
+            if (_disposed || _isSuspended) return;
+
+            // Absorb post-wake WM_DEVICECHANGE re-enumeration storms into the single coalesced wake scan
+            if (_wakeRefreshPending) return;
+
+            // Debounce rapid hot-plug bursts into one rescan using a single reusable dormant timer (zero Task.Run churn)
+            _debouncedRefreshTimer.Change(_hardwareChangeDebounce, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    /// <summary>
+    /// Called on passive OS PowerModes.Suspend: pauses polling/debounced timers and records the
+    /// sleep-gap start boundary in battery history without extra steady-state overhead.
+    /// </summary>
+    public void NotifySystemSuspend(DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        lock (_scheduleLock)
+        {
+            if (_disposed) return;
+            _isSuspended = true;
+            _wakeRefreshPending = false;
+            _pollTimer.Change(Timeout.Infinite, Timeout.Infinite);
+            _debouncedRefreshTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+
+        _historyService.RecordSystemSuspend(now);
+        _historyService.Flush();
+    }
+
+    /// <summary>
+    /// Called on passive OS PowerModes.Resume: closes the battery-history sleep gap and schedules
+    /// one coalesced hardware rescan (~2 s after wake) that absorbs duplicate Resume and WM_DEVICECHANGE bursts.
+    /// </summary>
+    public void NotifySystemResume(DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        _historyService.RecordSystemResume(now);
+
+        lock (_scheduleLock)
+        {
+            if (_disposed) return;
+            _isSuspended = false;
+
+            // Coalesce back-to-back Windows Resume notifications (PBT_APMRESUMEAUTOMATIC + PBT_APMRESUMESUSPEND)
+            if (_wakeRefreshPending) return;
+            _wakeRefreshPending = true;
+
+            // Push out periodic polling so it cannot collide with the single ~2s post-wake rescan
+            if (_started)
+            {
+                var interval = CurrentPollInterval;
+                _pollTimer.Change(interval, interval);
+            }
+
+            _debouncedRefreshTimer.Change(_wakeRefreshDelay, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private void OnPollTimerElapsed(object? state)
+    {
+        lock (_scheduleLock)
+        {
+            if (_disposed || _isSuspended || _wakeRefreshPending) return;
+        }
+        _ = RefreshNowAsync();
+    }
+
+    private void OnDebouncedRefreshTimerElapsed(object? state)
+    {
+        lock (_scheduleLock)
+        {
+            if (_disposed || _isSuspended) return;
+            _wakeRefreshPending = false;
+        }
+        _ = RefreshNowAsync();
     }
 
     public Task RefreshNowAsync() => RefreshNowAsync(DateTime.UtcNow);
@@ -694,9 +801,13 @@ public sealed class DeviceMonitorService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _pollTimer.Dispose();
+        lock (_scheduleLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _pollTimer.Dispose();
+            _debouncedRefreshTimer.Dispose();
+        }
         if (_providers != null)
         {
             foreach (var p in _providers)

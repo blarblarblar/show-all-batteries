@@ -10,7 +10,7 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 
 | Rank | Milestone | Feature | Effort | Hardware Required | Status |
 | :---: | :---: | :--- | :---: | :--- | :---: |
-| **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | In Progress |
+| **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | Implemented |
 | **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Planned |
 | **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Planned |
 | **4** | `v1.5.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |

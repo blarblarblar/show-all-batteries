@@ -21,10 +21,14 @@ internal static class Program
 
     private sealed class SimulatedDeviceProvider : IDeviceProvider
     {
+        private int _pollCount;
+
         public List<DeviceInfo> NextDevices { get; set; } = new();
+        public int PollCount => Volatile.Read(ref _pollCount);
 
         public Task<IReadOnlyList<DeviceInfo>> PollDevicesAsync(CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _pollCount);
             // Clone devices per poll just like real hardware providers produce fresh DeviceInfo snapshots
             var snapshot = new List<DeviceInfo>(NextDevices.Count);
             foreach (var d in NextDevices)
@@ -88,16 +92,17 @@ internal static class Program
         RunTest(results, "9. Battery History Persistence, Discharge ETA & Chart Ranges", TestBatteryHistoryAndDischargeEta);
         RunTest(results, "10. Companion App Alert Detection, 1-Click Mute & New-Device Banner", TestCompanionAppAlertSilencing);
         RunTest(results, "11. AirPods Pro 3 BLE Multi-Component (L/R/Case) & Hardware Identity", TestAirPodsPro3MultiComponent);
+        RunTest(results, "12. Sleep/Wake Coalescing, Zero Steady-State Overhead & Sleep-Gap History", TestSleepWakeCoalescingAndHistoryContinuity);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "12. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "13. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "13. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "14. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
             results.Add(new TestResult(
-                "8-9. Real Process Startup & Single-Instance",
+                "13-14. Real Process Startup & Single-Instance",
                 false,
                 "App executable not found",
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
@@ -948,6 +953,195 @@ internal static class Program
             $"Expected MX Master 4 Detail pose to fall back to Charging 3/4 URI: chg='{mxChgUri}', det='{mxDetUri}'");
 
         return "PID 0x2027/BLE 0x2720 OK, L/R/Case normal+flipped decode OK, 3-pose studio artwork & sub-battery summary OK";
+    }
+
+    private static string TestSleepWakeCoalescingAndHistoryContinuity()
+    {
+        // 1. Verify production debounce/wake constants
+        Assert(DeviceMonitorService.DefaultWakeRefreshDelay == TimeSpan.FromSeconds(2),
+            $"Expected 2s default wake refresh delay, got {DeviceMonitorService.DefaultWakeRefreshDelay}");
+        Assert(DeviceMonitorService.DefaultHardwareChangeDebounce == TimeSpan.FromMilliseconds(700),
+            $"Expected 700ms default hardware debounce, got {DeviceMonitorService.DefaultHardwareChangeDebounce}");
+
+        // 2. Verify zero steady-state overhead, suspend suppression, double-Resume + 25x WM_DEVICECHANGE coalescing, and clean hook teardown
+        var dev = new DeviceInfo
+        {
+            Id = "wake:dav4",
+            Name = "Razer DeathAdder V4 Pro",
+            Brand = "Razer",
+            Category = DeviceCategory.Mouse,
+            State = DeviceConnectionState.Connected,
+            BatteryPercent = 82,
+            IsCharging = false,
+            ConnectionType = ConnectionType.RazerHyperPolling,
+            ConnectionLabel = "Razer HyperPolling Dongle",
+            IconKey = "deathadder_v4_pro"
+        };
+        var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { dev } };
+        using var monitor = new DeviceMonitorService(
+            new[] { provider },
+            hideInactiveDevices: true,
+            hardwareChangeDebounce: TimeSpan.FromMilliseconds(70),
+            wakeRefreshDelay: TimeSpan.FromMilliseconds(220));
+
+        var win = CreateOffscreenWindow(monitor);
+        try
+        {
+            Assert(win.IsPowerModeHooked, "MainWindow should hook SystemEvents.PowerModeChanged on construction");
+            win.Show();
+            var tBase = new DateTime(2026, 12, 1, 18, 0, 0, DateTimeKind.Utc);
+            monitor.RefreshNowAsync(tBase).GetAwaiter().GetResult();
+            PumpWpfLayout(win);
+            Assert(provider.PollCount == 1, $"Expected 1 initial poll, got {provider.PollCount}");
+
+            // Steady-state check: dormant debounced timer must fire 0 polls
+            WaitWithDispatcherPump(() => provider.PollCount > 1, 140);
+            Assert(provider.PollCount == 1, $"Expected 0 steady-state debounced polls, got {provider.PollCount - 1}");
+
+            // Suspend: hardware-change chatter while suspended must trigger 0 polls
+            monitor.NotifySystemSuspend(tBase.AddMinutes(5));
+            Assert(monitor.IsSystemSuspended, "Monitor should enter suspended state");
+            for (int i = 0; i < 10; i++)
+            {
+                monitor.NotifyHardwareChanged();
+            }
+            WaitWithDispatcherPump(() => provider.PollCount > 1, 150);
+            Assert(provider.PollCount == 1, $"Expected 0 polls while system is suspended, got {provider.PollCount - 1}");
+
+            // Wake burst: duplicate Resume (PBT_APMRESUMEAUTOMATIC + PBT_APMRESUMESUSPEND) + 25 WM_DEVICECHANGE events
+            dev.BatteryPercent = 79;
+            DateTime tResume = tBase.AddHours(8);
+            monitor.NotifySystemResume(tResume);
+            Assert(!monitor.IsSystemSuspended && monitor.IsWakeRefreshPending, "Monitor should schedule a pending wake refresh");
+            monitor.NotifySystemResume(tResume.AddMilliseconds(25));
+
+            for (int i = 0; i < 25; i++)
+            {
+                monitor.NotifyHardwareChanged();
+                if (i % 5 == 4)
+                {
+                    WaitWithDispatcherPump(() => false, 15);
+                }
+            }
+
+            bool wakePolled = WaitWithDispatcherPump(() => provider.PollCount >= 2, 1500);
+            Assert(wakePolled, "Coalesced wake refresh did not fire within timeout");
+            // Confirm no second trailing poll fires from the 25x WM_DEVICECHANGE burst
+            WaitWithDispatcherPump(() => provider.PollCount > 2, 180);
+            Assert(provider.PollCount == 2,
+                $"Expected exactly 1 coalesced scan for double-Resume + 25x WM_DEVICECHANGE, got {provider.PollCount - 1}");
+            Assert(!monitor.IsWakeRefreshPending, "Wake refresh pending flag should clear after coalesced scan");
+            Assert(monitor.Devices.Count == 1 && monitor.Devices[0].BatteryPercent == 79,
+                $"Expected updated post-wake battery 79%, got {monitor.Devices.FirstOrDefault()?.BatteryPercent}");
+
+            // Post-wake normal hot-plug burst (10x WM_DEVICECHANGE) should also coalesce into strictly 1 scan
+            dev.BatteryPercent = 78;
+            for (int i = 0; i < 10; i++)
+            {
+                monitor.NotifyHardwareChanged();
+            }
+            bool hotPlugPolled = WaitWithDispatcherPump(() => provider.PollCount >= 3, 1000);
+            Assert(hotPlugPolled, "Debounced hot-plug refresh did not fire");
+            WaitWithDispatcherPump(() => provider.PollCount > 3, 150);
+            Assert(provider.PollCount == 3,
+                $"Expected 10x normal WM_DEVICECHANGE events to coalesce into 1 poll, got {provider.PollCount - 2}");
+        }
+        finally
+        {
+            win.CloseForTest();
+        }
+        Assert(!win.IsPowerModeHooked, "MainWindow must unsubscribe SystemEvents.PowerModeChanged on teardown");
+
+        // 3. Sleep-gap continuity & disk round-trip persistence in BatteryHistoryService
+        string tempHistoryPath = Path.Combine(Path.GetTempPath(), $"sab_sleepgap_test_{Guid.NewGuid():N}.json");
+        try
+        {
+            var t0 = new DateTime(2026, 12, 1, 18, 0, 0, DateTimeKind.Utc);
+            var mouse = new DeviceInfo
+            {
+                Id = "sleep:dav4",
+                Name = "Razer DeathAdder V4 Pro",
+                Brand = "Razer",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 100,
+                IsCharging = false
+            };
+
+            using (var writer = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath))
+            {
+                // Active session 1 (2h @ 4.0%/hr): 100% -> 96% -> 92%
+                writer.RecordReading(mouse, t0);
+                mouse.BatteryPercent = 96;
+                writer.RecordReading(mouse, t0.AddHours(1));
+                mouse.BatteryPercent = 92;
+                writer.RecordReading(mouse, t0.AddHours(2));
+
+                // 12-hour overnight PC sleep (plus duplicate Resume event)
+                writer.RecordSystemSuspend(t0.AddHours(2));
+                writer.RecordSystemResume(t0.AddHours(14));
+                writer.RecordSystemResume(t0.AddHours(14).AddMilliseconds(25));
+
+                // Active session 2 (2h @ 4.0%/hr): mouse only lost 1% overnight -> 91% -> 87% -> 83%
+                mouse.BatteryPercent = 91;
+                writer.RecordReading(mouse, t0.AddHours(14));
+                mouse.BatteryPercent = 87;
+                writer.RecordReading(mouse, t0.AddHours(15));
+                mouse.BatteryPercent = 83;
+                writer.RecordReading(mouse, t0.AddHours(16));
+
+                // Short 10-min sleep with unchanged % should still anchor a fresh post-wake sample
+                writer.RecordSystemSuspend(t0.AddHours(16).AddMinutes(1));
+                writer.RecordSystemResume(t0.AddHours(16).AddMinutes(11));
+                writer.RecordReading(mouse, t0.AddHours(16).AddMinutes(11));
+
+                writer.Flush();
+            }
+
+            using var reader = new BatteryHistoryService(persistToDisk: true, customFilePath: tempHistoryPath);
+            DateTime nowUtc = t0.AddHours(16).AddMinutes(11);
+            var gaps = reader.GetSleepGaps(nowUtc);
+            Assert(gaps.Count == 2, $"Expected 2 persisted sleep gaps (12h + 10m; duplicate Resume ignored), got {gaps.Count}");
+            Assert(gaps[0].SuspendUtc == t0.AddHours(2) && gaps[0].ResumeUtc == t0.AddHours(14),
+                $"First sleep gap mismatch: {gaps[0]}");
+
+            var samples = reader.GetSamples(mouse, BatteryHistoryRange.Hours24, nowUtc);
+            Assert(samples.Count == 7, $"Expected 7 samples (incl. post-wake anchor after 10m sleep), got {samples.Count}");
+
+            var insightsWithGaps = reader.GetInsights(mouse, nowUtc);
+            var insightsWithoutGaps = BatteryHistoryService.ComputeInsights(samples, 83, isCurrentlyCharging: false, nowUtc, sleepGaps: null);
+
+            Assert(insightsWithGaps.DrainPercentPerHour is > 3.7 and < 4.3,
+                $"Expected sleep-gap-aware drain ~4.0%/hr, got {insightsWithGaps.DrainPercentPerHour:F3}%/hr");
+            Assert(insightsWithoutGaps.DrainPercentPerHour is < 1.5,
+                $"Control check expected distorted <1.5%/hr without sleep gaps, got {insightsWithoutGaps.DrainPercentPerHour:F3}%/hr");
+            Assert(!string.IsNullOrWhiteSpace(insightsWithGaps.DischargeEtaText) && insightsWithGaps.DischargeEtaText.Contains("hrs left"),
+                $"Expected ~21 hrs left ETA with sleep gaps, got '{insightsWithGaps.DischargeEtaText}'");
+
+            return $"2xResume+25xWM_DEVICECHANGE->1 scan, 0 steady/suspend polls, unhooked OK, drain={insightsWithGaps.DrainPercentPerHour:F2}%/hr (vs {insightsWithoutGaps.DrainPercentPerHour:F2}%/hr raw), ETA='{insightsWithGaps.DischargeEtaText}'";
+        }
+        finally
+        {
+            try { if (File.Exists(tempHistoryPath)) File.Delete(tempHistoryPath); } catch { }
+        }
+    }
+
+    private static bool WaitWithDispatcherPump(Func<bool> condition, int timeoutMs)
+    {
+        var sw = Stopwatch.StartNew();
+        while (!condition() && sw.ElapsedMilliseconds < timeoutMs)
+        {
+            var frame = new DispatcherFrame();
+            var timer = new DispatcherTimer(
+                TimeSpan.FromMilliseconds(15),
+                DispatcherPriority.Background,
+                (_, _) => frame.Continue = false,
+                Dispatcher.CurrentDispatcher);
+            timer.Start();
+            Dispatcher.PushFrame(frame);
+            timer.Stop();
+        }
+        return condition();
     }
 
     private static MainWindow CreateOffscreenWindow(DeviceMonitorService monitor)

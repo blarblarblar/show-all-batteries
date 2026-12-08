@@ -15,7 +15,9 @@ public sealed class BatteryHistoryService : IDisposable
     public static readonly TimeSpan RetentionWindow = TimeSpan.FromDays(30);
     private static readonly TimeSpan HeartbeatSampleInterval = TimeSpan.FromMinutes(15);
     private static readonly TimeSpan SaveDebounceInterval = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan MinSleepGapDuration = TimeSpan.FromSeconds(30);
     private const int MaxSamplesPerDevice = 2600;
+    private const int MaxSleepGaps = 500;
 
     private sealed class PersistedHistoryFile
     {
@@ -24,6 +26,10 @@ public sealed class BatteryHistoryService : IDisposable
 
         [JsonPropertyName("devices")]
         public Dictionary<string, List<BatterySample>> Devices { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+        [JsonPropertyName("sleepGaps")]
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public List<SystemSleepGap>? SleepGaps { get; set; }
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -37,6 +43,8 @@ public sealed class BatteryHistoryService : IDisposable
     private readonly bool _persistEnabled;
     private readonly Dictionary<string, List<BatterySample>> _samplesByKey = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, BatteryInsights> _insightsCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<SystemSleepGap> _sleepGaps = new();
+    private DateTime? _activeSuspendUtc;
     private bool _loaded;
     private bool _dirty;
     private DateTime _lastSaveUtc = DateTime.MinValue;
@@ -101,6 +109,11 @@ public sealed class BatteryHistoryService : IDisposable
                     }
                     else if ((now - last.TimestampUtc) >= HeartbeatSampleInterval)
                     {
+                        shouldAppend = true;
+                    }
+                    else if (_sleepGaps.Count > 0 && last.TimestampUtc < _sleepGaps[^1].ResumeUtc)
+                    {
+                        // Anchor a fresh post-wake sample immediately after PC sleep so discharge tracking restarts cleanly
                         shouldAppend = true;
                     }
                 }
@@ -191,6 +204,62 @@ public sealed class BatteryHistoryService : IDisposable
         }
     }
 
+    /// <summary>
+    /// Marks the start of a PC sleep/suspend cycle so multi-hour sleep gaps can be recorded on resume.
+    /// </summary>
+    public void RecordSystemSuspend(DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        lock (_lock)
+        {
+            EnsureLoadedLocked(now);
+            // Keep the earliest suspend timestamp if Suspend fires more than once before Resume
+            _activeSuspendUtc ??= now;
+        }
+    }
+
+    /// <summary>
+    /// Closes an active PC sleep/suspend cycle and records a persisted sleep-gap marker.
+    /// Idempotent when Windows fires back-to-back Resume events (PBT_APMRESUMEAUTOMATIC + PBT_APMRESUMESUSPEND).
+    /// </summary>
+    public void RecordSystemResume(DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        lock (_lock)
+        {
+            EnsureLoadedLocked(now);
+            if (!_activeSuspendUtc.HasValue)
+            {
+                return;
+            }
+
+            DateTime suspendUtc = _activeSuspendUtc.Value;
+            _activeSuspendUtc = null;
+
+            if (now <= suspendUtc || (now - suspendUtc) < MinSleepGapDuration)
+            {
+                return;
+            }
+
+            AddSleepGapLocked(new SystemSleepGap(suspendUtc, now), now);
+            _dirty = true;
+            _insightsCache.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Returns chronologically sorted PC sleep gaps within retention.
+    /// </summary>
+    public IReadOnlyList<SystemSleepGap> GetSleepGaps(DateTime? utcNow = null)
+    {
+        DateTime now = utcNow ?? DateTime.UtcNow;
+        lock (_lock)
+        {
+            EnsureLoadedLocked(now);
+            return _sleepGaps.Count == 0 ? Array.Empty<SystemSleepGap>() : _sleepGaps.ToArray();
+        }
+    }
+
     public void Flush()
     {
         lock (_lock)
@@ -227,7 +296,7 @@ public sealed class BatteryHistoryService : IDisposable
             ? found
             : Array.Empty<BatterySample>();
 
-        var computed = ComputeInsights(list, device.BatteryPercent, device.IsChargingState, nowUtc);
+        var computed = ComputeInsights(list, device.BatteryPercent, device.IsChargingState, nowUtc, _sleepGaps);
         _insightsCache[key] = computed;
         return computed;
     }
@@ -246,17 +315,32 @@ public sealed class BatteryHistoryService : IDisposable
         {
             string json = File.ReadAllText(_filePath);
             var parsed = JsonSerializer.Deserialize<PersistedHistoryFile>(json, JsonOptions);
-            if (parsed?.Devices == null) return;
+            if (parsed == null) return;
 
-            foreach (var (key, samples) in parsed.Devices)
+            if (parsed.Devices != null)
             {
-                if (samples == null || samples.Count == 0) continue;
-                samples.Sort((a, b) => a.TimestampUtc.CompareTo(b.TimestampUtc));
-                PruneListLocked(samples, nowUtc);
-                if (samples.Count > 0)
+                foreach (var (key, samples) in parsed.Devices)
                 {
-                    _samplesByKey[key] = samples;
+                    if (samples == null || samples.Count == 0) continue;
+                    samples.Sort((a, b) => a.TimestampUtc.CompareTo(b.TimestampUtc));
+                    PruneListLocked(samples, nowUtc);
+                    if (samples.Count > 0)
+                    {
+                        _samplesByKey[key] = samples;
+                    }
                 }
+            }
+
+            if (parsed.SleepGaps != null && parsed.SleepGaps.Count > 0)
+            {
+                foreach (var gap in parsed.SleepGaps)
+                {
+                    if (gap.ResumeUtc > gap.SuspendUtc && (gap.ResumeUtc - gap.SuspendUtc) >= MinSleepGapDuration)
+                    {
+                        _sleepGaps.Add(gap);
+                    }
+                }
+                NormalizeAndPruneSleepGapsLocked(nowUtc);
             }
         }
         catch
@@ -280,7 +364,8 @@ public sealed class BatteryHistoryService : IDisposable
             var payload = new PersistedHistoryFile
             {
                 Version = 1,
-                Devices = _samplesByKey
+                Devices = _samplesByKey,
+                SleepGaps = _sleepGaps.Count > 0 ? _sleepGaps : null
             };
 
             string json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -318,15 +403,83 @@ public sealed class BatteryHistoryService : IDisposable
         }
     }
 
+    private void AddSleepGapLocked(SystemSleepGap gap, DateTime nowUtc)
+    {
+        if (_sleepGaps.Count > 0 && gap.SuspendUtc <= _sleepGaps[^1].ResumeUtc)
+        {
+            var last = _sleepGaps[^1];
+            DateTime mergedStart = gap.SuspendUtc < last.SuspendUtc ? gap.SuspendUtc : last.SuspendUtc;
+            DateTime mergedEnd = gap.ResumeUtc > last.ResumeUtc ? gap.ResumeUtc : last.ResumeUtc;
+            _sleepGaps[^1] = new SystemSleepGap(mergedStart, mergedEnd);
+        }
+        else
+        {
+            _sleepGaps.Add(gap);
+        }
+
+        NormalizeAndPruneSleepGapsLocked(nowUtc);
+    }
+
+    private void NormalizeAndPruneSleepGapsLocked(DateTime nowUtc)
+    {
+        if (_sleepGaps.Count == 0) return;
+
+        if (_sleepGaps.Count > 1)
+        {
+            _sleepGaps.Sort((a, b) => a.SuspendUtc.CompareTo(b.SuspendUtc));
+
+            // Merge any overlapping gaps so two-pointer scanning stays strictly monotonic
+            int writeIdx = 0;
+            for (int readIdx = 1; readIdx < _sleepGaps.Count; readIdx++)
+            {
+                var cur = _sleepGaps[writeIdx];
+                var next = _sleepGaps[readIdx];
+                if (next.SuspendUtc <= cur.ResumeUtc)
+                {
+                    DateTime mergedEnd = next.ResumeUtc > cur.ResumeUtc ? next.ResumeUtc : cur.ResumeUtc;
+                    _sleepGaps[writeIdx] = new SystemSleepGap(cur.SuspendUtc, mergedEnd);
+                }
+                else
+                {
+                    writeIdx++;
+                    _sleepGaps[writeIdx] = next;
+                }
+            }
+            int mergedCount = writeIdx + 1;
+            if (mergedCount < _sleepGaps.Count)
+            {
+                _sleepGaps.RemoveRange(mergedCount, _sleepGaps.Count - mergedCount);
+            }
+        }
+
+        DateTime cutoff = nowUtc - RetentionWindow;
+        int removeCount = 0;
+        while (removeCount < _sleepGaps.Count && _sleepGaps[removeCount].ResumeUtc < cutoff)
+        {
+            removeCount++;
+        }
+        if (removeCount > 0)
+        {
+            _sleepGaps.RemoveRange(0, removeCount);
+        }
+
+        if (_sleepGaps.Count > MaxSleepGaps)
+        {
+            _sleepGaps.RemoveRange(0, _sleepGaps.Count - MaxSleepGaps);
+        }
+    }
+
     /// <summary>
     /// Computes discharge ETA, observed drain rate, last charged time, and average charge cadence
-    /// from a chronologically sorted sequence of battery samples.
+    /// from a chronologically sorted sequence of battery samples, cleanly splitting active discharge
+    /// segments across any recorded PC sleep gaps.
     /// </summary>
     public static BatteryInsights ComputeInsights(
         IReadOnlyList<BatterySample> samples,
         int? currentPercent,
         bool isCurrentlyCharging,
-        DateTime nowUtc)
+        DateTime nowUtc,
+        IReadOnlyList<SystemSleepGap>? sleepGaps = null)
     {
         if (samples.Count == 0)
         {
@@ -386,26 +539,49 @@ public sealed class BatteryHistoryService : IDisposable
             }
         }
 
-        // 2. Extract contiguous discharging segments within the last 14 days to estimate real-world drain rate
+        // 2. Extract contiguous active discharging segments within the last 14 days to estimate real-world drain rate.
+        //    Any recorded PC sleep gap between consecutive samples splits the segment cleanly in O(N + G) with zero allocations.
         DateTime drainWindowStart = nowUtc - TimeSpan.FromDays(14);
         var segmentRates = new List<(double RatePctPerHour, double Weight)>();
 
         int segStartIdx = -1;
+        int gapIdx = 0;
         for (int i = 0; i < samples.Count; i++)
         {
             var s = samples[i];
             if (s.TimestampUtc < drainWindowStart) continue;
 
-            bool breaksSegment = s.IsCharging
-                || (segStartIdx >= 0 && i > 0 && s.Percent > samples[i - 1].Percent + 3);
+            bool crossedSleepGap = false;
+            if (sleepGaps != null && sleepGaps.Count > 0 && segStartIdx >= 0 && i > 0)
+            {
+                DateTime prevT = samples[i - 1].TimestampUtc;
+                DateTime currT = s.TimestampUtc;
+                while (gapIdx < sleepGaps.Count && sleepGaps[gapIdx].ResumeUtc <= prevT)
+                {
+                    gapIdx++;
+                }
+                if (gapIdx < sleepGaps.Count && sleepGaps[gapIdx].SuspendUtc < currT && sleepGaps[gapIdx].ResumeUtc > prevT)
+                {
+                    crossedSleepGap = true;
+                }
+            }
 
-            if (breaksSegment)
+            if (s.IsCharging)
             {
                 if (segStartIdx >= 0 && i - 1 > segStartIdx)
                 {
                     TryAddDischargeSegment(samples[segStartIdx], samples[i - 1], nowUtc, segmentRates);
                 }
                 segStartIdx = -1;
+            }
+            else if (segStartIdx >= 0 && i > 0 && (crossedSleepGap || s.Percent > samples[i - 1].Percent + 3))
+            {
+                if (i - 1 > segStartIdx)
+                {
+                    TryAddDischargeSegment(samples[segStartIdx], samples[i - 1], nowUtc, segmentRates);
+                }
+                // Start the fresh post-wake (or post-off-PC-charge) discharging segment right at this sample
+                segStartIdx = i;
             }
             else if (segStartIdx < 0)
             {

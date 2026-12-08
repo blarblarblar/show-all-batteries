@@ -30,7 +30,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 - **Smart Deduplication & Stability**
   - Automatically deduplicates dual-transport devices (e.g., switching between Logi Bolt and Bluetooth, or plugging in a wireless mouse via USB-C to charge).
   - Active-to-inactive sleep hysteresis and charging-contention grace periods prevent flickering during brief wireless sleep cycles.
-  - Automatically hides inactive/disconnected devices and reacts instantaneously to USB/Bluetooth plug/unplug events via `WM_DEVICECHANGE`.
+  - Automatically hides inactive/disconnected devices, reacts instantaneously to USB/Bluetooth plug/unplug events via debounced `WM_DEVICECHANGE`, and performs a single coalesced fast refresh (~2 s) on PC wake via passive `SystemEvents.PowerModeChanged` (`Suspend` / `Resume`) while preserving accurate discharge rates across multi-hour PC sleep gaps.
 - **Customizable Low-Battery & Full-Charge Notices (Focus-Assist Aware)**
   - Non-focus-stealing on-screen notices with click-to-inspect:
     - **Gentle Low Battery** (default `< 25%`, hourly — customizable threshold & cooldown).
@@ -80,7 +80,7 @@ The published executable will be created in `publish\ShowAllBatteries.exe`.
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 13 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 14 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -92,8 +92,9 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 9. Battery history persistence, discharge ETA & chart ranges
 10. Companion app alert detection, 1-click mute & newly-detected device banner
 11. Apple AirPods Pro 3 BLE multi-component (`L / R / Case`) decoding & hardware identity
-12. Real-process low startup CPU impact
-13. Real-process single-instance enforcement
+12. Sleep / wake burst coalescing, zero steady-state overhead & sleep-gap history continuity
+13. Real-process low startup CPU impact
+14. Real-process single-instance enforcement
 
 ## Project Structure
 
@@ -105,5 +106,5 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 13-gate E2E WPF performance and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 14-gate E2E WPF performance and stability test suite
 - `ROADMAP.md` — Planned wireless headphone expansion and feature backlog
