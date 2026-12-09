@@ -1587,7 +1587,7 @@ public partial class MainWindow : Window
         Dispatcher.BeginInvoke(() => ToggleTrayFlyout(clickPointDip));
     }
 
-    public void ToggleTrayFlyout(Point? anchorPointDip = null)
+    public void ToggleTrayFlyout(Point? anchorPointDip = null, TaskbarEdge? preferredEdge = null)
     {
         if (_trayFlyout != null && _trayFlyout.IsVisible)
         {
@@ -1602,7 +1602,7 @@ public partial class MainWindow : Window
         }
 
         EnsureTrayFlyoutCreated();
-        _trayFlyout!.ShowNearTray(anchorPointDip);
+        _trayFlyout!.ShowNearTray(anchorPointDip, preferredEdge);
     }
 
     private void EnsureTrayFlyoutCreated()
@@ -1678,7 +1678,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        ToggleTrayFlyout(anchorPointDip);
+        ToggleTrayFlyout(anchorPointDip, preferredEdge: TaskbarEdge.Top);
     }
 
     internal string CurrentTrayTooltip => FormatTrayTooltip(_monitor.Devices);

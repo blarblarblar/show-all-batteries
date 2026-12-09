@@ -304,6 +304,11 @@ public partial class InlineBatteryStripWindow : Window
             }
 
             string pctText = d.IsChargingState ? $"{d.BatteryPercent!.Value}%⚡" : $"{d.BatteryPercent!.Value}%";
+            double targetMinWidth = d.IsChargingState ? 40.0 : 25.0;
+            if (Math.Abs(slot.PercentText.MinWidth - targetMinWidth) > 0.1)
+            {
+                slot.PercentText.MinWidth = targetMinWidth;
+            }
             if (!string.Equals(slot.PercentText.Text, pctText, StringComparison.Ordinal))
             {
                 slot.PercentText.Text = pctText;
@@ -391,10 +396,11 @@ public partial class InlineBatteryStripWindow : Window
                 FontFamily = TabularFont,
                 FontSize = 11.5,
                 FontWeight = FontWeights.SemiBold,
-                MinWidth = 24,
+                MinWidth = 25,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(4, 0, 0, 0.75)
             };
+            System.Windows.Documents.Typography.SetNumeralAlignment(percentText, FontNumeralAlignment.Tabular);
             var root = new StackPanel
             {
                 Orientation = System.Windows.Controls.Orientation.Horizontal,

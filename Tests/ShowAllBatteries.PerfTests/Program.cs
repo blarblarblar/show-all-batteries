@@ -1786,6 +1786,18 @@ internal static class Program
                && topPlacement.SlideStartY < 0 && topPlacement.SlideStartX == 0,
             $"Unexpected Muelle Top flyout placement: {topPlacement}");
 
+        // 1b. Regression: Muelle running with Shell_TrayWnd still reporting visible/Bottom (e.g., auto-hide or cloaked)
+        // AND clicking the Below-Menu-Bar strip at Y=60 (outside topBand=44) must still resolve to TaskbarEdge.Top!
+        var muelleCloakedEdge = TaskbarEnvironmentService.ResolveEdge(
+            new ScreenGeometry(new Rect(0, 0, 3008, 1692), new Rect(0, 28, 3008, 1664), 2.0, 2.0, true),
+            clickPointDip: new System.Windows.Point(2638, 60),
+            isNativeTaskbarVisible: true,
+            nativeTaskbarEdge: TaskbarEdge.Bottom,
+            nativeTaskbarRectDip: new Rect(0, 1690, 3008, 2),
+            isRestrictedTrayHost: true);
+        Assert(muelleCloakedEdge == TaskbarEdge.Top,
+            $"Expected Muelle below-bar strip click with auto-hidden bottom taskbar to resolve Top, got {muelleCloakedEdge}");
+
         // 2. Native Windows 11 Top Taskbar on secondary multi-monitor offset
         var secTopScreen = new ScreenGeometry(
             MonitorBoundsDip: new Rect(1920, 0, 1920, 1080),
@@ -1836,10 +1848,11 @@ internal static class Program
         Assert(bottomPlace.AnchorEdge == TaskbarEdge.Bottom && Math.Abs(bottomPlace.Top - (1032 - flyoutH)) < 0.5 && bottomPlace.SlideStartX > 0 && bottomPlace.SlideStartY == 0,
             $"Unexpected Bottom flyout placement: {bottomPlace}");
 
-        // 6. Real TrayFlyoutWindow live positioning check on offscreen Muelle monitor
+        // 6. Real TrayFlyoutWindow live positioning check on offscreen Muelle monitor + preferredEdge strip drop-down
         var offscreenTopScreen = new ScreenGeometry(new Rect(-20000, 0, 1920, 1080), new Rect(-20000, 32, 1920, 1048), 1, 1, true);
+        TaskbarEdge simulatedEdge = TaskbarEdge.Top;
         var envSvc = new TaskbarEnvironmentService(_ => new TaskbarEnvironmentSnapshot(
-            TaskbarEdge.Top, offscreenTopScreen, true, "Muelle", false, 32, null));
+            simulatedEdge, offscreenTopScreen, simulatedEdge == TaskbarEdge.Top, simulatedEdge == TaskbarEdge.Top ? "Muelle" : null, simulatedEdge != TaskbarEdge.Top, 32, null));
         var devices = new System.Collections.ObjectModel.ObservableCollection<DeviceInfo>(BuildSimulatedDevices(3, 1, 0));
         var flyout = new TrayFlyoutWindow(
             devices,
@@ -1861,12 +1874,25 @@ internal static class Program
                 $"Expected live flyout downward slide motion, got ({flyout.LastPlacement.SlideStartX}, {flyout.LastPlacement.SlideStartY})");
             flyout.HideFlyout(animate: false);
 
-            // Clicking the Below-Menu-Bar strip (anchor Y=64) should drop the flyout neatly beneath it (Top=68)
-            var stripClickPlace = TaskbarEnvironmentService.ComputeFlyoutPlacement(
-                new TaskbarEnvironmentSnapshot(TaskbarEdge.Top, offscreenTopScreen, true, "Muelle", false, 32, null),
-                flyoutW, flyoutH, new System.Windows.Point(-18200, 64));
-            Assert(Math.Abs(stripClickPlace.Top - 68.0) < 0.5,
-                $"Expected flyout below strip at Top=68, got {stripClickPlace.Top}");
+            // Clicking the Below-Menu-Bar strip (anchor Y=64) must drop the flyout neatly beneath it (Top=68)
+            // with downward slide motion EVEN when the underlying OS taskbar edge is Bottom.
+            simulatedEdge = TaskbarEdge.Bottom;
+            flyout.ShowNearTray(new System.Windows.Point(-18500, 64), preferredEdge: TaskbarEdge.Top);
+            PumpWpfLayout(flyout);
+            Assert(flyout.ActiveAnchorEdge == TaskbarEdge.Top,
+                $"Expected Below-Menu-Bar strip click to anchor Top even on Bottom taskbar, got {flyout.ActiveAnchorEdge}");
+            Assert(Math.Abs(flyout.Top - 68.0) < 0.5,
+                $"Expected flyout directly below strip at Top=68, got {flyout.Top}");
+            Assert(flyout.LastPlacement.SlideStartY < 0 && flyout.LastPlacement.SlideStartX == 0,
+                $"Expected downward slide from below-bar strip, got ({flyout.LastPlacement.SlideStartX}, {flyout.LastPlacement.SlideStartY})");
+            flyout.HideFlyout(animate: false);
+
+            // Subsequent tray click with preferredEdge=null restores normal Bottom taskbar anchoring
+            flyout.ShowNearTray(new System.Windows.Point(-18140, 1060));
+            PumpWpfLayout(flyout);
+            Assert(flyout.ActiveAnchorEdge == TaskbarEdge.Bottom && flyout.LastPlacement.SlideStartX > 0,
+                $"Expected tray click after strip click to restore Bottom edge, got {flyout.LastPlacement}");
+            flyout.HideFlyout(animate: false);
         }
         finally
         {

@@ -52,6 +52,7 @@ public partial class TrayFlyoutWindow : Window
     private bool _isClosingAnimated;
     private int _animGeneration;
     private Point? _lastAnchorPointDip;
+    private TaskbarEdge? _lastPreferredEdge;
     private FlyoutPlacement _lastPlacement = new(
         Left: 0,
         Top: 0,
@@ -90,7 +91,7 @@ public partial class TrayFlyoutWindow : Window
         FlyoutDevicesList.ItemsSource = _devices;
         _devices.CollectionChanged += OnDevicesChanged;
         SourceInitialized += (_, _) => ApplyThemeBackdrop();
-        SizeChanged += (_, _) => PositionNearTray(_lastAnchorPointDip);
+        SizeChanged += (_, _) => PositionNearTray(_lastAnchorPointDip, _lastPreferredEdge);
         UpdateSummary();
     }
 
@@ -101,14 +102,15 @@ public partial class TrayFlyoutWindow : Window
             ThemeManager.IsTransparencyEnabled ? "FlyoutTintBrush" : "FlyoutSolidBrush");
     }
 
-    public void ShowNearTray(Point? anchorPointDip = null)
+    public void ShowNearTray(Point? anchorPointDip = null, TaskbarEdge? preferredEdge = null)
     {
         _animGeneration++;
         _isClosingAnimated = false;
         _lastAnchorPointDip = anchorPointDip;
+        _lastPreferredEdge = preferredEdge;
 
         UpdateSummary();
-        PositionNearTray(anchorPointDip);
+        PositionNearTray(anchorPointDip, preferredEdge);
 
         // Cancel any in-flight exit animation and start cleanly from the active edge
         SlideHost.BeginAnimation(OpacityProperty, null);
@@ -123,7 +125,7 @@ public partial class TrayFlyoutWindow : Window
             Show();
         }
         ApplyThemeBackdrop();
-        PositionNearTray(anchorPointDip);
+        PositionNearTray(anchorPointDip, preferredEdge);
         Activate();
 
         if (Math.Abs(_lastPlacement.SlideStartX) > 0.01)
@@ -238,13 +240,17 @@ public partial class TrayFlyoutWindow : Window
         UpdateSummary();
         if (IsVisible)
         {
-            PositionNearTray(_lastAnchorPointDip);
+            PositionNearTray(_lastAnchorPointDip, _lastPreferredEdge);
         }
     }
 
-    private void PositionNearTray(Point? anchorPointDip = null)
+    private void PositionNearTray(Point? anchorPointDip = null, TaskbarEdge? preferredEdge = null)
     {
         var env = _taskbarEnvironment.ResolveForAnchor(anchorPointDip);
+        if (preferredEdge.HasValue && env.Edge != preferredEdge.Value)
+        {
+            env = env with { Edge = preferredEdge.Value };
+        }
         double w = ActualWidth > 0 ? ActualWidth : Width;
         double h = ActualHeight > 0 ? ActualHeight : 180;
 

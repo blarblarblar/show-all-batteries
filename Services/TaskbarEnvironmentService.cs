@@ -239,7 +239,8 @@ public sealed class TaskbarEnvironmentService
         Point? clickPointDip,
         bool isNativeTaskbarVisible,
         TaskbarEdge? nativeTaskbarEdge,
-        Rect? nativeTaskbarRectDip)
+        Rect? nativeTaskbarRectDip,
+        bool isRestrictedTrayHost = false)
     {
         Rect bounds = screen.MonitorBoundsDip;
         Rect work = screen.WorkAreaDip;
@@ -291,8 +292,12 @@ public sealed class TaskbarEnvironmentService
             if (nearRight && !nearLeft) return TaskbarEdge.Right;
         }
 
-        // 2. When native Shell_TrayWnd is hidden (e.g. Muelle), trust reserved WorkArea insets first
-        if (!isNativeTaskbarVisible)
+        // 2. When native Shell_TrayWnd is hidden, a third-party shell host (e.g. Muelle) is active,
+        // or a top AppBar reserves top work area while an auto-hidden bottom taskbar reserves none,
+        // trust reserved WorkArea insets before falling back to SHAppBarMessage.
+        bool hasExclusiveTopAppBar = topInset >= 18.0 && bottomInset < 18.0
+            && (!nativeTaskbarEdge.HasValue || nativeTaskbarEdge.Value == TaskbarEdge.Bottom);
+        if (!isNativeTaskbarVisible || isRestrictedTrayHost || hasExclusiveTopAppBar)
         {
             if (topInset >= 18.0) return TaskbarEdge.Top;
             if (leftInset >= 24.0) return TaskbarEdge.Left;
@@ -539,7 +544,7 @@ public sealed class TaskbarEnvironmentService
         var procNames = SnapshotRunningProcessNames();
         var (isRestricted, hostName) = DetectRestrictedTrayHost(procNames, isNativeVisible, primary);
 
-        TaskbarEdge edge = ResolveEdge(screen, clickPointDip, isNativeVisible, nativeEdge, nativeRectDip);
+        TaskbarEdge edge = ResolveEdge(screen, clickPointDip, isNativeVisible, nativeEdge, nativeRectDip, isRestricted);
         double topBarHeight = Math.Max(0, screen.WorkAreaDip.Top - screen.MonitorBoundsDip.Top);
         if (topBarHeight < 1.0 && edge == TaskbarEdge.Top && nativeRectDip.HasValue)
         {
