@@ -1,10 +1,10 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using ShowAllBatteries.Converters;
 using ShowAllBatteries.Models;
-using Binding = System.Windows.Data.Binding;
 using Brush = System.Windows.Media.Brush;
 using Cursors = System.Windows.Input.Cursors;
 using FontFamily = System.Windows.Media.FontFamily;
@@ -33,16 +33,20 @@ public sealed class NavDeviceItemControl : Border
     private static readonly FontFamily TextFont = new("Segoe UI Variable Text, Segoe UI");
 
     private static Style? _rowStyle;
-    private static Style? _nameStyle;
-    private static Style? _batteryPercentStyle;
+    private static Brush? _textPrimaryBrush;
+    private static Brush? _textInactiveBrush;
+    private static Brush? _chargingAccentBrush;
+    private static Brush? _warningAccentBrush;
+    private static Brush? _criticalAccentBrush;
     private static Brush? _selectedBgBrush;
     private static Brush? _accentBrush;
-    private static IValueConverter? _dotBrush;
     private static bool _resolved;
 
     private readonly Border _accentPill;
+    private readonly Ellipse _dot;
     private readonly TextBlock _nameText;
     private readonly TextBlock _pctText;
+    private DeviceInfo? _boundDevice;
     private bool _isSelected;
 
     internal string DisplayedNameText => _nameText.Text;
@@ -70,15 +74,14 @@ public sealed class NavDeviceItemControl : Border
             Visibility = Visibility.Hidden
         };
 
-        var dot = new Ellipse
+        _dot = new Ellipse
         {
             Width = 6.5,
             Height = 6.5,
             Margin = new Thickness(2, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        dot.SetBinding(Shape.FillProperty, new Binding(nameof(DeviceInfo.State)) { Converter = _dotBrush });
-        Grid.SetColumn(dot, 1);
+        Grid.SetColumn(_dot, 1);
 
         _nameText = new TextBlock
         {
@@ -87,9 +90,8 @@ public sealed class NavDeviceItemControl : Border
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(9, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Style = _nameStyle
+            Foreground = _textPrimaryBrush
         };
-        _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.DisplayName)));
         Grid.SetColumn(_nameText, 2);
 
         _pctText = new TextBlock
@@ -98,9 +100,8 @@ public sealed class NavDeviceItemControl : Border
             FontSize = 11.5,
             FontWeight = FontWeights.SemiBold,
             VerticalAlignment = VerticalAlignment.Center,
-            Style = _batteryPercentStyle
+            Foreground = _textPrimaryBrush
         };
-        _pctText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.BatteryDisplayText)));
         Grid.SetColumn(_pctText, 3);
 
         var grid = new Grid();
@@ -109,11 +110,14 @@ public sealed class NavDeviceItemControl : Border
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         grid.Children.Add(_accentPill);
-        grid.Children.Add(dot);
+        grid.Children.Add(_dot);
         grid.Children.Add(_nameText);
         grid.Children.Add(_pctText);
 
         Child = grid;
+        DataContextChanged += OnDeviceDataContextChanged;
+        Loaded += (_, _) => AttachDevice(DataContext as DeviceInfo);
+        Unloaded += (_, _) => DetachDevice();
         MouseLeftButtonUp += (_, _) =>
         {
             if (DataContext is DeviceInfo)
@@ -121,6 +125,95 @@ public sealed class NavDeviceItemControl : Border
                 RaiseEvent(new RoutedEventArgs(NavDeviceClickedEvent, this));
             }
         };
+    }
+
+    private void OnDeviceDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        AttachDevice(e.NewValue as DeviceInfo);
+    }
+
+    private void AttachDevice(DeviceInfo? dev)
+    {
+        if (ReferenceEquals(_boundDevice, dev))
+        {
+            return;
+        }
+
+        DetachDevice();
+        _boundDevice = dev;
+        if (dev != null)
+        {
+            dev.PropertyChanged += OnBoundDevicePropertyChanged;
+            SyncAll(dev);
+        }
+    }
+
+    private void DetachDevice()
+    {
+        if (_boundDevice != null)
+        {
+            _boundDevice.PropertyChanged -= OnBoundDevicePropertyChanged;
+            _boundDevice = null;
+        }
+    }
+
+    private void OnBoundDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_boundDevice == null) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_boundDevice != null) SyncAll(_boundDevice);
+            });
+            return;
+        }
+
+        var dev = _boundDevice;
+        switch (e.PropertyName)
+        {
+            case nameof(DeviceInfo.DisplayName):
+            case nameof(DeviceInfo.Name):
+            case nameof(DeviceInfo.CustomAlias):
+                _nameText.Text = dev.DisplayName;
+                break;
+            case nameof(DeviceInfo.BatteryPercent):
+            case nameof(DeviceInfo.BatteryDisplayText):
+            case nameof(DeviceInfo.IsLowBattery):
+            case nameof(DeviceInfo.IsCriticalBattery):
+                _pctText.Text = dev.BatteryDisplayText;
+                _pctText.Foreground = ResolvePercentBrush(dev);
+                break;
+            case nameof(DeviceInfo.State):
+            case nameof(DeviceInfo.IsChargingState):
+            case nameof(DeviceInfo.IsInactive):
+                _dot.Fill = DeviceDotBrushConverter.ResolveBrush(dev.State);
+                _nameText.Foreground = dev.IsInactive ? _textInactiveBrush : _textPrimaryBrush;
+                _pctText.Foreground = ResolvePercentBrush(dev);
+                break;
+            case null:
+            case "":
+                SyncAll(dev);
+                break;
+        }
+    }
+
+    private void SyncAll(DeviceInfo dev)
+    {
+        _dot.Fill = DeviceDotBrushConverter.ResolveBrush(dev.State);
+        _nameText.Text = dev.DisplayName;
+        _nameText.Foreground = dev.IsInactive ? _textInactiveBrush : _textPrimaryBrush;
+        _pctText.Text = dev.BatteryDisplayText;
+        _pctText.Foreground = ResolvePercentBrush(dev);
+    }
+
+    private static Brush? ResolvePercentBrush(DeviceInfo dev)
+    {
+        if (dev.IsInactive) return _textInactiveBrush;
+        if (dev.IsCriticalBattery) return _criticalAccentBrush;
+        if (dev.IsLowBattery) return _warningAccentBrush;
+        if (dev.IsChargingState) return _chargingAccentBrush;
+        return _textPrimaryBrush;
     }
 
     public void SetSelected(bool selected)
@@ -145,8 +238,11 @@ public sealed class NavDeviceItemControl : Border
         if (app == null) return;
 
         _rowStyle = app.TryFindResource("NavDeviceRowStyle") as Style;
-        _nameStyle = app.TryFindResource("DeviceCardNameStyle") as Style;
-        _batteryPercentStyle = app.TryFindResource("DeviceCardBatteryPercentStyle") as Style;
+        _textPrimaryBrush = app.TryFindResource("TextPrimaryBrush") as Brush;
+        _textInactiveBrush = app.TryFindResource("TextInactiveBrush") as Brush;
+        _chargingAccentBrush = app.TryFindResource("ChargingAccentBrush") as Brush;
+        _warningAccentBrush = app.TryFindResource("WarningAccentBrush") as Brush;
+        _criticalAccentBrush = app.TryFindResource("CriticalAccentBrush") as Brush;
         _selectedBgBrush = app.TryFindResource("NavItemSelectedBgBrush") as Brush;
         _accentBrush = app.TryFindResource("AccentBrush") as Brush;
     }
@@ -154,18 +250,21 @@ public sealed class NavDeviceItemControl : Border
     public void RefreshThemeBrushes()
     {
         _accentPill.Background = _accentBrush;
-        _nameText.Style = _nameStyle;
-        _pctText.Style = _batteryPercentStyle;
+        if (_boundDevice != null)
+        {
+            SyncAll(_boundDevice);
+        }
+        else
+        {
+            _nameText.Foreground = _textPrimaryBrush;
+            _pctText.Foreground = _textPrimaryBrush;
+        }
         SetSelected(_isSelected);
     }
 
     private static void EnsureSharedResources()
     {
         if (_resolved) return;
-        var app = System.Windows.Application.Current;
-        if (app == null) return;
-
-        _dotBrush = app.TryFindResource("SharedDotBrush") as IValueConverter;
         RefreshSharedThemeResources();
         _resolved = true;
     }

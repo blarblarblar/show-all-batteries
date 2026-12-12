@@ -77,6 +77,7 @@ public sealed class BatteryMeterControl : Grid
     private readonly Border _fillBar;
     private readonly Border _capBorder;
     private readonly Image _lightningOverlay;
+    private bool _suppressVisualUpdate;
 
     public BatteryMeterControl()
     {
@@ -157,9 +158,29 @@ public sealed class BatteryMeterControl : Grid
         return img;
     }
 
+    public void SetState(int? batteryPercent, bool isCharging, bool isInactive)
+    {
+        _suppressVisualUpdate = true;
+        try
+        {
+            BatteryPercent = batteryPercent;
+            IsCharging = isCharging;
+            IsInactive = isInactive;
+        }
+        finally
+        {
+            _suppressVisualUpdate = false;
+        }
+        UpdateVisual();
+    }
+
     private static void OnVisualStateChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        ((BatteryMeterControl)d).UpdateVisual();
+        var ctrl = (BatteryMeterControl)d;
+        if (!ctrl._suppressVisualUpdate)
+        {
+            ctrl.UpdateVisual();
+        }
     }
 
     private void UpdateVisual()

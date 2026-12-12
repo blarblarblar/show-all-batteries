@@ -25,6 +25,7 @@ public partial class App : System.Windows.Application
         base.OnStartup(e);
 
         // Apply Windows-synced Fluent Light/Dark theme early (including for perf tests)
+        AppSettings? initialSettings = null;
         string? cliTheme = GetArgValue(e.Args, "--theme");
         if (!string.IsNullOrWhiteSpace(cliTheme))
         {
@@ -36,8 +37,8 @@ public partial class App : System.Windows.Application
         }
         else
         {
-            var persisted = new SettingsService().Load();
-            ThemeManager.Initialize(ThemeManager.ParsePreference(persisted.ThemeMode));
+            initialSettings = new SettingsService().Load();
+            ThemeManager.Initialize(ThemeManager.ParsePreference(initialSettings.ThemeMode));
         }
 
         if (SuppressStartupForTests)
@@ -101,7 +102,12 @@ public partial class App : System.Windows.Application
             a.Equals("--startup", StringComparison.OrdinalIgnoreCase)
             || a.Equals("--minimized", StringComparison.OrdinalIgnoreCase));
 
-        var win = new MainWindow(monitor: null, autoStartMonitor: false, createTrayIcon: true);
+        var win = new MainWindow(
+            monitor: null,
+            autoStartMonitor: false,
+            createTrayIcon: true,
+            initialSettings: initialSettings,
+            startMinimized: startMinimized);
         MainWindow = win;
 
         RegisterSingleInstanceActivationListener(eventName, win);

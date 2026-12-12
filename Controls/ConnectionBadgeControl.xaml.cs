@@ -82,6 +82,7 @@ public sealed class ConnectionBadgeControl : Grid
     private static readonly Dictionary<(ConnectionType, bool, bool), DrawingImage> IconCache = BuildIconCache();
 
     private readonly Image _badgeIcon;
+    private bool _suppressVisualUpdate;
 
     public ConnectionBadgeControl()
     {
@@ -106,9 +107,29 @@ public sealed class ConnectionBadgeControl : Grid
 
     public void RefreshVisual() => UpdateVisual();
 
+    public void SetState(ConnectionType connectionType, string connectionLabel, bool isInactive)
+    {
+        _suppressVisualUpdate = true;
+        try
+        {
+            ConnectionType = connectionType;
+            ConnectionLabel = connectionLabel;
+            IsInactive = isInactive;
+        }
+        finally
+        {
+            _suppressVisualUpdate = false;
+        }
+        UpdateVisual();
+    }
+
     private static void OnChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        ((ConnectionBadgeControl)d).UpdateVisual();
+        var ctrl = (ConnectionBadgeControl)d;
+        if (!ctrl._suppressVisualUpdate)
+        {
+            ctrl.UpdateVisual();
+        }
     }
 
     private void UpdateVisual()

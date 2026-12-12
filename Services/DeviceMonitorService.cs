@@ -289,12 +289,31 @@ public sealed class DeviceMonitorService : IDisposable
 
     private void OnDebouncedRefreshTimerElapsed(object? state)
     {
+        bool wasWakeRefresh;
         lock (_scheduleLock)
         {
             if (_disposed || _isSuspended) return;
-            _wakeRefreshPending = false;
+            wasWakeRefresh = _wakeRefreshPending;
         }
-        _ = RefreshNowAsync();
+        _ = RunDebouncedRefreshAsync(wasWakeRefresh);
+    }
+
+    private async Task RunDebouncedRefreshAsync(bool wasWakeRefresh)
+    {
+        try
+        {
+            await RefreshNowAsync();
+        }
+        finally
+        {
+            if (wasWakeRefresh)
+            {
+                lock (_scheduleLock)
+                {
+                    _wakeRefreshPending = false;
+                }
+            }
+        }
     }
 
     public Task RefreshNowAsync() => RefreshNowAsync(DateTime.UtcNow);

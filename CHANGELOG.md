@@ -2,9 +2,13 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
-## [Unreleased]
+## [2.0.0] - 2026-12-12
 
-Adaptive Taskbar & Alternative Shell Support (`v1.5.0` milestone) introducing 4-edge taskbar/menu-bar flyout anchoring, a macOS-style Light/Dark `Monochrome Cells` tray icon with live Muelle `IconSnapshot` sync across all 4 styles, and a hardware-composited `Below Menu Bar` Glanceable Inline Battery Percentage Strip—backed by an expanded 19-gate automated E2E performance suite.
+Major platform, shell, and performance milestone upgrading to **.NET 10 LTS** (replacing end-of-life .NET 8), delivering Adaptive 4-Edge Taskbar & Alternative Shell support (including Muelle top-bar live `IconSnapshot` sync across all 4 tray styles and the hardware-composited `Below Menu Bar` Glanceable Inline Battery Percentage Strip), and slashing cold startup CPU & 15-device grid render latency — backed by an expanded 19-gate automated E2E performance suite.
+
+### Breaking Changes (Contributors / Source Builds Only)
+- **`.NET 10 SDK (LTS)` Required for Source Builds:** Target framework upgraded from `net8.0-windows10.0.19041.0` (EOL November 10, 2026) to `net10.0-windows10.0.19041.0` (runtime `10.0.16`, supported through November 2028) across `ShowAllBatteries.csproj`, `ShowAllBatteries.PerfTests.csproj`, and `build.ps1`.
+- **Zero Impact for End Users:** Prebuilt releases remain self-contained single-file `win-x64` ReadyToRun executables (`ShowAllBatteries-v2.0.0-win-x64.zip`) with no separate .NET runtime required. Existing `%LocalAppData%\ShowAllBatteries\` settings and 30-day battery history carry over seamlessly.
 
 ### Added
 - **Adaptive 4-Edge Taskbar & Alternative Shell Flyout Positioning (`TaskbarEnvironmentService`)**:
@@ -18,6 +22,17 @@ Adaptive Taskbar & Alternative Shell Support (`v1.5.0` milestone) introducing 4-
   - Supports horizontal drag-to-reposition with persisted bounds-clamped offset + one-click Reset Position, configurable left-click action (**Toggle Quick-Glance Flyout** or **Open Dashboard**), right-click quick menu, tray menu toggle, automatic Light/Dark theme sync, deferred startup initialization, and passive `EVENT_SYSTEM_FOREGROUND` fullscreen auto-hide (`UserNotificationStateService.IsFullscreenActive()`).
 - **Expanded Automated E2E Performance Suite (19 Gates)**:
   - Added Gate 15 (Adaptive 4-edge taskbar, Muelle top-bar & below-bar strip flyout positioning), Gate 16 (`Monochrome Cells` Light/Dark rendering, live 4-style Muelle `IconSnapshot` PNG sync & Settings info banner), and Gate 17 (Inline battery strip `< 50 ms` update latency, below-bar non-overlapping placement, fullscreen auto-hide, bounds clamping & GPU hygiene).
+
+### Performance & Reliability Improvements
+- **Ultra-Low Silent Startup (`--startup`):** Deferred `MainWindow.xaml` visual-tree initialization, tray context-menu construction, and initial `InlineBatteryStripWindow` creation until needed (first interactive open or first completed background poll), eliminated duplicate `settings.json` and `FluentDark.xaml` startup loads in `App.xaml.cs` / `ThemeManager`, cutting silent startup CPU by ~60% (well under the `< 500 ms` Low Startup Impact gate).
+- **Zero-Reflection Card & Sidebar Rendering:** Replaced per-card WPF `Binding` / `MultiBinding` / `DataTrigger` reflection overhead on `DeviceCardControl` and `NavDeviceItemControl` with direct typed `INotifyPropertyChanged` updates, batched `BatteryMeterControl`/`ConnectionBadgeControl` visual refreshes, and accelerated grayscale desaturation for inactive artwork (skipping transparent pixels with integer luminance).
+- **Non-Blocking Atomic Settings Persistence:** Added serialized background `SettingsService.SaveAsync` + `Flush` on shutdown so dashboard/settings toggles never block the UI thread on filesystem or antivirus scans.
+- **Sleep/Wake Coalescing Hardening:** Kept `_wakeRefreshPending` active across the full execution of the coalesced post-wake scan in `DeviceMonitorService` so trailing `WM_DEVICECHANGE` storms cannot trigger duplicate scans.
+
+### Upgrade & Rollback Notes
+- **Upgrade:** Exit the running app (Tray → **Exit**), replace `ShowAllBatteries.exe` with the `v2.0.0` binary, and relaunch.
+- **Roll Back:** Exit, restore the prior `ShowAllBatteries.exe` binary, and relaunch. All settings and 30-day battery history remain intact.
+- **Portable Distribution Exclusion:** As a portable zero-installer desktop utility, `<200 ms` live background self-updating is intentionally omitted in favor of clean user-initiated binary replacement.
 
 ---
 

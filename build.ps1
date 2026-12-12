@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 
-# Locate .NET 8 SDK (supports both user-local and machine-wide installs)
+# Locate .NET 10 SDK (supports both user-local and machine-wide installs)
 $dotnetCandidates = @(
     (Join-Path $env:LOCALAPPDATA "Microsoft\dotnet\dotnet.exe"),
     (Join-Path $env:ProgramFiles "dotnet\dotnet.exe"),
@@ -22,7 +22,7 @@ $dotnet = $null
 foreach ($cand in $dotnetCandidates) {
     if ($cand -eq "dotnet" -or (Test-Path $cand)) {
         $sdks = & $cand --list-sdks 2>$null
-        if ($sdks -match "^8\.") {
+        if ($sdks -match "^10\.") {
             $dotnet = $cand
             break
         }
@@ -30,7 +30,7 @@ foreach ($cand in $dotnetCandidates) {
 }
 
 if (-not $dotnet) {
-    throw "Could not find a .NET 8 SDK installation."
+    throw "Could not find a .NET 10 SDK installation."
 }
 
 $repoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path

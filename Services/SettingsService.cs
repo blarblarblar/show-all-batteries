@@ -16,6 +16,10 @@ public sealed class SettingsService
         PropertyNameCaseInsensitive = true
     };
 
+    private readonly object _saveGate = new();
+    private AppSettings? _pendingSave;
+    private Task _saveWorkerTask = Task.CompletedTask;
+
     public string SettingsFilePath { get; }
 
     public SettingsService(string? customFilePath = null)
@@ -35,6 +39,7 @@ public sealed class SettingsService
 
     public AppSettings Load()
     {
+        Flush();
         try
         {
             if (!File.Exists(SettingsFilePath))
@@ -52,7 +57,62 @@ public sealed class SettingsService
         }
     }
 
+    /// <summary>
+    /// Enqueues a non-blocking, latest-wins atomic disk write off the UI thread so UI toggles
+    /// never stall on filesystem or antivirus scans. Call <see cref="Flush"/> on shutdown.
+    /// </summary>
+    public void SaveAsync(AppSettings settings)
+    {
+        var snapshot = settings.Clone().Normalize();
+        lock (_saveGate)
+        {
+            _pendingSave = snapshot;
+            if (_saveWorkerTask.IsCompleted)
+            {
+                _saveWorkerTask = Task.Run(DrainSaveQueue);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Waits for any queued background settings save to finish committing atomically to disk.
+    /// </summary>
+    public void Flush()
+    {
+        Task worker;
+        lock (_saveGate)
+        {
+            worker = _saveWorkerTask;
+        }
+        if (!worker.IsCompleted)
+        {
+            try { worker.GetAwaiter().GetResult(); } catch { }
+        }
+    }
+
+    private void DrainSaveQueue()
+    {
+        while (true)
+        {
+            AppSettings? next;
+            lock (_saveGate)
+            {
+                next = _pendingSave;
+                _pendingSave = null;
+                if (next == null) return;
+            }
+
+            SaveImmediate(next);
+        }
+    }
+
     public bool Save(AppSettings settings)
+    {
+        Flush();
+        return SaveImmediate(settings);
+    }
+
+    private bool SaveImmediate(AppSettings settings)
     {
         try
         {

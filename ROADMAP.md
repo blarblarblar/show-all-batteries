@@ -1,6 +1,6 @@
 # Show All Batteries — Feature Roadmap & Hardware Backlog
 
-This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v1.4.0** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
+This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v2.0.0** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
 
 > **Hardware Verification Policy:** Hardware-specific integrations are prioritized only when physical hardware is on hand for end-to-end verification. Devices without hardware on hand remain in the **Hardware-Gated Backlog** until they can be tested live.
 
@@ -13,10 +13,10 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | Implemented |
 | **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Implemented |
 | **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Implemented |
-| **4** | `v1.5.0` | **Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M | None | Implemented |
-| **5** | `v1.6.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
-| **6** | `v1.7.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
-| **7** | `v1.7.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
+| **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M–L | None | Implemented |
+| **5** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
+| **6** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
+| **7** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
 ---
 
@@ -40,9 +40,9 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 
 ---
 
-## Milestone `v1.5.0` — Adaptive Taskbar & Alternative Shell Support
+## Milestone `v2.0.0` — `.NET 10 LTS` & Adaptive Taskbar / Alternative Shell Support
 
-First-class support for Windows 11 movable taskbars (**Top, Left, Right, Bottom**) and macOS-style Windows shell / menu-bar replacements (such as [Muelle](https://github.com/crafter-station/Muelle), YASB, or Seelen UI):
+Upgrades the application runtime and SDK to **.NET 10 LTS** (`net10.0-windows10.0.19041.0`, supported through November 2028) and delivers first-class support for Windows 11 movable taskbars (**Top, Left, Right, Bottom**) and macOS-style Windows shell / menu-bar replacements (such as [Muelle](https://github.com/crafter-station/Muelle), YASB, or Seelen UI):
 
 ### 4. Taskbar-Aware Flyout, Monochrome Static Icon & Inline Percentage Strip
 - **Taskbar- & Click-Aware Flyout Positioning (All 4 Edges):**
@@ -54,22 +54,22 @@ First-class support for Windows 11 movable taskbars (**Top, Left, Right, Bottom*
   - Display all **4 tray icon styles** in Settings (`Retro Cells`, `Fluent Spectrum`, `Monochrome Cells`, `Classic Rainbow`), greying out / disabling the unsupported dynamic styles with a clear inline explanation note when running in a restricted tray environment while keeping `Monochrome Cells` and `Classic Rainbow` selectable.
 - **Glanceable Inline Battery Percentage Strip (Menu-Bar Mode):**
   - Toggleable setting to display live connected-device battery percentages directly in a razor-thin, macOS-menu-bar-style inline strip (inspired by Muelle's system monitor widget) so users retain instant, zero-click glanceability even when dynamic tray icons and hover tooltips are unavailable.
-  - Clicking the strip toggles the Flyout or jumps to the Dashboard; designed to share its core overlay architecture cleanly with the `v1.6.0` floating Mini-HUD Strip.
+  - Clicking the strip toggles the Flyout or jumps to the Dashboard; designed to share its core overlay architecture cleanly with the `v2.1.0` floating Mini-HUD Strip.
 - **Verification Gate:** Automated E2E tests covering all 4 taskbar edges + third-party top-bar geometry, restricted-tray icon fallback/gating, and zero-regression GPU/CPU hygiene for the inline percentage strip.
 
 ---
 
-## Milestone `v1.6.0` — Desktop Glanceability
+## Milestone `v2.1.0` — Desktop Glanceability
 
 ### 5. Compact Always-on-Top Mini-HUD Strip
-- Expands the `v1.5.0` inline strip architecture into a full draggable, free-floating Fluent Acrylic desk bar for multi-monitor setups.
+- Expands the `v2.0.0` inline strip architecture into a full draggable, free-floating Fluent Acrylic desk bar for multi-monitor setups.
 - Displays compact device icons, live battery `%`, and charging/low-battery indicators; click a device to open its Detail View, right-click for quick actions (Lock position, Dock/Float mode, Hide, Open Dashboard).
 - Persist enabled state and screen position with **multi-monitor DPI and disconnected-monitor bounds clamping**, plus optional fullscreen auto-hide via `UserNotificationStateService`.
 - **Verification Gate:** Confirm Gate 5 GPU hygiene (zero unnecessary animations) and bounds-clamping stability.
 
 ---
 
-## Milestone `v1.7.0` — Hardware Expansion (Hardware-Verified)
+## Milestone `v2.2.0` — Hardware Expansion (Hardware-Verified)
 
 ### 6. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
 - **2-Component (`Left / Right`) Multi-Battery UI & Model:** Generalize the AirPods Pro 3 3-column (`L / R / Case`) layout so split keyboards render a clean 2-column **LEFT / RIGHT** breakdown across `DeviceCardControl`, `DeviceDetailView`, `TrayFlyoutWindow`, tooltips, and lowest-half low-battery alerting (catching asymmetric drain where one half drains faster than the other).

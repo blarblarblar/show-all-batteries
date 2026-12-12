@@ -3,8 +3,8 @@
 A lightweight, native Windows 11 desktop & system tray app that monitors live battery levels, charging status, estimated time to full charge, 30-day battery history & discharge insights, and battery health across all of your wireless peripherals in one clean Fluent UI dashboard.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)
-![.NET](https://img.shields.io/badge/.NET-8.0%20WPF-512BD4)
-![Version](https://img.shields.io/badge/version-1.4.0-10B981)
+![.NET](https://img.shields.io/badge/.NET-10.0%20LTS%20WPF-512BD4)
+![Version](https://img.shields.io/badge/version-2.0.0-10B981)
 
 ## Features
 
@@ -51,14 +51,27 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 ## Installation
 
 ### Download Prebuilt Executable (Recommended)
-1. Download `ShowAllBatteries-v1.4.0-win-x64.zip` from the [Releases](../../releases) page.
-2. Extract and run `ShowAllBatteries.exe` (self-contained .NET 8 `win-x64` ReadyToRun single-file executable — no separate .NET runtime installation required).
+1. Download `ShowAllBatteries-v2.0.0-win-x64.zip` from the [Releases](../../releases) page and verify its SHA-256 checksum listed in the release notes.
+2. Extract `ShowAllBatteries.exe` to any folder (for example `%LocalAppData%\Programs\ShowAllBatteries\`) and run it — this is a self-contained **.NET 10 LTS** `win-x64` ReadyToRun single-file executable, so **no separate .NET runtime installation is required**.
+
+### Upgrading & Rolling Back
+All user configuration (`settings.json`), custom device aliases, hardware identities, and 30-day battery history (`battery_history.json`) are stored with atomic persistence under `%LocalAppData%\ShowAllBatteries\` and remain intact across upgrades and rollbacks.
+
+- **Upgrade:**
+  1. Right-click the Show All Batteries tray icon and choose **Exit**.
+  2. Download the new release zip and replace `ShowAllBatteries.exe` in your existing folder.
+  3. Launch `ShowAllBatteries.exe` — your settings, aliases, startup registration, and 30-day history carry over automatically.
+- **Roll Back:**
+  1. Right-click the tray icon and choose **Exit**.
+  2. Replace `ShowAllBatteries.exe` with the executable from a previous release zip and relaunch.
+
+> **Portable Distribution Note:** Show All Batteries intentionally ships as a portable, zero-installer folder executable with no background auto-update service or daemon; upgrades are clean, user-controlled binary swaps.
 
 ### Build from Source
 
 **Requirements**
 - Windows 10 (build 19041+) or Windows 11 (x64)
-- [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)
+- [.NET 10 SDK (LTS)](https://dotnet.microsoft.com/download/dotnet/10.0) *(upgraded from .NET 8 in `v2.0.0`)*
 
 **Build & Run Automated E2E Performance Tests**
 ```powershell
@@ -119,3 +132,7 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
 - `Tests/ShowAllBatteries.PerfTests/` — Automated 19-gate E2E WPF performance and stability test suite
 - `ROADMAP.md` — Prioritized feature roadmap, milestone schedule, and hardware-gated backlog
+
+## Community & Companion Ports
+
+- **macOS (Native Swift):** Looking for a native macOS version? Check out [`vcdx71/show-all-batteries-macos`](https://github.com/vcdx71/show-all-batteries-macos) by [`@vcdx71`](https://github.com/vcdx71), a native Swift macOS port inspired by Show All Batteries.

@@ -92,6 +92,12 @@ public partial class MainWindow : Window
     private TrayIconState _lastTrayIconState = TrayIconState.StaticDefault;
 
     private bool _monitoringStarted;
+    private bool _startMinimized;
+    private bool _uiInitialized;
+    private bool _deferInlineStripUntilFirstPoll;
+    private bool _trayMenuPopulated;
+    private bool _suppressBatchSyncOnce;
+    private DateTime? _lastPollCompletedAt;
     private bool _wasInBackground;
     private bool _reallyExiting;
     private bool _resourcesCleanedUp;
@@ -130,9 +136,10 @@ public partial class MainWindow : Window
         SettingsService? settingsService = null,
         UserNotificationStateService? notificationStateService = null,
         CompanionAlertService? companionAlertService = null,
-        TaskbarEnvironmentService? taskbarEnvironment = null)
+        TaskbarEnvironmentService? taskbarEnvironment = null,
+        bool startMinimized = false)
     {
-        InitializeComponent();
+        _startMinimized = startMinimized;
 
         _monitor = monitor ?? new DeviceMonitorService();
         _settingsService = settingsService ?? new SettingsService();
@@ -159,11 +166,19 @@ public partial class MainWindow : Window
             IsEnabled = enableLowBatteryNotices ?? createTrayIcon
         };
 
-        DevicesItemsControl.ItemsSource = _monitor.Devices;
-        NavDevicesItemsControl.ItemsSource = _monitor.Devices;
+        if (!startMinimized)
+        {
+            InitializeComponent();
+            _uiInitialized = true;
+            DevicesItemsControl.ItemsSource = _monitor.Devices;
+            NavDevicesItemsControl.ItemsSource = _monitor.Devices;
+        }
 
         ApplySettings(_settings, persist: false, deferInlineStrip: true);
-        SyncDashboardSections();
+        if (_uiInitialized)
+        {
+            SyncDashboardSections();
+        }
 
         _monitor.Devices.CollectionChanged += OnDevicesCollectionChanged;
         _monitor.DevicesBatchSynced += OnDevicesBatchSynced;
@@ -195,8 +210,38 @@ public partial class MainWindow : Window
         _monitor.Start(startInForeground);
     }
 
+    private void EnsureUiInitialized()
+    {
+        if (_uiInitialized) return;
+        _uiInitialized = true;
+
+        InitializeComponent();
+        DevicesItemsControl.ItemsSource = _monitor.Devices;
+        NavDevicesItemsControl.ItemsSource = _monitor.Devices;
+
+        _syncingHeaderToggles = true;
+        try
+        {
+            ShowInactiveToggle.IsChecked = _settings.ShowRecentlyInactiveDevices;
+        }
+        finally
+        {
+            _syncingHeaderToggles = false;
+        }
+
+        if (_lastPollCompletedAt.HasValue)
+        {
+            LastUpdatedText.Text = $"Updated {_lastPollCompletedAt.Value:h:mm:ss tt}";
+        }
+
+        SyncDashboardSections();
+        UpdateSummaryUi();
+        RefreshCompanionBanner(onlyCheckNewDevices: false);
+    }
+
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
+        EnsureUiInitialized();
         ApplyWindowBackdrop();
 
         // Hook WM_DEVICECHANGE (instant USB/BT hardware refresh) & WM_SETTINGCHANGE (live Windows theme sync)
@@ -223,10 +268,13 @@ public partial class MainWindow : Window
 
         void RefreshThemeVisuals()
         {
-            ApplyWindowBackdrop();
+            if (_uiInitialized)
+            {
+                ApplyWindowBackdrop();
+            }
             DeviceCardControl.RefreshSharedThemeResources();
             NavDeviceItemControl.RefreshSharedThemeResources();
-            if (IsLoaded)
+            if (_uiInitialized && IsLoaded)
             {
                 RefreshThemeDependentControls(this);
             }
@@ -371,11 +419,18 @@ public partial class MainWindow : Window
 
     private void OnDevicesBatchSynced()
     {
+        if (_suppressBatchSyncOnce) return;
         HandleDevicesStructureChanged();
     }
 
     private void HandleDevicesStructureChanged()
     {
+        if (!_uiInitialized)
+        {
+            _inlineStrip?.RefreshDevices();
+            return;
+        }
+
         // If the currently inspected live device became inactive (when hidden) or was unplugged/unpaired, return to All Devices cleanly
         if (_selectedDevice != null && PreviewToggle.IsChecked != true && !_monitor.Devices.Contains(_selectedDevice))
         {
@@ -393,16 +448,28 @@ public partial class MainWindow : Window
 
         void UpdateUi()
         {
-            UpdateSummaryUi();
-            if (_selectedDevice != null)
+            _lastPollCompletedAt = DateTime.Now;
+            if (_uiInitialized)
             {
-                _deviceDetailView?.RefreshHistory();
+                UpdateSummaryUi();
+                if (_selectedDevice != null)
+                {
+                    _deviceDetailView?.RefreshHistory();
+                }
+                LastUpdatedText.Text = $"Updated {_lastPollCompletedAt.Value:h:mm:ss tt}";
             }
-            LastUpdatedText.Text = $"Updated {DateTime.Now:h:mm:ss tt}";
             UpdateTrayTooltip();
             UpdateDynamicTrayIcon();
             _trayFlyout?.UpdateSummary();
-            _inlineStrip?.RefreshDevices();
+            if (_deferInlineStripUntilFirstPoll)
+            {
+                _deferInlineStripUntilFirstPoll = false;
+                SyncInlineBatteryStrip();
+            }
+            else
+            {
+                _inlineStrip?.RefreshDevices();
+            }
 
             if (_noticeManager.IsEnabled)
             {
@@ -446,6 +513,7 @@ public partial class MainWindow : Window
     public void ApplySettings(AppSettings updatedSettings, bool persist = true, bool deferInlineStrip = false)
     {
         var normalized = updatedSettings.Clone().Normalize();
+        string? previousThemeMode = _settings?.ThemeMode;
         bool thresholdsChanged = _settings == null
             || _settings.GentleThresholdPercent != normalized.GentleThresholdPercent
             || _settings.CriticalThresholdPercent != normalized.CriticalThresholdPercent;
@@ -457,17 +525,35 @@ public partial class MainWindow : Window
         _monitor.ApplyCustomAliases(_settings.CustomDeviceAliases);
         DeviceInfo.ConfigureThresholds(_settings.GentleThresholdPercent, _settings.CriticalThresholdPercent);
 
-        _syncingHeaderToggles = true;
-        try
+        if (_uiInitialized)
         {
-            ShowInactiveToggle.IsChecked = _settings.ShowRecentlyInactiveDevices;
-        }
-        finally
-        {
-            _syncingHeaderToggles = false;
+            _syncingHeaderToggles = true;
+            try
+            {
+                ShowInactiveToggle.IsChecked = _settings.ShowRecentlyInactiveDevices;
+            }
+            finally
+            {
+                _syncingHeaderToggles = false;
+            }
         }
 
-        _monitor.SetShowRecentlyInactiveDevices(_settings.ShowRecentlyInactiveDevices);
+        if (showInactiveChanged)
+        {
+            _suppressBatchSyncOnce = true;
+            try
+            {
+                _monitor.SetShowRecentlyInactiveDevices(_settings.ShowRecentlyInactiveDevices);
+            }
+            finally
+            {
+                _suppressBatchSyncOnce = false;
+            }
+        }
+        else
+        {
+            _monitor.SetShowRecentlyInactiveDevices(_settings.ShowRecentlyInactiveDevices);
+        }
 
         if (_isSettingsOpen && _settingsView != null &&
             (_settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices
@@ -476,7 +562,7 @@ public partial class MainWindow : Window
             _settingsView.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
         }
 
-        if (persist)
+        if (persist && !string.Equals(previousThemeMode, _settings.ThemeMode, StringComparison.OrdinalIgnoreCase))
         {
             ThemeManager.SetPreference(ThemeManager.ParsePreference(_settings.ThemeMode));
         }
@@ -494,28 +580,45 @@ public partial class MainWindow : Window
 
         _noticeManager.RefreshDeviceNames();
         SyncTrayMenuChecks();
-        UpdateTrayTooltip();
+        if (!showInactiveChanged)
+        {
+            UpdateTrayTooltip();
+        }
         UpdateDynamicTrayIcon();
         if (deferInlineStrip && _settings.InlineBatteryStripEnabled)
         {
-            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, SyncInlineBatteryStrip);
+            if (_startMinimized)
+            {
+                // Low Startup Impact: avoid allocating a WPF Acrylic GPU window during silent --startup boot;
+                // materialize the strip automatically once the first background hardware poll completes.
+                _deferInlineStripUntilFirstPoll = true;
+            }
+            else
+            {
+                Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, SyncInlineBatteryStrip);
+            }
         }
-        else
+        else if (_settings.InlineBatteryStripEnabled || _inlineStrip != null)
         {
+            _deferInlineStripUntilFirstPoll = false;
             SyncInlineBatteryStrip();
         }
         RefreshCompanionBannerTitle();
 
         if (showInactiveChanged)
         {
-            if (PreviewToggle.IsChecked == true)
+            if (_uiInitialized)
             {
-                PopulatePreviewDevices();
+                if (PreviewToggle.IsChecked == true)
+                {
+                    PopulatePreviewDevices();
+                }
+                SyncDashboardSections();
+                UpdateSummaryUi();
             }
-            SyncDashboardSections();
-            UpdateSummaryUi();
             UpdateTrayTooltip();
             _trayFlyout?.UpdateSummary();
+            _inlineStrip?.RefreshDevices();
         }
 
         if (thresholdsChanged)
@@ -525,7 +628,7 @@ public partial class MainWindow : Window
 
         if (persist && _persistSettings)
         {
-            _settingsService.Save(_settings);
+            _settingsService.SaveAsync(_settings);
         }
     }
 
@@ -746,6 +849,7 @@ public partial class MainWindow : Window
 
     public void OpenDeviceDetail(DeviceInfo device)
     {
+        EnsureUiInitialized();
         _navTransitionGeneration++;
 
         if (_deviceDetailView == null)
@@ -785,6 +889,7 @@ public partial class MainWindow : Window
 
     public void OpenSettings()
     {
+        EnsureUiInitialized();
         _navTransitionGeneration++;
 
         if (_settingsView == null)
@@ -1158,6 +1263,7 @@ public partial class MainWindow : Window
 
     public void RefreshCompanionBanner(bool onlyCheckNewDevices = false)
     {
+        if (!_uiInitialized) return;
         if (!_enableCompanionBannerProbing || PreviewToggle.IsChecked == true)
         {
             CompanionAlertBanner.Visibility = Visibility.Collapsed;
@@ -1223,7 +1329,7 @@ public partial class MainWindow : Window
 
     private void RefreshCompanionBannerTitle()
     {
-        if (_bannerDevice == null || _bannerUnmutedSources.Count == 0 || CompanionAlertBanner.Visibility != Visibility.Visible)
+        if (!_uiInitialized || _bannerDevice == null || _bannerUnmutedSources.Count == 0 || CompanionAlertBanner.Visibility != Visibility.Visible)
             return;
 
         string appNames = _bannerUnmutedSources.Count == 1
@@ -1468,12 +1574,38 @@ public partial class MainWindow : Window
             Visible = true
         };
 
-        if (env.IsRestrictedTrayHost)
+        if (env.IsRestrictedTrayHost && !_startMinimized)
         {
             NotifyIconSnapshotSync.SyncOwnIconSnapshotAsync(TrayIconRenderer.RenderPngBytes(initialState));
         }
 
         var menu = new Forms.ContextMenuStrip();
+        menu.Opening += (_, e) =>
+        {
+            EnsureTrayMenuPopulated(menu);
+            // WinForms sets e.Cancel = true when Opening fires on an initially-empty ContextMenuStrip;
+            // explicitly clear Cancel so the very first right-click opens immediately.
+            e.Cancel = false;
+        };
+
+        _trayIcon.ContextMenuStrip = menu;
+        _trayIcon.MouseClick += OnTrayIconMouseClick;
+        _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            _trayFlyout?.HideFlyout();
+            RestoreFromTray();
+        });
+    }
+
+    private void EnsureTrayMenuPopulated(Forms.ContextMenuStrip menu)
+    {
+        if (_trayMenuPopulated)
+        {
+            SyncTrayMenuChecks();
+            return;
+        }
+
+        _trayMenuPopulated = true;
         menu.Items.Add("Show Devices", null, (_, _) => Dispatcher.BeginInvoke(() =>
         {
             _trayFlyout?.HideFlyout();
@@ -1545,14 +1677,6 @@ public partial class MainWindow : Window
 
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Exit", null, (_, _) => Dispatcher.BeginInvoke(ExitApplication));
-
-        _trayIcon.ContextMenuStrip = menu;
-        _trayIcon.MouseClick += OnTrayIconMouseClick;
-        _trayIcon.DoubleClick += (_, _) => Dispatcher.BeginInvoke(() =>
-        {
-            _trayFlyout?.HideFlyout();
-            RestoreFromTray();
-        });
     }
 
     private void SyncTrayMenuChecks()
@@ -1762,7 +1886,13 @@ public partial class MainWindow : Window
 
     public void RestoreFromTray()
     {
+        EnsureUiInitialized();
         _trayFlyout?.HideFlyout();
+        if (_deferInlineStripUntilFirstPoll)
+        {
+            _deferInlineStripUntilFirstPoll = false;
+            SyncInlineBatteryStrip();
+        }
         if (!IsVisible)
         {
             Show();
@@ -1828,6 +1958,8 @@ public partial class MainWindow : Window
             _monitor.Dispose();
         }
 
+        _settingsService.Flush();
+
         if (_trayIcon != null)
         {
             _trayIcon.Visible = false;
@@ -1845,11 +1977,13 @@ public partial class MainWindow : Window
 
     public void SetPreviewMode(bool enabled)
     {
+        EnsureUiInitialized();
         PreviewToggle.IsChecked = enabled;
     }
 
     public void SetShowRecentlyInactiveDevices(bool enabled)
     {
+        EnsureUiInitialized();
         ShowInactiveToggle.IsChecked = enabled;
     }
 

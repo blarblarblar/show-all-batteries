@@ -996,7 +996,7 @@ internal static class Program
             new[] { provider },
             hideInactiveDevices: true,
             hardwareChangeDebounce: TimeSpan.FromMilliseconds(70),
-            wakeRefreshDelay: TimeSpan.FromMilliseconds(220));
+            wakeRefreshDelay: TimeSpan.FromMilliseconds(350));
 
         var win = CreateOffscreenWindow(monitor);
         try

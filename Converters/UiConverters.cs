@@ -124,26 +124,57 @@ public sealed class DeviceImageMultiConverter : IMultiValueConverter
 
     private static BitmapSource CreateDesaturatedTransparentBitmap(BitmapSource source)
     {
-        var converted = new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
-        int w = converted.PixelWidth;
-        int h = converted.PixelHeight;
+        bool isPremultiplied = source.Format == PixelFormats.Pbgra32;
+        BitmapSource workingSource = (isPremultiplied || source.Format == PixelFormats.Bgra32)
+            ? source
+            : new FormatConvertedBitmap(source, PixelFormats.Bgra32, null, 0);
+        PixelFormat targetFormat = isPremultiplied ? PixelFormats.Pbgra32 : PixelFormats.Bgra32;
+        int w = workingSource.PixelWidth;
+        int h = workingSource.PixelHeight;
         int stride = w * 4;
         byte[] pixels = new byte[h * stride];
-        converted.CopyPixels(pixels, stride, 0);
+        workingSource.CopyPixels(pixels, stride, 0);
 
-        for (int i = 0; i < pixels.Length; i += 4)
+        if (isPremultiplied)
         {
-            byte b = pixels[i];
-            byte g = pixels[i + 1];
-            byte r = pixels[i + 2];
-            // Perceptual luminance desaturated + slightly lifted toward cool slate gray
-            byte gray = (byte)Math.Clamp((int)(0.299 * r + 0.587 * g + 0.114 * b) * 0.85 + 24, 0, 255);
-            pixels[i] = (byte)Math.Min(255, gray + 5); // subtle cool tint
-            pixels[i + 1] = gray;
-            pixels[i + 2] = gray;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                int a = pixels[i + 3];
+                if (a == 0) continue; // Skip fully transparent background (~65% of pixels)
+
+                int b = pixels[i];
+                int g = pixels[i + 1];
+                int r = pixels[i + 2];
+                // Fast integer luminance directly in premultiplied Pbgra32 space (avoids FormatConvertedBitmap)
+                int luma = (77 * r + 150 * g + 29 * b) >> 8;
+                int gray = ((luma * 218) >> 8) + ((24 * a) >> 8);
+                if (gray > a) gray = a;
+                int blue = gray + ((5 * a) >> 8);
+                if (blue > a) blue = a;
+                pixels[i] = (byte)blue;
+                pixels[i + 1] = (byte)gray;
+                pixels[i + 2] = (byte)gray;
+            }
+        }
+        else
+        {
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                if (pixels[i + 3] == 0) continue;
+
+                int b = pixels[i];
+                int g = pixels[i + 1];
+                int r = pixels[i + 2];
+                int luma = (77 * r + 150 * g + 29 * b) >> 8;
+                int gray = ((luma * 218) >> 8) + 24;
+                if (gray > 255) gray = 255;
+                pixels[i] = (byte)(gray > 250 ? 255 : gray + 5);
+                pixels[i + 1] = (byte)gray;
+                pixels[i + 2] = (byte)gray;
+            }
         }
 
-        var wb = BitmapSource.Create(w, h, source.DpiX, source.DpiY, PixelFormats.Bgra32, null, pixels, stride);
+        var wb = BitmapSource.Create(w, h, source.DpiX, source.DpiY, targetFormat, null, pixels, stride);
         wb.Freeze();
         return wb;
     }
@@ -229,19 +260,24 @@ public sealed class DeviceDotBrushConverter : IValueConverter
     private static readonly SolidColorBrush InactiveDotDark = FrozenBrushes.Create(0x52, 0x59, 0x69);
     private static readonly SolidColorBrush InactiveDotLight = FrozenBrushes.Create(0x9A, 0xA4, 0xB5);
 
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    public static SolidColorBrush ResolveBrush(DeviceConnectionState state)
     {
         bool light = ThemeManager.IsLightTheme;
+        return state switch
+        {
+            DeviceConnectionState.Charging => light ? ChargingDotLight : ChargingDotDark,
+            DeviceConnectionState.Inactive => light ? InactiveDotLight : InactiveDotDark,
+            _ => ConnectedDot
+        };
+    }
+
+    public object Convert(object value, Type targetType, object parameter, CultureInfo culture)
+    {
         if (value is DeviceConnectionState state)
         {
-            return state switch
-            {
-                DeviceConnectionState.Charging => light ? ChargingDotLight : ChargingDotDark,
-                DeviceConnectionState.Inactive => light ? InactiveDotLight : InactiveDotDark,
-                _ => ConnectedDot
-            };
+            return ResolveBrush(state);
         }
-        return light ? InactiveDotLight : InactiveDotDark;
+        return ResolveBrush(DeviceConnectionState.Inactive);
     }
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>

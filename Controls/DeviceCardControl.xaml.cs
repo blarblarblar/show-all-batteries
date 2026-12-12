@@ -1,12 +1,13 @@
+using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Shapes;
+using ShowAllBatteries.Converters;
 using ShowAllBatteries.Models;
-using Binding = System.Windows.Data.Binding;
 using Brush = System.Windows.Media.Brush;
 using Cursors = System.Windows.Input.Cursors;
 using FontFamily = System.Windows.Media.FontFamily;
@@ -67,20 +68,37 @@ public sealed class DeviceCardControl : Grid
         return ease;
     }
 
-    // Cached Application-level styles, converters & current-theme frozen brushes (zero per-card DynamicResource overhead)
-    private static Style? _cardShadowLayerStyle;
-    private static Style? _cardSurfaceStyle;
-    private static Style? _artworkStyle;
-    private static Style? _nameStyle;
-    private static Style? _stateSubtitleStyle;
-    private static Style? _stateTextStyle;
-    private static Style? _statusPillStyle;
-    private static Style? _batteryTooltipStyle;
-    private static Style? _batteryPercentStyle;
-    private static IMultiValueConverter? _deviceImageConverter;
-    private static IValueConverter? _boolToVis;
-    private static IValueConverter? _invBoolToVis;
-    private static IValueConverter? _dotBrush;
+    // Cached pre-frozen theme brushes, effects & BitmapCache (zero per-card Style DataTrigger / DynamicResource overhead)
+    private static Brush? _cardShadowBgBrush;
+    private static Effect? _cardShadowEffect;
+    private static CacheMode? _cardBitmapCache;
+
+    private static Brush? _cardBgBrush;
+    private static Brush? _cardBgHoverBrush;
+    private static Brush? _cardBgInactiveBrush;
+    private static Brush? _cardBgInactiveHoverBrush;
+    private static Brush? _cardBorderBrush;
+    private static Brush? _cardBorderHoverBrush;
+    private static Brush? _cardBorderChargingBrush;
+    private static Brush? _cardBorderInactiveBrush;
+
+    private static Effect? _artworkShadowDefault;
+    private static Effect? _artworkShadowCharging;
+    private static Effect? _artworkShadowInactive;
+
+    private static Brush? _textPrimaryBrush;
+    private static Brush? _textSecondaryBrush;
+    private static Brush? _textInactiveBrush;
+    private static Brush? _chargingAccentBrush;
+    private static Brush? _warningAccentBrush;
+    private static Brush? _criticalAccentBrush;
+
+    private static Brush? _statusPillBgBrush;
+    private static Brush? _statusPillBorderBrush;
+    private static Brush? _statusPillChargingBgBrush;
+    private static Brush? _statusPillChargingBorderBrush;
+    private static Brush? _statusPillInactiveBgBrush;
+    private static Brush? _statusPillInactiveBorderBrush;
 
     private static Brush? _chargingHaloBrush;
     private static Brush? _cardSpotlightBrush;
@@ -100,12 +118,23 @@ public sealed class DeviceCardControl : Grid
     private readonly Image _deviceArtwork;
     private readonly Path _fallbackIcon;
     private readonly TextBlock _nameText;
+    private readonly Ellipse _stateDot;
     private readonly TextBlock _stateText;
+    private readonly Border _stateSubtitleBorder;
+    private readonly StackPanel _batteryPanel;
+    private readonly BatteryMeterControl _batteryMeter;
+    private readonly ConnectionBadgeControl _connBadge;
     private readonly TextBlock _subBatteryText;
     private readonly TextBlock _batteryPctText;
     private readonly Border _statusPill;
     private readonly Border _divider;
     private readonly ChargingPulseController _pulseController;
+    private DeviceInfo? _boundDevice;
+    private string? _lastArtIconKey;
+    private bool _lastArtInactive;
+    private bool _lastArtCharging;
+    private bool _hasArtKey;
+    private bool _isCardHovered;
     private TranslateTransform? _cardLiftTransform;
     private TranslateTransform? _shadowLiftTransform;
     private TranslateTransform? _artworkLiftTransform;
@@ -130,11 +159,14 @@ public sealed class DeviceCardControl : Grid
         Margin = new Thickness(9);
 
         // Layer 0: Static drop shadow decoupled from animated card content (GPU-cached on charging cards)
+        // Inset slightly so its solid backing never peeks out past the rounded card edge during hover lift
         _cardShadowLayer = new Border
         {
-            CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(2),
+            CornerRadius = new CornerRadius(9),
             IsHitTestVisible = false,
-            Style = _cardShadowLayerStyle
+            Background = _cardShadowBgBrush,
+            Effect = _cardShadowEffect
         };
 
         // Hover detail chevron
@@ -176,9 +208,9 @@ public sealed class DeviceCardControl : Grid
             Height = 170,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Fill = _chargingHaloBrush
+            Fill = _chargingHaloBrush,
+            Visibility = Visibility.Collapsed
         };
-        _chargingGlowHalo.SetBinding(VisibilityProperty, new Binding(nameof(DeviceInfo.IsChargingState)) { Converter = _boolToVis });
 
         // Studio spotlight behind connected devices
         _spotlight = new Ellipse
@@ -189,7 +221,6 @@ public sealed class DeviceCardControl : Grid
             VerticalAlignment = VerticalAlignment.Center,
             Fill = _cardSpotlightBrush
         };
-        _spotlight.SetBinding(VisibilityProperty, new Binding(nameof(DeviceInfo.IsInactive)) { Converter = _invBoolToVis });
 
         // Device Studio Product Image
         _deviceArtwork = new Image
@@ -199,15 +230,9 @@ public sealed class DeviceCardControl : Grid
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Style = _artworkStyle
+            Effect = _artworkShadowDefault
         };
         RenderOptions.SetBitmapScalingMode(_deviceArtwork, BitmapScalingMode.HighQuality);
-
-        var imageBinding = new MultiBinding { Converter = _deviceImageConverter };
-        imageBinding.Bindings.Add(new Binding(nameof(DeviceInfo.IconKey)));
-        imageBinding.Bindings.Add(new Binding(nameof(DeviceInfo.IsInactive)));
-        imageBinding.Bindings.Add(new Binding(nameof(DeviceInfo.IsChargingState)));
-        _deviceArtwork.SetBinding(Image.SourceProperty, imageBinding);
 
         // Generic fallback icon when no PNG exists
         _fallbackIcon = new Path
@@ -225,11 +250,6 @@ public sealed class DeviceCardControl : Grid
             Fill = System.Windows.Media.Brushes.Transparent,
             Visibility = Visibility.Collapsed
         };
-        _fallbackIcon.SetBinding(VisibilityProperty, new Binding(nameof(Image.Source))
-        {
-            Source = _deviceArtwork,
-            Converter = GetInvNullToVis()
-        });
 
         var stageGrid = new Grid { Margin = new Thickness(0, 2, 0, 8) };
         stageGrid.Children.Add(_hoverChevron);
@@ -248,20 +268,18 @@ public sealed class DeviceCardControl : Grid
             TextAlignment = TextAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 2, 0, 3),
-            Style = _nameStyle
+            Foreground = _textPrimaryBrush
         };
-        _nameText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.DisplayName)));
         Grid.SetRow(_nameText, 1);
 
         // Row 2: State Subtitle
-        var stateDot = new Ellipse
+        _stateDot = new Ellipse
         {
             Width = 6.5,
             Height = 6.5,
             Margin = new Thickness(0, 0, 6, 0),
             VerticalAlignment = VerticalAlignment.Center
         };
-        stateDot.SetBinding(Shape.FillProperty, new Binding(nameof(DeviceInfo.State)) { Converter = _dotBrush });
 
         _stateText = new TextBlock
         {
@@ -269,37 +287,32 @@ public sealed class DeviceCardControl : Grid
             FontSize = 12,
             FontWeight = FontWeights.Medium,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Style = _stateTextStyle
+            Foreground = _textSecondaryBrush
         };
-        _stateText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.StateDisplayText)));
 
         var stateRowPanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center
         };
-        stateRowPanel.Children.Add(stateDot);
+        stateRowPanel.Children.Add(_stateDot);
         stateRowPanel.Children.Add(_stateText);
 
-        var stateSubtitleBorder = new Border
+        _stateSubtitleBorder = new Border
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             Background = System.Windows.Media.Brushes.Transparent,
             Padding = new Thickness(8, 2, 8, 2),
             Margin = new Thickness(0, 0, 0, 10),
             Cursor = Cursors.Arrow,
-            Style = _stateSubtitleStyle,
             Child = stateRowPanel
         };
-        ToolTipService.SetInitialShowDelay(stateSubtitleBorder, 120);
-        ToolTipService.SetShowDuration(stateSubtitleBorder, 12000);
-        Grid.SetRow(stateSubtitleBorder, 2);
+        ToolTipService.SetInitialShowDelay(_stateSubtitleBorder, 120);
+        ToolTipService.SetShowDuration(_stateSubtitleBorder, 12000);
+        Grid.SetRow(_stateSubtitleBorder, 2);
 
         // Row 3: Status Pill Box
-        var batteryMeter = new BatteryMeterControl { VerticalAlignment = VerticalAlignment.Center };
-        batteryMeter.SetBinding(BatteryMeterControl.BatteryPercentProperty, new Binding(nameof(DeviceInfo.BatteryPercent)));
-        batteryMeter.SetBinding(BatteryMeterControl.IsChargingProperty, new Binding(nameof(DeviceInfo.IsChargingState)));
-        batteryMeter.SetBinding(BatteryMeterControl.IsInactiveProperty, new Binding(nameof(DeviceInfo.IsInactive)));
+        _batteryMeter = new BatteryMeterControl { VerticalAlignment = VerticalAlignment.Center };
 
         _batteryPctText = new TextBlock
         {
@@ -308,20 +321,18 @@ public sealed class DeviceCardControl : Grid
             FontWeight = FontWeights.SemiBold,
             Margin = new Thickness(8, 0, 0, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Style = _batteryPercentStyle
+            Foreground = _textPrimaryBrush
         };
-        _batteryPctText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.BatteryDisplayText)));
 
-        var batteryPanel = new StackPanel
+        _batteryPanel = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
-            Background = System.Windows.Media.Brushes.Transparent,
-            Style = _batteryTooltipStyle
+            Background = System.Windows.Media.Brushes.Transparent
         };
-        ToolTipService.SetInitialShowDelay(batteryPanel, 100);
-        batteryPanel.Children.Add(batteryMeter);
-        batteryPanel.Children.Add(_batteryPctText);
+        ToolTipService.SetInitialShowDelay(_batteryPanel, 100);
+        _batteryPanel.Children.Add(_batteryMeter);
+        _batteryPanel.Children.Add(_batteryPctText);
 
         _divider = new Border
         {
@@ -333,19 +344,16 @@ public sealed class DeviceCardControl : Grid
         };
         Grid.SetColumn(_divider, 1);
 
-        var connBadge = new ConnectionBadgeControl { VerticalAlignment = VerticalAlignment.Center };
-        connBadge.SetBinding(ConnectionBadgeControl.ConnectionTypeProperty, new Binding(nameof(DeviceInfo.ConnectionType)));
-        connBadge.SetBinding(ConnectionBadgeControl.ConnectionLabelProperty, new Binding(nameof(DeviceInfo.ConnectionLabel)));
-        connBadge.SetBinding(ConnectionBadgeControl.IsInactiveProperty, new Binding(nameof(DeviceInfo.IsInactive)));
-        Grid.SetColumn(connBadge, 2);
+        _connBadge = new ConnectionBadgeControl { VerticalAlignment = VerticalAlignment.Center };
+        Grid.SetColumn(_connBadge, 2);
 
         var pillGrid = new Grid { VerticalAlignment = VerticalAlignment.Center };
         pillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         pillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         pillGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        pillGrid.Children.Add(batteryPanel);
+        pillGrid.Children.Add(_batteryPanel);
         pillGrid.Children.Add(_divider);
-        pillGrid.Children.Add(connBadge);
+        pillGrid.Children.Add(_connBadge);
 
         _statusPill = new Border
         {
@@ -353,7 +361,8 @@ public sealed class DeviceCardControl : Grid
             Height = 38,
             Padding = new Thickness(12, 0, 12, 0),
             BorderThickness = new Thickness(1),
-            Style = _statusPillStyle,
+            Background = _statusPillBgBrush,
+            BorderBrush = _statusPillBorderBrush,
             Child = pillGrid
         };
         ToolTipService.SetInitialShowDelay(_statusPill, 120);
@@ -370,10 +379,9 @@ public sealed class DeviceCardControl : Grid
             TextAlignment = TextAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 6, 0, 0),
-            Style = _stateTextStyle
+            Visibility = Visibility.Collapsed,
+            Foreground = _textSecondaryBrush
         };
-        _subBatteryText.SetBinding(TextBlock.TextProperty, new Binding(nameof(DeviceInfo.SubBatteryCompactSummary)));
-        _subBatteryText.SetBinding(VisibilityProperty, new Binding(nameof(DeviceInfo.HasSubBatteries)) { Converter = _boolToVis });
         Grid.SetRow(_subBatteryText, 4);
 
         // Main card layout grid
@@ -385,7 +393,7 @@ public sealed class DeviceCardControl : Grid
         cardContentGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         cardContentGrid.Children.Add(stageGrid);
         cardContentGrid.Children.Add(_nameText);
-        cardContentGrid.Children.Add(stateSubtitleBorder);
+        cardContentGrid.Children.Add(_stateSubtitleBorder);
         cardContentGrid.Children.Add(_statusPill);
         cardContentGrid.Children.Add(_subBatteryText);
 
@@ -397,7 +405,8 @@ public sealed class DeviceCardControl : Grid
             Padding = new Thickness(16, 14, 16, 14),
             Cursor = Cursors.Hand,
             Focusable = true,
-            Style = _cardSurfaceStyle,
+            Background = _cardBgBrush,
+            BorderBrush = _cardBorderBrush,
             Child = cardContentGrid
         };
         // Hover events live on the stationary outer Grid so lifting the inner card never causes edge jitter
@@ -415,6 +424,222 @@ public sealed class DeviceCardControl : Grid
         Children.Add(_cardRoot);
 
         _pulseController = new ChargingPulseController(this, _chargingGlowHalo);
+
+        DataContextChanged += OnDeviceDataContextChanged;
+        Loaded += OnCardLoaded;
+        Unloaded += OnCardUnloaded;
+    }
+
+    private void OnCardLoaded(object sender, RoutedEventArgs e)
+    {
+        AttachDevice(DataContext as DeviceInfo);
+    }
+
+    private void OnCardUnloaded(object sender, RoutedEventArgs e)
+    {
+        DetachDevice();
+    }
+
+    private void OnDeviceDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
+    {
+        AttachDevice(e.NewValue as DeviceInfo);
+    }
+
+    private void AttachDevice(DeviceInfo? dev)
+    {
+        if (ReferenceEquals(_boundDevice, dev))
+        {
+            return;
+        }
+
+        DetachDevice();
+        _boundDevice = dev;
+        if (dev != null)
+        {
+            dev.PropertyChanged += OnBoundDevicePropertyChanged;
+            SyncAllFromDevice(dev);
+        }
+    }
+
+    private void DetachDevice()
+    {
+        if (_boundDevice != null)
+        {
+            _boundDevice.PropertyChanged -= OnBoundDevicePropertyChanged;
+            _boundDevice = null;
+        }
+    }
+
+    private void OnBoundDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (_boundDevice == null) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_boundDevice != null) SyncAllFromDevice(_boundDevice);
+            });
+            return;
+        }
+
+        var dev = _boundDevice;
+        switch (e.PropertyName)
+        {
+            case nameof(DeviceInfo.DisplayName):
+            case nameof(DeviceInfo.Name):
+            case nameof(DeviceInfo.CustomAlias):
+                _nameText.Text = dev.DisplayName;
+                break;
+            case nameof(DeviceInfo.State):
+            case nameof(DeviceInfo.StateDisplayText):
+            case nameof(DeviceInfo.IsChargingState):
+            case nameof(DeviceInfo.IsInactive):
+                ApplyVisualState(dev);
+                UpdateArtwork(dev);
+                break;
+            case nameof(DeviceInfo.BatteryPercent):
+            case nameof(DeviceInfo.BatteryDisplayText):
+            case nameof(DeviceInfo.IsLowBattery):
+            case nameof(DeviceInfo.IsCriticalBattery):
+                _batteryMeter.BatteryPercent = dev.BatteryPercent;
+                _batteryPctText.Text = dev.BatteryDisplayText;
+                _batteryPctText.Foreground = ResolveBatteryPercentBrush(dev);
+                break;
+            case nameof(DeviceInfo.EffectiveBatteryTooltip):
+            case nameof(DeviceInfo.ChargingEtaTooltip):
+                ApplyTooltips(dev);
+                break;
+            case nameof(DeviceInfo.IconKey):
+                UpdateArtwork(dev);
+                break;
+            case nameof(DeviceInfo.ConnectionType):
+                _connBadge.ConnectionType = dev.ConnectionType;
+                break;
+            case nameof(DeviceInfo.ConnectionLabel):
+                _connBadge.ConnectionLabel = dev.ConnectionLabel;
+                break;
+            case nameof(DeviceInfo.SubBatteryCompactSummary):
+            case nameof(DeviceInfo.HasSubBatteries):
+                _subBatteryText.Text = dev.SubBatteryCompactSummary;
+                _subBatteryText.Visibility = dev.HasSubBatteries ? Visibility.Visible : Visibility.Collapsed;
+                break;
+            case null:
+            case "":
+                SyncAllFromDevice(dev);
+                break;
+        }
+    }
+
+    private void SyncAllFromDevice(DeviceInfo dev)
+    {
+        _nameText.Text = dev.DisplayName;
+        _batteryPctText.Text = dev.BatteryDisplayText;
+        _subBatteryText.Text = dev.SubBatteryCompactSummary;
+        _subBatteryText.Visibility = dev.HasSubBatteries ? Visibility.Visible : Visibility.Collapsed;
+        ApplyVisualState(dev);
+        ApplyTooltips(dev);
+        UpdateArtwork(dev);
+    }
+
+    private void ApplyVisualState(DeviceInfo dev)
+    {
+        bool charging = dev.IsChargingState;
+        bool inactive = dev.IsInactive;
+
+        _chargingGlowHalo.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
+        _spotlight.Visibility = inactive ? Visibility.Collapsed : Visibility.Visible;
+        _cardShadowLayer.CacheMode = charging ? _cardBitmapCache : null;
+
+        _deviceArtwork.Opacity = inactive ? 0.46 : 1.0;
+        _deviceArtwork.Effect = inactive
+            ? _artworkShadowInactive
+            : (charging ? _artworkShadowCharging : _artworkShadowDefault);
+        _deviceArtwork.CacheMode = charging ? _cardBitmapCache : null;
+
+        _nameText.Foreground = inactive ? _textInactiveBrush : _textPrimaryBrush;
+
+        Brush stateBrush = inactive
+            ? _textInactiveBrush!
+            : (charging ? _chargingAccentBrush! : _textSecondaryBrush!);
+        _stateDot.Fill = DeviceDotBrushConverter.ResolveBrush(dev.State);
+        _stateText.Text = dev.StateDisplayText;
+        _stateText.Foreground = stateBrush;
+        _subBatteryText.Foreground = stateBrush;
+        _stateSubtitleBorder.Cursor = charging ? Cursors.Help : Cursors.Arrow;
+
+        _batteryMeter.SetState(dev.BatteryPercent, charging, inactive);
+        _connBadge.SetState(dev.ConnectionType, dev.ConnectionLabel, inactive);
+        _batteryPctText.Foreground = ResolveBatteryPercentBrush(dev);
+
+        _statusPill.Background = inactive
+            ? _statusPillInactiveBgBrush
+            : (charging ? _statusPillChargingBgBrush : _statusPillBgBrush);
+        _statusPill.BorderBrush = inactive
+            ? _statusPillInactiveBorderBrush
+            : (charging ? _statusPillChargingBorderBrush : _statusPillBorderBrush);
+
+        ApplyCardSurfaceBrushes(dev);
+    }
+
+    private void ApplyCardSurfaceBrushes(DeviceInfo? dev)
+    {
+        bool inactive = dev?.IsInactive == true;
+        bool charging = dev?.IsChargingState == true;
+        if (inactive)
+        {
+            _cardRoot.Background = _isCardHovered ? _cardBgInactiveHoverBrush : _cardBgInactiveBrush;
+            _cardRoot.BorderBrush = _isCardHovered ? _cardBorderHoverBrush : _cardBorderInactiveBrush;
+        }
+        else if (charging)
+        {
+            _cardRoot.Background = _isCardHovered ? _cardBgHoverBrush : _cardBgBrush;
+            _cardRoot.BorderBrush = _cardBorderChargingBrush;
+        }
+        else
+        {
+            _cardRoot.Background = _isCardHovered ? _cardBgHoverBrush : _cardBgBrush;
+            _cardRoot.BorderBrush = _isCardHovered ? _cardBorderHoverBrush : _cardBorderBrush;
+        }
+    }
+
+    private void ApplyTooltips(DeviceInfo dev)
+    {
+        string? tip = dev.IsChargingState ? dev.ChargingEtaTooltip : dev.EffectiveBatteryTooltip;
+        _stateSubtitleBorder.ToolTip = tip;
+        _batteryPanel.ToolTip = tip;
+        _statusPill.ToolTip = tip;
+    }
+
+    private static Brush? ResolveBatteryPercentBrush(DeviceInfo dev)
+    {
+        if (dev.IsInactive) return _textInactiveBrush;
+        if (dev.IsCriticalBattery) return _criticalAccentBrush;
+        if (dev.IsLowBattery) return _warningAccentBrush;
+        if (dev.IsChargingState) return _chargingAccentBrush;
+        return _textPrimaryBrush;
+    }
+
+    private void UpdateArtwork(DeviceInfo dev)
+    {
+        if (_hasArtKey
+            && _lastArtInactive == dev.IsInactive
+            && _lastArtCharging == dev.IsChargingState
+            && string.Equals(_lastArtIconKey, dev.IconKey, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _hasArtKey = true;
+        _lastArtIconKey = dev.IconKey;
+        _lastArtInactive = dev.IsInactive;
+        _lastArtCharging = dev.IsChargingState;
+
+        var pose = (dev.IsChargingState && !dev.IsInactive)
+            ? Services.DeviceArtworkPose.Charging
+            : Services.DeviceArtworkPose.Standard;
+        var bmp = DeviceImageMultiConverter.ResolveBitmap(dev.IconKey, dev.IsInactive, pose);
+        _deviceArtwork.Source = bmp;
+        _fallbackIcon.Visibility = bmp == null ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public static void RefreshSharedThemeResources()
@@ -422,13 +647,36 @@ public sealed class DeviceCardControl : Grid
         var app = System.Windows.Application.Current;
         if (app == null) return;
 
-        _cardShadowLayerStyle = app.TryFindResource("DeviceCardShadowLayerStyle") as Style;
-        _cardSurfaceStyle = app.TryFindResource("DeviceCardSurfaceStyle") as Style;
-        _artworkStyle = app.TryFindResource("DeviceCardArtworkStyle") as Style;
-        _nameStyle = app.TryFindResource("DeviceCardNameStyle") as Style;
-        _stateTextStyle = app.TryFindResource("DeviceStateTextStyle") as Style;
-        _statusPillStyle = app.TryFindResource("DeviceCardStatusPillStyle") as Style;
-        _batteryPercentStyle = app.TryFindResource("DeviceCardBatteryPercentStyle") as Style;
+        _cardShadowBgBrush = app.TryFindResource("CardShadowBgBrush") as Brush;
+        _cardShadowEffect = app.TryFindResource("CardShadowEffect") as Effect;
+        _cardBitmapCache = app.TryFindResource("ThemeCardBitmapCache") as CacheMode;
+
+        _cardBgBrush = app.TryFindResource("CardBackgroundBrush") as Brush;
+        _cardBgHoverBrush = app.TryFindResource("CardBackgroundHoverBrush") as Brush;
+        _cardBgInactiveBrush = app.TryFindResource("CardBackgroundInactiveBrush") as Brush;
+        _cardBgInactiveHoverBrush = app.TryFindResource("CardBackgroundInactiveHoverBrush") as Brush;
+        _cardBorderBrush = app.TryFindResource("CardBorderBrush") as Brush;
+        _cardBorderHoverBrush = app.TryFindResource("CardBorderHoverBrush") as Brush;
+        _cardBorderChargingBrush = app.TryFindResource("CardBorderChargingBrush") as Brush;
+        _cardBorderInactiveBrush = app.TryFindResource("CardBorderInactiveBrush") as Brush;
+
+        _artworkShadowDefault = app.TryFindResource("ArtworkShadowDefault") as Effect;
+        _artworkShadowCharging = app.TryFindResource("ArtworkShadowCharging") as Effect;
+        _artworkShadowInactive = app.TryFindResource("ArtworkShadowInactive") as Effect;
+
+        _textPrimaryBrush = app.TryFindResource("TextPrimaryBrush") as Brush;
+        _textSecondaryBrush = app.TryFindResource("TextSecondaryBrush") as Brush;
+        _textInactiveBrush = app.TryFindResource("TextInactiveBrush") as Brush;
+        _chargingAccentBrush = app.TryFindResource("ChargingAccentBrush") as Brush;
+        _warningAccentBrush = app.TryFindResource("WarningAccentBrush") as Brush;
+        _criticalAccentBrush = app.TryFindResource("CriticalAccentBrush") as Brush;
+
+        _statusPillBgBrush = app.TryFindResource("StatusPillBgBrush") as Brush;
+        _statusPillBorderBrush = app.TryFindResource("StatusPillBorderBrush") as Brush;
+        _statusPillChargingBgBrush = app.TryFindResource("StatusPillChargingBgBrush") as Brush;
+        _statusPillChargingBorderBrush = app.TryFindResource("StatusPillChargingBorderBrush") as Brush;
+        _statusPillInactiveBgBrush = app.TryFindResource("StatusPillInactiveBgBrush") as Brush;
+        _statusPillInactiveBorderBrush = app.TryFindResource("StatusPillInactiveBorderBrush") as Brush;
 
         _chargingHaloBrush = app.TryFindResource("ChargingHaloBrush") as Brush;
         _cardSpotlightBrush = app.TryFindResource("CardSpotlightBrush") as Brush;
@@ -441,14 +689,8 @@ public sealed class DeviceCardControl : Grid
 
     public void RefreshThemeBrushes()
     {
-        _cardShadowLayer.Style = _cardShadowLayerStyle;
-        _cardRoot.Style = _cardSurfaceStyle;
-        _deviceArtwork.Style = _artworkStyle;
-        _nameText.Style = _nameStyle;
-        _stateText.Style = _stateTextStyle;
-        _subBatteryText.Style = _stateTextStyle;
-        _statusPill.Style = _statusPillStyle;
-        _batteryPctText.Style = _batteryPercentStyle;
+        _cardShadowLayer.Background = _cardShadowBgBrush;
+        _cardShadowLayer.Effect = _cardShadowEffect;
 
         _hoverChevron.Background = _chevronBgBrush;
         _hoverChevron.BorderBrush = _chevronBorderBrush;
@@ -457,6 +699,15 @@ public sealed class DeviceCardControl : Grid
         _spotlight.Fill = _cardSpotlightBrush;
         _fallbackIcon.Stroke = _fallbackStrokeBrush;
         _divider.Background = _dividerBrush;
+
+        if (_boundDevice != null)
+        {
+            ApplyVisualState(_boundDevice);
+        }
+        else
+        {
+            ApplyCardSurfaceBrushes(null);
+        }
     }
 
     private static Geometry CreateFrozenGeometry(string pathData)
@@ -466,32 +717,9 @@ public sealed class DeviceCardControl : Grid
         return g;
     }
 
-    private static IValueConverter? _invNullToVis;
-    private static IValueConverter? GetInvNullToVis()
-    {
-        _invNullToVis ??= System.Windows.Application.Current?.TryFindResource("SharedInvNullToVis") as IValueConverter;
-        return _invNullToVis;
-    }
-
     private static void EnsureSharedResources()
     {
         if (_resourcesResolved) return;
-        var app = System.Windows.Application.Current;
-        if (app == null) return;
-
-        _cardShadowLayerStyle = app.TryFindResource("DeviceCardShadowLayerStyle") as Style;
-        _cardSurfaceStyle = app.TryFindResource("DeviceCardSurfaceStyle") as Style;
-        _artworkStyle = app.TryFindResource("DeviceCardArtworkStyle") as Style;
-        _nameStyle = app.TryFindResource("DeviceCardNameStyle") as Style;
-        _stateSubtitleStyle = app.TryFindResource("DeviceCardStateSubtitleStyle") as Style;
-        _stateTextStyle = app.TryFindResource("DeviceStateTextStyle") as Style;
-        _statusPillStyle = app.TryFindResource("DeviceCardStatusPillStyle") as Style;
-        _batteryTooltipStyle = app.TryFindResource("DeviceCardBatteryTooltipStyle") as Style;
-        _batteryPercentStyle = app.TryFindResource("DeviceCardBatteryPercentStyle") as Style;
-        _deviceImageConverter = app.TryFindResource("SharedDeviceImageConverter") as IMultiValueConverter;
-        _boolToVis = app.TryFindResource("SharedBoolToVis") as IValueConverter;
-        _invBoolToVis = app.TryFindResource("SharedInvBoolToVis") as IValueConverter;
-        _dotBrush = app.TryFindResource("SharedDotBrush") as IValueConverter;
         RefreshSharedThemeResources();
         _resourcesResolved = true;
     }
@@ -526,7 +754,7 @@ public sealed class DeviceCardControl : Grid
         _isElevated = elevated;
 
         double cardY = pressed ? -2.0 : (elevated ? -6.0 : 0.0);
-        double shadowY = pressed ? -1.0 : (elevated ? -2.5 : 0.0);
+        double shadowY = cardY;
         double artY = pressed ? -2.0 : (elevated ? -5.0 : 0.0);
         double artScale = pressed ? 1.01 : (elevated ? 1.035 : 1.0);
         double chevronOpacity = elevated ? 0.92 : 0.0;
@@ -597,12 +825,16 @@ public sealed class DeviceCardControl : Grid
 
     private void Card_MouseEnter(object sender, MouseEventArgs e)
     {
+        _isCardHovered = true;
+        ApplyCardSurfaceBrushes(_boundDevice);
         AnimateHoverState(elevated: true);
     }
 
     private void Card_MouseLeave(object sender, MouseEventArgs e)
     {
         _isMouseDown = false;
+        _isCardHovered = false;
+        ApplyCardSurfaceBrushes(_boundDevice);
         if (!_cardRoot.IsKeyboardFocused)
         {
             AnimateHoverState(elevated: false);

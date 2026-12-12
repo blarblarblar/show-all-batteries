@@ -214,15 +214,30 @@ public static class ThemeManager
 
     private static void RefreshFromSystemAndApply(bool force)
     {
-        bool systemLight = ReadSystemUsesLightTheme();
-        bool nextTaskbarLight = ReadSystemTaskbarUsesLightTheme();
+        bool systemLight = false;
+        bool nextTaskbarLight = false;
+        bool nextTransparency = true;
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(PersonalizeKeyPath);
+            if (key != null)
+            {
+                if (key.GetValue("AppsUseLightTheme") is int appsVal) systemLight = appsVal != 0;
+                if (key.GetValue("SystemUsesLightTheme") is int sysVal) nextTaskbarLight = sysVal != 0;
+                if (key.GetValue("EnableTransparency") is int transVal) nextTransparency = transVal != 0;
+            }
+        }
+        catch
+        {
+            // Keep defaults on registry read failure
+        }
+
         bool nextLight = _preference switch
         {
             AppThemePreference.Light => true,
             AppThemePreference.Dark => false,
             _ => systemLight
         };
-        bool nextTransparency = ReadSystemTransparencyEnabled();
 
         if (!force
             && nextLight == _isLightTheme
@@ -246,14 +261,31 @@ public static class ThemeManager
         var app = System.Windows.Application.Current;
         if (app == null) return;
 
+        var merged = app.Resources.MergedDictionaries;
+
+        // Fast startup path: adopt the ResourceDictionary already loaded by App.xaml without re-parsing XAML
+        if (_activeDictionary == null)
+        {
+            string expectedFile = useLight ? "FluentLight.xaml" : "FluentDark.xaml";
+            for (int i = 0; i < merged.Count; i++)
+            {
+                var src = merged[i].Source?.OriginalString;
+                if (src != null && src.Contains(expectedFile, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (useLight) _lightDictionary = merged[i];
+                    else _darkDictionary = merged[i];
+                    _activeDictionary = merged[i];
+                    return;
+                }
+            }
+        }
+
         var targetDict = useLight
             ? (_lightDictionary ??= new ResourceDictionary { Source = LightThemeUri })
             : (_darkDictionary ??= new ResourceDictionary { Source = DarkThemeUri });
 
-        if (ReferenceEquals(_activeDictionary, targetDict) && app.Resources.MergedDictionaries.Contains(targetDict))
+        if (ReferenceEquals(_activeDictionary, targetDict) && merged.Contains(targetDict))
             return;
-
-        var merged = app.Resources.MergedDictionaries;
         // Replace existing theme dictionary in-place (index 0) so DynamicResource lookups stay O(1)
         if (_activeDictionary != null)
         {
