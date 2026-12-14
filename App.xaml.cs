@@ -265,6 +265,9 @@ public partial class App : System.Windows.Application
             SaveTrayPreviewPng(TrayIconStyleKind.FluentSpectrum, 8, TrayIconAlertTier.Critical, false, true, Path.Combine(outDir, "tray_spectrum_critical_light.png"));
             SaveTrayPreviewPng(TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Default, false, false, Path.Combine(outDir, "tray_monochrome_dark.png"));
             SaveTrayPreviewPng(TrayIconStyleKind.MonochromeCells, 100, TrayIconAlertTier.Default, false, true, Path.Combine(outDir, "tray_monochrome_light.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.MonochromeCells, 75, TrayIconAlertTier.Normal, true, false, Path.Combine(outDir, "tray_monochrome_charging_dark.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.MonochromeCells, 75, TrayIconAlertTier.Normal, true, true, Path.Combine(outDir, "tray_monochrome_charging_light.png"));
+            SaveTrayPreviewPng(TrayIconStyleKind.RetroCells, 75, TrayIconAlertTier.Normal, true, false, Path.Combine(outDir, "tray_retro_charging_dark.png"));
 
             // Capture Single-Click System Tray Flyout
             win.ToggleTrayFlyout();
@@ -558,6 +561,20 @@ public partial class App : System.Windows.Application
                 $"Tray icon style '{styleName}' renders 32x32 cleanly in Dark & Light taskbar modes");
         }
 
+        // 13. Passive Apple BLE state-transition hook (fires only on real change + respects 2s cooldown)
+        using (var btProv = new BluetoothBatteryProvider())
+        {
+            var tBase = new DateTime(2026, 12, 14, 4, 0, 0, DateTimeKind.Utc);
+            var dischargingPayload = new BluetoothBatteryProvider.ParsedAppleAudioPayload(80, false, 0x06, null, false, null, false, null, false);
+            var chargingPayload = new BluetoothBatteryProvider.ParsedAppleAudioPayload(80, true, 0x06, null, false, null, false, null, false);
+            bool firstSeen = btProv.RecordAppleBeaconFrame(0x0A20, dischargingPayload, -45, "00", tBase);
+            bool dupSteady = btProv.RecordAppleBeaconFrame(0x0A20, dischargingPayload, -46, "00", tBase.AddSeconds(5));
+            bool pluggedIn = btProv.RecordAppleBeaconFrame(0x0A20, chargingPayload, -45, "01", tBase.AddSeconds(10));
+            bool stormWithinCooldown = btProv.RecordAppleBeaconFrame(0x0A20, dischargingPayload, -45, "00", tBase.AddSeconds(11));
+            Assert(firstSeen && !dupSteady && pluggedIn && !stormWithinCooldown,
+                "Passive Apple BLE hook triggers on first-seen & charging transitions, ignores steady-state duplicates, and rate-limits bursts");
+        }
+
         lines.Add($"Summary: {lines.Count - failed}/{lines.Count} passed, {failed} failed.");
         report = string.Join(Environment.NewLine, lines);
         return failed == 0 ? 0 : 1;
@@ -634,6 +651,13 @@ public partial class App : System.Windows.Application
         {
             lines.Add("Apple BLE Beacons:");
             foreach (var b in beacons) lines.Add("  * " + b);
+        }
+
+        var ioTelemetry = monitor.GetHardwareIoTelemetrySnapshots();
+        if (ioTelemetry.Count > 0)
+        {
+            lines.Add("Hardware I/O Telemetry (Principle 0 Audit):");
+            foreach (var snap in ioTelemetry) lines.Add("  * " + snap.FormatDiagnosticLine());
         }
 
         string exeDir = Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;

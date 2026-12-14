@@ -94,12 +94,23 @@ The published executable will be created in `publish\ShowAllBatteries.exe`.
 | Flag | Description |
 | --- | --- |
 | `--startup` / `--minimized` | Launch silently into the system tray with low startup impact |
-| `--diag` | Run hardware & Apple BLE beacon discovery and write `diag_output.txt` |
+| `--diag` | Run hardware, Apple BLE beacon & Principle 0 hardware I/O telemetry audit (`diag_output.txt`) |
 | `--test-alerts` | Run built-in low-battery alert throttling self-tests (`alert_test_output.txt`) |
+
+## Hardware Stewardship (Principle 0)
+
+> **Principle 0:** *Don't harm the battery (or the device) to learn about the battery.*
+
+Every hardware provider routes active USB/HID/BLE probes through the centralized `DeviceTelemetryPolicy` guard (`Services/DeviceTelemetryPolicy.cs`):
+- **Passive-first detection:** Wired USB presence uses passive OS enumeration; Apple audio uses passive BLE scanning (`ScanningMode.Passive`) and Windows PnP (`0` radio transmissions); Logitech Bolt/Unifying pairing reads use receiver-local tables (`0xB5`).
+- **Decoupled active telemetry cadences:** Discharging wireless devices are queried at most every **3 minutes**, charging devices every **60 seconds**, and receiver-local status tables (`0xFFC1`) every **15 seconds**.
+- **Bounded backoff with instant event-driven recovery:** Companion-app contention yields cleanly (`15s → 30s → 60s` cap) and asleep wireless peripherals back off (`60s → 120s → 240s → 300s` cap) so radios are never nagged yet never wedge—and OS wake (`PowerModes.Resume`) or USB/BT hot-plug (`WM_DEVICECHANGE`) immediately resets backoff (guarded by a `10s` anti-spam floor).
+- **Attach-scoped negative capability caching:** Unsupported optional commands (such as Keychron `0xA4` on ZMK boards or BLE GATT `0x180F` on non-BAS devices) are probed at most once per physical attach and never re-sent; shared configuration channels (`0xFF60`) are never opened on stock ZMK boards (`0x12B0`/`0x12B1`).
+- **Mandatory I/O budget gates for new devices:** Every new `IDeviceProvider` must expose a mockable transport seam, implement `IHardwareTelemetryProvider` for `--diag` telemetry, and pass multi-poll I/O budget assertions in `ShowAllBatteries.PerfTests`.
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 19 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 21 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -117,8 +128,10 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 15. Adaptive 4-edge taskbar & Muelle top-bar flyout positioning and directional animation
 16. `Monochrome Cells` Light/Dark rendering, restricted-tray host detection & 4-card Settings gating
 17. Inline battery strip update latency (`< 50 ms`), fullscreen auto-hide, bounds clamping & GPU hygiene
-18. Real-process low startup CPU impact
-19. Real-process single-instance enforcement
+18. Keychron HID guardrails (zero `0xFF60` spam on Q11 Ultra L/R, paired-slot cache persistence & rate limits)
+19. All-provider Principle 0 I/O budgets (Razer, Logitech, BLE GATT, bounded contention/sleep backoff & wake recovery)
+20. Real-process low startup CPU impact
+21. Real-process single-instance enforcement
 
 ## Project Structure
 
@@ -127,10 +140,10 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Themes/` — Windows 11 Fluent Dark (`FluentDark.xaml`) and Fluent Light (`FluentLight.xaml`) resource dictionaries
 - `Controls/` — `TrayFlyoutWindow`, `InlineBatteryStripWindow`, `SettingsView`, `DeviceDetailView`, `BatteryHistoryChartControl`, `BatteryHealthSection`, `DeviceCardControl`, `NavDeviceItemControl`, `BatteryMeterControl`, `ConnectionBadgeControl`, `ChargingPulseHelper`, and `LowBatteryNoticeWindow`
 - `Models/` — `DeviceInfo`, `AppSettings`, `BatteryHistoryModels`, `CompanionAlertModels`, and enums
-- `Services/` — `DeviceMonitorService`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `NotifyIconSnapshotSync`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
+- `Services/` — `DeviceMonitorService`, `DeviceTelemetryPolicy`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `NotifyIconSnapshotSync`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 19-gate E2E WPF performance and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 21-gate E2E WPF performance, hardware I/O budget, and stability test suite
 - `ROADMAP.md` — Prioritized feature roadmap, milestone schedule, and hardware-gated backlog
 
 ## Community & Companion Ports

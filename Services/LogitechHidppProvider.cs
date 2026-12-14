@@ -10,10 +10,11 @@ namespace ShowAllBatteries.Services;
 /// Queries Logitech wireless devices over HID++ 2.0 via Logi Bolt (0xC548),
 /// Unifying (0xC52B/0xC532), Lightspeed receivers, and direct USB connections.
 /// Reads receiver-side pairing tables (0xB5 via Short->Long reports) and caches
-/// resolved device metadata and feature indices so sleep cycles or Logi Options+
-/// contention never degrade device names or icons to generic placeholders.
+/// resolved device metadata, feature indices, and battery state under <see cref="DeviceTelemetryPolicy"/>
+/// (3 min discharging / 60 s charging cooldowns + bounded sleep/contention backoff) so background
+/// monitoring never wakes sleeping mice or competes with Logi Options+.
 /// </summary>
-public sealed class LogitechHidppProvider : IDeviceProvider
+public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryProvider
 {
     private const ushort LogitechVid = 0x046D;
     private const ushort BoltPid = 0xC548;
@@ -22,7 +23,23 @@ public sealed class LogitechHidppProvider : IDeviceProvider
     private static readonly HashSet<ushort> UnifyingPids = new() { 0xC52B, 0xC532 };
     private static readonly HashSet<ushort> LightspeedPids = new() { 0xC539, 0xC53F, 0xC541, 0xC545, 0xC547, 0xC54D };
 
-    private sealed class CachedSlotDevice
+    internal sealed record SlotRfProbeResult(
+        TelemetryProbeOutcome Outcome,
+        bool IsOnline,
+        int? BatteryPercent,
+        bool IsCharging,
+        bool IsFull,
+        int RfWrites);
+
+    internal interface ILogitechTestTransport
+    {
+        List<HidDeviceDescriptor> EnumerateLogitechDevices();
+        ReceiverPairingInfo? ReadReceiverPairing(HidDeviceDescriptor iface, byte slot, ConnectionType connType);
+        SlotRfProbeResult ProbeSlotRf(HidDeviceDescriptor iface, byte slot, CachedSlotDevice? cached);
+        SlotRfProbeResult ProbeDirectRf(HidDeviceDescriptor iface, CachedDirectDevice? cached);
+    }
+
+    internal sealed class CachedSlotDevice
     {
         public required string ReceiverPath { get; init; }
         public byte Slot { get; init; }
@@ -39,13 +56,14 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         public byte? DeviceNameFeatureIdx { get; set; }
         public byte? UnifiedBatteryFeatureIdx { get; set; }
         public byte? LegacyBatteryFeatureIdx { get; set; }
+        public bool LastOnline { get; set; }
         public int? LastBatteryPercent { get; set; }
         public bool LastIsCharging { get; set; }
         public bool LastIsFull { get; set; }
         public DateTime LastNameCheckUtc { get; set; } = DateTime.MinValue;
     }
 
-    private sealed class CachedDirectDevice
+    internal sealed class CachedDirectDevice
     {
         public required string DevicePath { get; init; }
         public string Name { get; set; } = "Logitech Device";
@@ -57,17 +75,38 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         public bool HasQueriedIdentity { get; set; }
         public byte? UnifiedBatteryFeatureIdx { get; set; }
         public byte? LegacyBatteryFeatureIdx { get; set; }
+        public bool LastOnline { get; set; }
         public int? LastBatteryPercent { get; set; }
         public bool LastIsCharging { get; set; }
         public bool LastIsFull { get; set; }
     }
 
-    private sealed record ReceiverPairingInfo(string? Name, DeviceCategory? Category, string? Signature, ushort? Pid, bool IsSlotOccupied);
+    internal sealed record ReceiverPairingInfo(string? Name, DeviceCategory? Category, string? Signature, ushort? Pid, bool IsSlotOccupied);
+
+    private readonly ILogitechTestTransport? _testTransport;
+    private readonly Func<DateTime> _utcNow;
+    private readonly DeviceTelemetryPolicy _policy;
 
     // Remembers paired devices per active receiver path so powered-off/sleeping devices preserve
     // their exact name, icon, category, and last battery, and are removed when the receiver is unplugged.
     private readonly ConcurrentDictionary<string, CachedSlotDevice> _knownSlotDevices = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CachedDirectDevice> _knownDirectDevices = new(StringComparer.OrdinalIgnoreCase);
+
+    public LogitechHidppProvider()
+        : this(null, null)
+    {
+    }
+
+    internal LogitechHidppProvider(ILogitechTestTransport? testTransport, Func<DateTime>? utcNow = null)
+    {
+        _testTransport = testTransport;
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _policy = new DeviceTelemetryPolicy("LogitechHidppProvider");
+    }
+
+    public ProviderIoSnapshot GetIoTelemetrySnapshot() => _policy.GetSnapshot();
+
+    public void NotifyWakeOrHotPlug(DateTime utcNow) => _policy.ResetBackoffs(utcNow);
 
     public Task<IReadOnlyList<DeviceInfo>> PollDevicesAsync(CancellationToken cancellationToken)
     {
@@ -77,7 +116,11 @@ public sealed class LogitechHidppProvider : IDeviceProvider
     private List<DeviceInfo> PollInternal(CancellationToken ct)
     {
         var results = new List<DeviceInfo>();
-        var hidDevices = NativeHid.EnumerateDevices(LogitechVid);
+        DateTime nowUtc = _utcNow();
+        var hidDevices = _testTransport != null
+            ? _testTransport.EnumerateLogitechDevices()
+            : NativeHid.EnumerateDevices(LogitechVid);
+        _policy.RecordPassiveRead();
 
         // HID++ 2.0 Long Report (UsagePage 0xFF00, Usage 0x0002, 20-byte report)
         var longInterfaces = hidDevices
@@ -113,6 +156,9 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             }
         }
 
+        var activeLifecycles = new HashSet<string>(activeReceiverPaths.Select(p => $"logi:{p}"), StringComparer.OrdinalIgnoreCase);
+        _policy.EvictMissingLifecycles(activeLifecycles);
+
         foreach (var iface in longInterfaces)
         {
             if (ct.IsCancellationRequested) break;
@@ -138,6 +184,26 @@ public sealed class LogitechHidppProvider : IDeviceProvider
                 _ => "USB-C Wired"
             };
 
+            if (_testTransport != null)
+            {
+                if (isReceiver)
+                {
+                    int maxSlots = iface.ProductId == BoltPid || UnifyingPids.Contains(iface.ProductId) ? 6 : 2;
+                    for (byte slot = 1; slot <= maxSlots; slot++)
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        var dev = QuerySlotSimulated(iface, slot, connType, connLabel, nowUtc);
+                        if (dev != null) results.Add(dev);
+                    }
+                }
+                else
+                {
+                    var dev = QueryDirectDeviceSimulated(iface, connType, connLabel, nowUtc);
+                    if (dev != null) results.Add(dev);
+                }
+                continue;
+            }
+
             IntPtr longHandle = NativeHid.OpenForReadWrite(iface.DevicePath);
             if (longHandle == NativeHid.InvalidHandle) continue;
 
@@ -158,13 +224,13 @@ public sealed class LogitechHidppProvider : IDeviceProvider
                     for (byte slot = 1; slot <= maxSlots; slot++)
                     {
                         if (ct.IsCancellationRequested) break;
-                        var dev = QuerySlot(longHandle, shortHandle, iface.DevicePath, slot, connType, connLabel);
+                        var dev = QuerySlot(longHandle, shortHandle, iface.DevicePath, slot, connType, connLabel, nowUtc);
                         if (dev != null) results.Add(dev);
                     }
                 }
                 else
                 {
-                    var dev = QueryDirectDevice(longHandle, iface, connType, connLabel);
+                    var dev = QueryDirectDevice(longHandle, iface, connType, connLabel, nowUtc);
                     if (dev != null) results.Add(dev);
                 }
             }
@@ -179,29 +245,225 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         return results;
     }
 
+    private DeviceInfo? QuerySlotSimulated(
+        HidDeviceDescriptor iface,
+        byte slot,
+        ConnectionType connType,
+        string connLabel,
+        DateTime nowUtc)
+    {
+        string slotKey = $"{iface.DevicePath}#slot{slot}";
+        string lifecycleKey = $"logi:{iface.DevicePath}";
+        string rfTarget = $"{slotKey}:rf";
+        _knownSlotDevices.TryGetValue(slotKey, out var cached);
+
+        bool needPairingRead = cached == null
+                               || !cached.HasResolvedName
+                               || (nowUtc - cached.LastNameCheckUtc).TotalSeconds >= 60;
+
+        if (needPairingRead && connType is ConnectionType.LogiBolt or ConnectionType.LogiUnifying)
+        {
+            var pairing = _testTransport!.ReadReceiverPairing(iface, slot, connType);
+            if (pairing != null)
+            {
+                if (!pairing.IsSlotOccupied)
+                {
+                    _knownSlotDevices.TryRemove(slotKey, out _);
+                    return null;
+                }
+                cached = ApplyPairingMetadata(cached, slotKey, iface.DevicePath, slot, connType, connLabel, pairing, nowUtc);
+            }
+        }
+
+        if (!_policy.CanPollActive(rfTarget, nowUtc))
+        {
+            return cached != null ? BuildSlotDeviceInfo(cached, isOnline: cached.LastOnline, nowUtc) : null;
+        }
+
+        var probe = _testTransport!.ProbeSlotRf(iface, slot, cached);
+        if (probe.RfWrites > 0)
+            _policy.RecordActiveWrite("logi:hidpp_rf", probe.RfWrites);
+
+        if (probe.Outcome == TelemetryProbeOutcome.BusyContention)
+        {
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
+            return cached != null ? BuildSlotDeviceInfo(cached, isOnline: cached.LastOnline, nowUtc) : null;
+        }
+
+        if (!probe.IsOnline || probe.Outcome == TelemetryProbeOutcome.AsleepOrUnreachable)
+        {
+            _policy.RecordTimeout();
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
+            if (cached != null)
+            {
+                cached.LastOnline = false;
+                return BuildSlotDeviceInfo(cached, isOnline: false, nowUtc);
+            }
+            return null;
+        }
+
+        cached ??= _knownSlotDevices.GetOrAdd(slotKey, _ => new CachedSlotDevice
+        {
+            ReceiverPath = iface.DevicePath,
+            Slot = slot,
+            Name = $"Logitech Device #{slot}",
+            ConnectionType = connType,
+            ConnectionLabel = connLabel
+        });
+
+        cached.LastOnline = true;
+        if (probe.BatteryPercent.HasValue)
+        {
+            cached.LastBatteryPercent = probe.BatteryPercent;
+            cached.LastIsCharging = probe.IsCharging;
+            cached.LastIsFull = probe.IsFull;
+        }
+        _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.Success, isCharging: cached.LastIsCharging);
+
+        return BuildSlotDeviceInfo(cached, isOnline: true, nowUtc);
+    }
+
+    private DeviceInfo? QueryDirectDeviceSimulated(
+        HidDeviceDescriptor iface,
+        ConnectionType connType,
+        string connLabel,
+        DateTime nowUtc)
+    {
+        string lifecycleKey = $"logi:{iface.DevicePath}";
+        string rfTarget = $"{iface.DevicePath}:direct";
+        _knownDirectDevices.TryGetValue(iface.DevicePath, out var cached);
+
+        if (!_policy.CanPollActive(rfTarget, nowUtc))
+        {
+            return cached != null && cached.LastBatteryPercent.HasValue
+                ? BuildDirectDeviceInfo(cached, connType, connLabel, isOnline: cached.LastOnline, nowUtc)
+                : null;
+        }
+
+        var probe = _testTransport!.ProbeDirectRf(iface, cached);
+        if (probe.RfWrites > 0)
+            _policy.RecordActiveWrite("logi:hidpp_direct", probe.RfWrites);
+
+        if (!probe.IsOnline || probe.Outcome == TelemetryProbeOutcome.AsleepOrUnreachable)
+        {
+            _policy.RecordTimeout();
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
+            if (cached != null)
+            {
+                cached.LastOnline = false;
+                return BuildDirectDeviceInfo(cached, connType, connLabel, isOnline: false, nowUtc);
+            }
+            return null;
+        }
+
+        cached ??= _knownDirectDevices.GetOrAdd(iface.DevicePath, _ => new CachedDirectDevice
+        {
+            DevicePath = iface.DevicePath,
+            Name = IsValidDeviceName(iface.Product) ? iface.Product.Trim() : "Logitech Device",
+            HasResolvedName = IsValidDeviceName(iface.Product),
+            Category = GuessCategory(iface.Product),
+            DevicePid = iface.ProductId != 0 ? iface.ProductId : null
+        });
+
+        cached.LastOnline = true;
+        if (probe.BatteryPercent.HasValue)
+        {
+            cached.LastBatteryPercent = probe.BatteryPercent;
+            cached.LastIsCharging = probe.IsCharging;
+            cached.LastIsFull = probe.IsFull;
+        }
+        _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.Success, isCharging: cached.LastIsCharging);
+
+        return cached.LastBatteryPercent.HasValue
+            ? BuildDirectDeviceInfo(cached, connType, connLabel, isOnline: true, nowUtc)
+            : null;
+    }
+
+    private CachedSlotDevice ApplyPairingMetadata(
+        CachedSlotDevice? cached,
+        string slotKey,
+        string receiverPath,
+        byte slot,
+        ConnectionType connType,
+        string connLabel,
+        ReceiverPairingInfo pairing,
+        DateTime nowUtc)
+    {
+        // If the slot was re-paired to a different physical device, reset cached feature indices
+        if (cached != null
+            && !string.IsNullOrEmpty(pairing.Signature)
+            && !string.IsNullOrEmpty(cached.DeviceSignature)
+            && !string.Equals(cached.DeviceSignature, pairing.Signature, StringComparison.OrdinalIgnoreCase))
+        {
+            cached.HasResolvedName = false;
+            cached.HasResolvedCategory = false;
+            cached.HasQueriedIdentity = false;
+            cached.DevicePid = null;
+            cached.ExtendedModel = null;
+            cached.DeviceNameFeatureIdx = null;
+            cached.UnifiedBatteryFeatureIdx = null;
+            cached.LegacyBatteryFeatureIdx = null;
+            cached.LastBatteryPercent = null;
+            cached.LastIsCharging = false;
+            cached.LastIsFull = false;
+        }
+
+        cached ??= new CachedSlotDevice
+        {
+            ReceiverPath = receiverPath,
+            Slot = slot,
+            ConnectionType = connType,
+            ConnectionLabel = connLabel
+        };
+
+        if (!string.IsNullOrEmpty(pairing.Signature))
+            cached.DeviceSignature = pairing.Signature;
+
+        if (pairing.Pid.HasValue && pairing.Pid.Value != 0)
+            cached.DevicePid = pairing.Pid.Value;
+
+        if (IsValidDeviceName(pairing.Name))
+        {
+            cached.Name = pairing.Name!;
+            cached.HasResolvedName = true;
+        }
+
+        if (pairing.Category.HasValue)
+        {
+            cached.Category = pairing.Category.Value;
+            cached.HasResolvedCategory = true;
+        }
+
+        cached.LastNameCheckUtc = nowUtc;
+        _knownSlotDevices[slotKey] = cached;
+        return cached;
+    }
+
     private DeviceInfo? QuerySlot(
         IntPtr longHandle,
         IntPtr shortHandle,
         string receiverPath,
         byte slot,
         ConnectionType connType,
-        string connLabel)
+        string connLabel,
+        DateTime nowUtc)
     {
         string slotKey = $"{receiverPath}#slot{slot}";
+        string lifecycleKey = $"logi:{receiverPath}";
+        string rfTarget = $"{slotKey}:rf";
         _knownSlotDevices.TryGetValue(slotKey, out var cached);
 
         // 1. Read receiver-side pairing table (0xB5 via Short->Long) when available.
         //    This talks ONLY to the USB receiver (zero wireless traffic, works even while the mouse is asleep!)
         //    and gives us the exact device name, category, and serial signature immediately.
-        ReceiverPairingInfo? pairing = null;
         bool needPairingRead = cached == null
                                || !cached.HasResolvedName
-                               || (DateTime.UtcNow - cached.LastNameCheckUtc).TotalSeconds >= 60;
+                               || (nowUtc - cached.LastNameCheckUtc).TotalSeconds >= 60;
 
         if (needPairingRead && shortHandle != NativeHid.InvalidHandle
             && connType is ConnectionType.LogiBolt or ConnectionType.LogiUnifying)
         {
-            pairing = connType == ConnectionType.LogiBolt
+            var pairing = connType == ConnectionType.LogiBolt
                 ? TryReadBoltPairingInfo(shortHandle, longHandle, slot)
                 : TryReadUnifyingPairingInfo(shortHandle, longHandle, slot);
 
@@ -209,62 +471,22 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             {
                 if (!pairing.IsSlotOccupied)
                 {
-                    // Confirmed empty/unpaired slot on the receiver
+                    // Confirmed empty/unpaired slot on the receiver — zero wireless traffic needed
                     _knownSlotDevices.TryRemove(slotKey, out _);
                     return null;
                 }
 
-                // If the slot was re-paired to a different physical device, reset cached feature indices
-                if (cached != null
-                    && !string.IsNullOrEmpty(pairing.Signature)
-                    && !string.IsNullOrEmpty(cached.DeviceSignature)
-                    && !string.Equals(cached.DeviceSignature, pairing.Signature, StringComparison.OrdinalIgnoreCase))
-                {
-                    cached.HasResolvedName = false;
-                    cached.HasResolvedCategory = false;
-                    cached.HasQueriedIdentity = false;
-                    cached.DevicePid = null;
-                    cached.ExtendedModel = null;
-                    cached.DeviceNameFeatureIdx = null;
-                    cached.UnifiedBatteryFeatureIdx = null;
-                    cached.LegacyBatteryFeatureIdx = null;
-                    cached.LastBatteryPercent = null;
-                    cached.LastIsCharging = false;
-                    cached.LastIsFull = false;
-                }
-
-                cached ??= new CachedSlotDevice
-                {
-                    ReceiverPath = receiverPath,
-                    Slot = slot,
-                    ConnectionType = connType,
-                    ConnectionLabel = connLabel
-                };
-
-                if (!string.IsNullOrEmpty(pairing.Signature))
-                    cached.DeviceSignature = pairing.Signature;
-
-                if (pairing.Pid.HasValue && pairing.Pid.Value != 0)
-                    cached.DevicePid = pairing.Pid.Value;
-
-                if (IsValidDeviceName(pairing.Name))
-                {
-                    cached.Name = pairing.Name!;
-                    cached.HasResolvedName = true;
-                }
-
-                if (pairing.Category.HasValue)
-                {
-                    cached.Category = pairing.Category.Value;
-                    cached.HasResolvedCategory = true;
-                }
-
-                cached.LastNameCheckUtc = DateTime.UtcNow;
-                _knownSlotDevices[slotKey] = cached;
+                cached = ApplyPairingMetadata(cached, slotKey, receiverPath, slot, connType, connLabel, pairing, nowUtc);
             }
         }
 
-        // 2. Fast-path steady-state poll: if we already know this slot's battery feature index,
+        // 2. Principle 0 cooldown/backoff gate: serve cached telemetry with ZERO wireless RF packets between intervals.
+        if (!_policy.CanPollActive(rfTarget, nowUtc))
+        {
+            return cached != null ? BuildSlotDeviceInfo(cached, isOnline: cached.LastOnline, nowUtc) : null;
+        }
+
+        // 3. Fast-path steady-state poll: if we already know this slot's battery feature index,
         //    query battery directly in ONE HID++ round-trip (avoids 7+ packets & reduces Logi Options+ contention).
         bool isOnline = false;
         int? batteryPct = null;
@@ -274,6 +496,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider
 
         if (cached != null && (cached.UnifiedBatteryFeatureIdx.HasValue || cached.LegacyBatteryFeatureIdx.HasValue))
         {
+            _policy.RecordActiveWrite("logi:hidpp_battery");
             var fastBat = QueryBatteryWithCachedIndex(longHandle, slot, cached);
             if (fastBat.percent.HasValue)
             {
@@ -285,31 +508,30 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             }
         }
 
-        // 3. Otherwise (first poll, no cached battery feature yet, or fast-path missed), send HID++ 2.0 ping.
+        // 4. Otherwise (first poll, no cached battery feature yet, or fast-path missed), send ONE clean HID++ 2.0 ping
+        //    (never double-pinging sleeping peripherals inside a single poll).
         if (!isOnline)
         {
-            bool retryAllowed = cached != null || slot == 1;
-            var ping = HidppRequest(longHandle, slot, 0x00, (byte)(0x10 | SwId), 0x00, 0x00, 0x5A, timeoutMs: retryAllowed ? 240 : 100);
-            if (ping == null && retryAllowed)
-            {
-                NativeHid.DrainInput(longHandle, 20, 6);
-                ping = HidppRequest(longHandle, slot, 0x00, (byte)(0x10 | SwId), 0x00, 0x00, 0x5A, timeoutMs: 260);
-            }
-
+            _policy.RecordActiveWrite("logi:hidpp_ping");
+            int timeoutMs = (cached != null || slot == 1) ? 240 : 100;
+            var ping = HidppRequest(longHandle, slot, 0x00, (byte)(0x10 | SwId), 0x00, 0x00, 0x5A, timeoutMs: timeoutMs);
             isOnline = !IsHidppError(ping);
         }
 
-        // 4. If device is currently asleep / unreachable over radio:
+        // 5. If device is currently asleep / unreachable over radio: enter bounded sleep backoff (60s -> 300s cap).
         if (!isOnline)
         {
+            _policy.RecordTimeout();
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
             if (cached != null)
             {
-                return BuildSlotDeviceInfo(cached, isOnline: false);
+                cached.LastOnline = false;
+                return BuildSlotDeviceInfo(cached, isOnline: false, nowUtc);
             }
             return null;
         }
 
-        // 5. Device is online! Ensure cache entry exists and resolve metadata only when needed.
+        // 6. Device is online! Ensure cache entry exists and resolve metadata only when needed.
         cached ??= _knownSlotDevices.GetOrAdd(slotKey, _ => new CachedSlotDevice
         {
             ReceiverPath = receiverPath,
@@ -330,7 +552,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             {
                 cached.Name = queriedName!;
                 cached.HasResolvedName = true;
-                cached.LastNameCheckUtc = DateTime.UtcNow;
+                cached.LastNameCheckUtc = nowUtc;
             }
             else if (shortHandle != NativeHid.InvalidHandle && connType is ConnectionType.LogiBolt or ConnectionType.LogiUnifying)
             {
@@ -342,7 +564,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider
                 {
                     cached.Name = fallbackPair.Name!;
                     cached.HasResolvedName = true;
-                    cached.LastNameCheckUtc = DateTime.UtcNow;
+                    cached.LastNameCheckUtc = nowUtc;
                 }
                 if (fallbackPair?.Category != null && !cached.HasResolvedCategory)
                 {
@@ -381,6 +603,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider
 
         if (!gotFreshBattery)
         {
+            _policy.RecordActiveWrite("logi:hidpp_battery");
             var bat = QueryBattery(longHandle, slot, cached);
             if (bat.percent.HasValue)
             {
@@ -391,19 +614,24 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             }
         }
 
+        cached.LastOnline = true;
         if (gotFreshBattery)
         {
             cached.LastBatteryPercent = batteryPct;
             cached.LastIsCharging = isCharging;
             cached.LastIsFull = isFull;
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.Success, isCharging: cached.LastIsCharging);
         }
-        // If ping succeeded but battery read failed transiently (e.g. contention or mid-sleep),
-        // preserve cached.LastBatteryPercent and cached.LastIsCharging instead of overwriting them!
+        else
+        {
+            // Ping succeeded but battery read failed transiently (e.g., Logi Options+ contention) — yield gently
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
+        }
 
-        return BuildSlotDeviceInfo(cached, isOnline: true);
+        return BuildSlotDeviceInfo(cached, isOnline: true, nowUtc);
     }
 
-    private static DeviceInfo BuildSlotDeviceInfo(CachedSlotDevice cached, bool isOnline)
+    private static DeviceInfo BuildSlotDeviceInfo(CachedSlotDevice cached, bool isOnline, DateTime nowUtc)
     {
         bool isCharging = isOnline && cached.LastIsCharging;
         var state = !isOnline
@@ -444,37 +672,33 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             HardwareModelCode = variant?.ModelCode,
             StatusDetail = isOnline && cached.LastIsFull ? "Fully Charged" : null,
             SortPriority = 10 + cached.Slot,
-            LastUpdated = DateTime.UtcNow
+            LastUpdated = nowUtc
         };
     }
 
-    private DeviceInfo? QueryDirectDevice(IntPtr handle, HidDeviceDescriptor desc, ConnectionType connType, string connLabel)
+    private DeviceInfo? QueryDirectDevice(IntPtr handle, HidDeviceDescriptor desc, ConnectionType connType, string connLabel, DateTime nowUtc)
     {
+        string lifecycleKey = $"logi:{desc.DevicePath}";
+        string rfTarget = $"{desc.DevicePath}:direct";
         _knownDirectDevices.TryGetValue(desc.DevicePath, out var cached);
 
+        if (!_policy.CanPollActive(rfTarget, nowUtc))
+        {
+            return cached != null && cached.LastBatteryPercent.HasValue
+                ? BuildDirectDeviceInfo(cached, connType, connLabel, isOnline: cached.LastOnline, nowUtc)
+                : null;
+        }
+
+        _policy.RecordActiveWrite("logi:hidpp_direct");
         var ping = HidppRequest(handle, 0xFF, 0x00, (byte)(0x10 | SwId), 0x00, 0x00, 0x5A, timeoutMs: 220);
         if (IsHidppError(ping))
         {
+            _policy.RecordTimeout();
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
             if (cached != null)
             {
-                var offVariant = HardwareIdentityCatalog.ResolveLogitech(cached.DevicePid, cached.ExtendedModel, cached.Name);
-                return new DeviceInfo
-                {
-                    Id = $"logi:usb:{cached.Name.ToLowerInvariant().Replace(' ', '_')}",
-                    Name = cached.Name,
-                    Brand = "Logitech",
-                    Category = cached.Category,
-                    State = DeviceConnectionState.Inactive,
-                    BatteryPercent = cached.LastBatteryPercent,
-                    IsCharging = false,
-                    ConnectionType = connType,
-                    ConnectionLabel = connLabel,
-                    IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category, cached.DevicePid, cached.ExtendedModel),
-                    ColorName = offVariant?.ColorName,
-                    HardwareModelCode = offVariant?.ModelCode,
-                    SortPriority = 10,
-                    LastUpdated = DateTime.UtcNow
-                };
+                cached.LastOnline = false;
+                return BuildDirectDeviceInfo(cached, connType, connLabel, isOnline: false, nowUtc);
             }
             return null;
         }
@@ -518,16 +742,33 @@ public sealed class LogitechHidppProvider : IDeviceProvider
         }
 
         var (batteryPct, isCharging, isFull) = QueryBatteryDirect(handle, cached);
+        cached.LastOnline = true;
         if (batteryPct.HasValue)
         {
             cached.LastBatteryPercent = batteryPct;
             cached.LastIsCharging = isCharging;
             cached.LastIsFull = isFull;
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.Success, isCharging: cached.LastIsCharging);
+        }
+        else
+        {
+            _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
         }
 
         if (!cached.LastBatteryPercent.HasValue) return null;
 
+        return BuildDirectDeviceInfo(cached, connType, connLabel, isOnline: true, nowUtc);
+    }
+
+    private static DeviceInfo BuildDirectDeviceInfo(
+        CachedDirectDevice cached,
+        ConnectionType connType,
+        string connLabel,
+        bool isOnline,
+        DateTime nowUtc)
+    {
         var directVariant = HardwareIdentityCatalog.ResolveLogitech(cached.DevicePid, cached.ExtendedModel, cached.Name);
+        bool isCharging = isOnline && cached.LastIsCharging;
 
         return new DeviceInfo
         {
@@ -535,17 +776,21 @@ public sealed class LogitechHidppProvider : IDeviceProvider
             Name = cached.Name,
             Brand = "Logitech",
             Category = cached.Category,
-            State = cached.LastIsCharging ? DeviceConnectionState.Charging : DeviceConnectionState.Connected,
+            State = !isOnline
+                ? DeviceConnectionState.Inactive
+                : isCharging
+                    ? DeviceConnectionState.Charging
+                    : DeviceConnectionState.Connected,
             BatteryPercent = cached.LastBatteryPercent,
-            IsCharging = cached.LastIsCharging,
+            IsCharging = isCharging,
             ConnectionType = connType,
             ConnectionLabel = connLabel,
             IconKey = DeviceIconResolver.ResolveIconKey(cached.Name, "Logitech", cached.Category, cached.DevicePid, cached.ExtendedModel),
             ColorName = directVariant?.ColorName,
             HardwareModelCode = directVariant?.ModelCode,
-            StatusDetail = cached.LastIsFull ? "Fully Charged" : null,
+            StatusDetail = isOnline && cached.LastIsFull ? "Fully Charged" : null,
             SortPriority = 10,
-            LastUpdated = DateTime.UtcNow
+            LastUpdated = nowUtc
         };
     }
 

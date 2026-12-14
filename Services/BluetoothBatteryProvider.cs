@@ -17,8 +17,30 @@ namespace ShowAllBatteries.Services;
 ///  - Standard Bluetooth LE / Classic peripherals via Windows PnP DEVPKEY_Bluetooth_Battery
 ///    and BLE GATT Battery Service (UUID 0x180F / Characteristic 0x2A19).
 /// </summary>
-public sealed class BluetoothBatteryProvider : IDeviceProvider
+public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemetryProvider
 {
+    private const string CapGattBatteryService180F = "gatt_bas_180f";
+
+    internal readonly record struct GattBatteryTelemetry(
+        TelemetryProbeOutcome Outcome,
+        int? BatteryPercent,
+        int? RelativeMaxCapacityPercent,
+        int? ChargeCycleCount,
+        int? DesignedCycleCount);
+
+    internal interface IBluetoothGattTransport
+    {
+        Task<GattBatteryTelemetry> ReadGattBatteryTelemetryAsync(string deviceId, bool readBatteryLevel, bool readHealth);
+    }
+
+    private sealed class NativeBluetoothGattTransport : IBluetoothGattTransport
+    {
+        public static readonly NativeBluetoothGattTransport Instance = new();
+
+        public Task<GattBatteryTelemetry> ReadGattBatteryTelemetryAsync(string deviceId, bool readBatteryLevel, bool readHealth) =>
+            TryReadGattBatteryTelemetryNativeAsync(deviceId, readBatteryLevel, readHealth);
+    }
+
     // Disabled until Bluetooth / Logitech / Razer peripherals expose BAS v1.1 health characteristics (0x2BEA / 0x2BEB).
     // Skipping periodic GATT health reads avoids unnecessary WinRT BLE GATT sessions when PnP already reports battery %.
     public static readonly bool EnableBleBatteryHealthTelemetry = false;
@@ -75,7 +97,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         int? CaseBatteryPercent,
         bool IsCaseCharging);
 
-    private sealed class CachedBleHealth
+    internal sealed class CachedBleHealth
     {
         public int? RelativeMaxCapacityPercent { get; set; }
         public int? ChargeCycleCount { get; set; }
@@ -96,18 +118,42 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
             return $"Model=0x{b.ModelId:X4} Color={colorStr} Bat={b.BatteryPercent}%{subStr} Chg={b.IsCharging} RSSI={b.Rssi} Raw={b.RawHex}";
         }).ToList();
 
+    private static readonly TimeSpan PassiveBeaconNotifyCooldown = TimeSpan.FromSeconds(2);
+
+    /// <summary>
+    /// Fired when a passive Apple Continuity BLE advertisement reports a brand-new audio model
+    /// or a real charging/battery state change (rate-limited, never fires on unchanged steady-state frames).
+    /// </summary>
+    public event Action? PassiveBeaconStateChanged;
+
     private BluetoothLEAdvertisementWatcher? _bleWatcher;
     private readonly object _watcherLock = new();
     private bool _watcherInitialized;
+    private long _lastPassiveNotifyTicks;
+    private readonly IBluetoothGattTransport _gattTransport;
+    private readonly Func<DateTime> _utcNow;
+    private readonly DeviceTelemetryPolicy _policy;
     private readonly ConcurrentDictionary<ushort, AirPodsBeaconState> _airPodsBeacons = new();
     private readonly ConcurrentDictionary<string, int> _lastKnownBattery = new();
     private readonly ConcurrentDictionary<string, CachedBleHealth> _lastKnownBleHealth = new();
     private bool _disposed;
 
     public BluetoothBatteryProvider()
+        : this(NativeBluetoothGattTransport.Instance, null)
     {
+    }
+
+    internal BluetoothBatteryProvider(IBluetoothGattTransport gattTransport, Func<DateTime>? utcNow = null)
+    {
+        _gattTransport = gattTransport ?? throw new ArgumentNullException(nameof(gattTransport));
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
+        _policy = new DeviceTelemetryPolicy("BluetoothBatteryProvider");
         // BLE watcher is started lazily on the first background poll to keep app startup impact minimal
     }
+
+    public ProviderIoSnapshot GetIoTelemetrySnapshot() => _policy.GetSnapshot();
+
+    public void NotifyWakeOrHotPlug(DateTime utcNow) => _policy.ResetBackoffs(utcNow);
 
     private void EnsureAppleBleWatcherStarted()
     {
@@ -164,44 +210,10 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
 
                 // Prefer closest beacon if multiple nearby Apple headphones exist
                 string rawHex = BitConverter.ToString(data, 0, Math.Min(27, data.Length));
-                _airPodsBeacons.AddOrUpdate(
-                    modelId,
-                    _ => new AirPodsBeaconState
-                    {
-                        ModelId = modelId,
-                        ColorCode = parsed.ColorCode,
-                        BatteryPercent = parsed.BatteryPercent,
-                        IsCharging = parsed.IsCharging,
-                        LeftBatteryPercent = parsed.LeftBatteryPercent,
-                        IsLeftCharging = parsed.IsLeftCharging,
-                        RightBatteryPercent = parsed.RightBatteryPercent,
-                        IsRightCharging = parsed.IsRightCharging,
-                        CaseBatteryPercent = parsed.CaseBatteryPercent,
-                        IsCaseCharging = parsed.IsCaseCharging,
-                        Rssi = args.RawSignalStrengthInDBm,
-                        RawHex = rawHex,
-                        LastSeenUtc = DateTime.UtcNow
-                    },
-                    (_, existing) =>
-                    {
-                        bool stale = (DateTime.UtcNow - existing.LastSeenUtc).TotalSeconds > 20;
-                        if (stale || args.RawSignalStrengthInDBm >= existing.Rssi - 8)
-                        {
-                            if (parsed.BatteryPercent.HasValue) existing.BatteryPercent = parsed.BatteryPercent;
-                            if (parsed.ColorCode.HasValue) existing.ColorCode = parsed.ColorCode;
-                            existing.IsCharging = parsed.IsCharging;
-                            if (parsed.LeftBatteryPercent.HasValue) existing.LeftBatteryPercent = parsed.LeftBatteryPercent;
-                            existing.IsLeftCharging = parsed.IsLeftCharging;
-                            if (parsed.RightBatteryPercent.HasValue) existing.RightBatteryPercent = parsed.RightBatteryPercent;
-                            existing.IsRightCharging = parsed.IsRightCharging;
-                            if (parsed.CaseBatteryPercent.HasValue) existing.CaseBatteryPercent = parsed.CaseBatteryPercent;
-                            existing.IsCaseCharging = parsed.IsCaseCharging;
-                            existing.Rssi = args.RawSignalStrengthInDBm;
-                            existing.RawHex = rawHex;
-                            existing.LastSeenUtc = DateTime.UtcNow;
-                        }
-                        return existing;
-                    });
+                if (RecordAppleBeaconFrame(modelId, parsed, args.RawSignalStrengthInDBm, rawHex, _utcNow()))
+                {
+                    PassiveBeaconStateChanged?.Invoke();
+                }
             }
         }
         catch
@@ -210,12 +222,91 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         }
     }
 
+    internal bool RecordAppleBeaconFrame(
+        ushort modelId,
+        ParsedAppleAudioPayload parsed,
+        short rssi,
+        string rawHex,
+        DateTime nowUtc)
+    {
+        bool stateChanged = false;
+
+        _airPodsBeacons.AddOrUpdate(
+            modelId,
+            _ =>
+            {
+                stateChanged = true;
+                return new AirPodsBeaconState
+                {
+                    ModelId = modelId,
+                    ColorCode = parsed.ColorCode,
+                    BatteryPercent = parsed.BatteryPercent,
+                    IsCharging = parsed.IsCharging,
+                    LeftBatteryPercent = parsed.LeftBatteryPercent,
+                    IsLeftCharging = parsed.IsLeftCharging,
+                    RightBatteryPercent = parsed.RightBatteryPercent,
+                    IsRightCharging = parsed.IsRightCharging,
+                    CaseBatteryPercent = parsed.CaseBatteryPercent,
+                    IsCaseCharging = parsed.IsCaseCharging,
+                    Rssi = rssi,
+                    RawHex = rawHex,
+                    LastSeenUtc = nowUtc
+                };
+            },
+            (_, existing) =>
+            {
+                bool stale = (nowUtc - existing.LastSeenUtc).TotalSeconds > 20;
+                if (stale || rssi >= existing.Rssi - 8)
+                {
+                    if ((parsed.BatteryPercent.HasValue && existing.BatteryPercent != parsed.BatteryPercent)
+                        || existing.IsCharging != parsed.IsCharging
+                        || (parsed.LeftBatteryPercent.HasValue && existing.LeftBatteryPercent != parsed.LeftBatteryPercent)
+                        || existing.IsLeftCharging != parsed.IsLeftCharging
+                        || (parsed.RightBatteryPercent.HasValue && existing.RightBatteryPercent != parsed.RightBatteryPercent)
+                        || existing.IsRightCharging != parsed.IsRightCharging
+                        || (parsed.CaseBatteryPercent.HasValue && existing.CaseBatteryPercent != parsed.CaseBatteryPercent)
+                        || existing.IsCaseCharging != parsed.IsCaseCharging)
+                    {
+                        stateChanged = true;
+                    }
+
+                    if (parsed.BatteryPercent.HasValue) existing.BatteryPercent = parsed.BatteryPercent;
+                    if (parsed.ColorCode.HasValue) existing.ColorCode = parsed.ColorCode;
+                    existing.IsCharging = parsed.IsCharging;
+                    if (parsed.LeftBatteryPercent.HasValue) existing.LeftBatteryPercent = parsed.LeftBatteryPercent;
+                    existing.IsLeftCharging = parsed.IsLeftCharging;
+                    if (parsed.RightBatteryPercent.HasValue) existing.RightBatteryPercent = parsed.RightBatteryPercent;
+                    existing.IsRightCharging = parsed.IsRightCharging;
+                    if (parsed.CaseBatteryPercent.HasValue) existing.CaseBatteryPercent = parsed.CaseBatteryPercent;
+                    existing.IsCaseCharging = parsed.IsCaseCharging;
+                    existing.Rssi = rssi;
+                    existing.RawHex = rawHex;
+                    existing.LastSeenUtc = nowUtc;
+                }
+                return existing;
+            });
+
+        if (!stateChanged) return false;
+
+        long nowTicks = nowUtc.Ticks;
+        long prevTicks = Interlocked.Read(ref _lastPassiveNotifyTicks);
+        if (prevTicks != 0 && (nowTicks - prevTicks) < PassiveBeaconNotifyCooldown.Ticks)
+        {
+            return false;
+        }
+
+        return Interlocked.CompareExchange(ref _lastPassiveNotifyTicks, nowTicks, prevTicks) == prevTicks;
+    }
+
     public async Task<IReadOnlyList<DeviceInfo>> PollDevicesAsync(CancellationToken cancellationToken)
     {
         EnsureAppleBleWatcherStarted();
 
         var results = new List<DeviceInfo>();
+        DateTime nowUtc = _utcNow();
+        var activeConnectedBleLifecycles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var pnpMeta = await ReadPnpBluetoothMetadataAsync(cancellationToken);
+        _policy.RecordPassiveRead();
 
         // 1. Paired Bluetooth Classic devices (AirPods Max, Bluetooth headsets, controllers, etc.)
         try
@@ -369,36 +460,25 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                 // often retain stale DEVPKEY_Bluetooth_Battery values (e.g. 100%) in Windows PnP.
                 int? batteryPct = isConnected ? pnp?.BatteryPercent : null;
 
-                // Read BLE GATT Battery Service (0x180F): level (0x2A19) only if PnP didn't report it;
-                // BAS v1.1 health reads (0x2BEA / 0x2BEB) are gated off until peripheral firmware supports them.
+                // Read BLE GATT Battery Service (0x180F): level (0x2A19) only if PnP didn't report it,
+                // guarded by DeviceTelemetryPolicy (negative-cached if 0x180F is absent; 3 min cooldown if present).
                 CachedBleHealth? cachedHealth = null;
                 bool needHealthRefresh = false;
                 if (EnableBleBatteryHealthTelemetry)
                 {
                     _lastKnownBleHealth.TryGetValue(di.Id, out cachedHealth);
-                    needHealthRefresh = isConnected && (cachedHealth == null || (DateTime.UtcNow - cachedHealth.LastQueriedUtc).TotalSeconds >= 60);
+                    needHealthRefresh = isConnected && (cachedHealth == null || (nowUtc - cachedHealth.LastQueriedUtc).TotalSeconds >= 60);
                 }
-                bool needBatteryRead = isConnected && !batteryPct.HasValue;
 
-                if (needBatteryRead || needHealthRefresh)
+                if (isConnected)
                 {
-                    var telemetry = await TryReadGattBatteryTelemetryAsync(di.Id, readBatteryLevel: needBatteryRead, readHealth: needHealthRefresh);
-                    if (needBatteryRead && telemetry.BatteryPercent.HasValue)
-                    {
-                        batteryPct = telemetry.BatteryPercent;
-                    }
-                    if (needHealthRefresh)
-                    {
-                        cachedHealth ??= new CachedBleHealth();
-                        if (telemetry.RelativeMaxCapacityPercent.HasValue)
-                            cachedHealth.RelativeMaxCapacityPercent = telemetry.RelativeMaxCapacityPercent;
-                        if (telemetry.ChargeCycleCount.HasValue)
-                            cachedHealth.ChargeCycleCount = telemetry.ChargeCycleCount;
-                        if (telemetry.DesignedCycleCount.HasValue)
-                            cachedHealth.DesignedCycleCount = telemetry.DesignedCycleCount;
-                        cachedHealth.LastQueriedUtc = DateTime.UtcNow;
-                        _lastKnownBleHealth[di.Id] = cachedHealth;
-                    }
+                    activeConnectedBleLifecycles.Add($"ble:{di.Id}");
+                    batteryPct = await ResolveBleGattBatteryAsync(di.Id, batteryPct, needHealthRefresh, cachedHealth, nowUtc);
+                }
+                else
+                {
+                    batteryPct = null;
+                    _lastKnownBattery.TryRemove(di.Id, out _);
                 }
 
                 var category = ClassifyBluetoothDevice(di.Name, isAirPods: false);
@@ -449,6 +529,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                     LastUpdated = DateTime.UtcNow
                 });
             }
+            _policy.EvictMissingLifecycles(activeConnectedBleLifecycles);
         }
         catch
         {
@@ -456,6 +537,81 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         }
 
         return results;
+    }
+
+    internal async Task<int?> ResolveBleGattBatteryAsync(
+        string deviceId,
+        int? pnpBatteryPercent,
+        bool needHealthRefresh,
+        CachedBleHealth? cachedHealth,
+        DateTime nowUtc)
+    {
+        if (pnpBatteryPercent.HasValue && !needHealthRefresh)
+            return pnpBatteryPercent;
+
+        string lifecycleKey = $"ble:{deviceId}";
+        string gattTarget = $"{lifecycleKey}:gatt_bat";
+        bool needBatteryRead = !pnpBatteryPercent.HasValue;
+
+        if (needBatteryRead && _policy.IsCapabilityUnsupported(lifecycleKey, CapGattBatteryService180F))
+        {
+            return null;
+        }
+
+        if (needBatteryRead && !_policy.CanPollActive(gattTarget, nowUtc))
+        {
+            return _lastKnownBattery.TryGetValue(deviceId, out int cachedBat) ? cachedBat : null;
+        }
+
+        _policy.RecordActiveWrite("ble:gatt_180f");
+        var telemetry = await _gattTransport.ReadGattBatteryTelemetryAsync(deviceId, readBatteryLevel: needBatteryRead, readHealth: needHealthRefresh);
+
+        if (needHealthRefresh)
+        {
+            cachedHealth ??= new CachedBleHealth();
+            if (telemetry.RelativeMaxCapacityPercent.HasValue)
+                cachedHealth.RelativeMaxCapacityPercent = telemetry.RelativeMaxCapacityPercent;
+            if (telemetry.ChargeCycleCount.HasValue)
+                cachedHealth.ChargeCycleCount = telemetry.ChargeCycleCount;
+            if (telemetry.DesignedCycleCount.HasValue)
+                cachedHealth.DesignedCycleCount = telemetry.DesignedCycleCount;
+            cachedHealth.LastQueriedUtc = nowUtc;
+            _lastKnownBleHealth[deviceId] = cachedHealth;
+        }
+
+        if (!needBatteryRead)
+            return pnpBatteryPercent;
+
+        if (telemetry.Outcome == TelemetryProbeOutcome.CapabilityUnsupported)
+        {
+            _policy.RecordOutcome(lifecycleKey, gattTarget, nowUtc, TelemetryProbeOutcome.CapabilityUnsupported, unsupportedCapability: CapGattBatteryService180F);
+            return null;
+        }
+
+        if (telemetry.Outcome == TelemetryProbeOutcome.Success && telemetry.BatteryPercent.HasValue)
+        {
+            _lastKnownBattery[deviceId] = telemetry.BatteryPercent.Value;
+            _policy.RecordOutcome(lifecycleKey, gattTarget, nowUtc, TelemetryProbeOutcome.Success);
+            return telemetry.BatteryPercent;
+        }
+
+        if (telemetry.Outcome == TelemetryProbeOutcome.BusyContention)
+        {
+            _policy.RecordOutcome(lifecycleKey, gattTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
+        }
+        else
+        {
+            _policy.RecordTimeout();
+            _policy.RecordOutcome(lifecycleKey, gattTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
+        }
+
+        return _lastKnownBattery.TryGetValue(deviceId, out int prior) ? prior : null;
+    }
+
+    internal void EvictDisconnectedBleLifecycle(string deviceId)
+    {
+        _lastKnownBattery.TryRemove(deviceId, out _);
+        _policy.EvictMissingLifecycles(new HashSet<string>(StringComparer.OrdinalIgnoreCase));
     }
 
     private static (string iconKey, string? colorName, string? modelCode) ResolveBluetoothHardwareVariant(
@@ -598,13 +754,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
             .FirstOrDefault();
     }
 
-    private readonly record struct GattBatteryTelemetry(
-        int? BatteryPercent,
-        int? RelativeMaxCapacityPercent,
-        int? ChargeCycleCount,
-        int? DesignedCycleCount);
-
-    private static async Task<GattBatteryTelemetry> TryReadGattBatteryTelemetryAsync(
+    private static async Task<GattBatteryTelemetry> TryReadGattBatteryTelemetryNativeAsync(
         string deviceId,
         bool readBatteryLevel,
         bool readHealth)
@@ -618,17 +768,21 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
         {
             using var ble = await BluetoothLEDevice.FromIdAsync(deviceId);
             if (ble == null || ble.ConnectionStatus != BluetoothConnectionStatus.Connected)
-                return default;
+                return new(TelemetryProbeOutcome.AsleepOrUnreachable, null, null, null, null);
 
             var svcResult = await ble.GetGattServicesForUuidAsync(BatteryServiceUuid, BluetoothCacheMode.Cached);
+            if (svcResult.Status == GattCommunicationStatus.Success && svcResult.Services.Count == 0)
+                return new(TelemetryProbeOutcome.CapabilityUnsupported, null, null, null, null);
             if (svcResult.Status != GattCommunicationStatus.Success || svcResult.Services.Count == 0)
-                return default;
+                return new(TelemetryProbeOutcome.AsleepOrUnreachable, null, null, null, null);
 
             using var svc = svcResult.Services[0];
 
             if (readBatteryLevel)
             {
                 var charResult = await svc.GetCharacteristicsForUuidAsync(BatteryLevelCharUuid, BluetoothCacheMode.Cached);
+                if (charResult.Status == GattCommunicationStatus.Success && charResult.Characteristics.Count == 0)
+                    return new(TelemetryProbeOutcome.CapabilityUnsupported, null, null, null, null);
                 if (charResult.Status == GattCommunicationStatus.Success && charResult.Characteristics.Count > 0)
                 {
                     var valResult = await charResult.Characteristics[0].ReadValueAsync(BluetoothCacheMode.Uncached);
@@ -636,6 +790,10 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
                     {
                         byte pct = valResult.Value.ToArray()[0];
                         if (pct <= 100) batteryPercent = pct;
+                    }
+                    else if (valResult.Status == GattCommunicationStatus.AccessDenied || valResult.Status == GattCommunicationStatus.ProtocolError)
+                    {
+                        return new(TelemetryProbeOutcome.CapabilityUnsupported, null, null, null, null);
                     }
                 }
             }
@@ -696,7 +854,10 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider
             // Ignore transient GATT read failures
         }
 
-        return new GattBatteryTelemetry(batteryPercent, relativeMaxCapacity, chargeCycleCount, designedCycleCount);
+        var outcome = batteryPercent.HasValue || !readBatteryLevel
+            ? TelemetryProbeOutcome.Success
+            : TelemetryProbeOutcome.AsleepOrUnreachable;
+        return new GattBatteryTelemetry(outcome, batteryPercent, relativeMaxCapacity, chargeCycleCount, designedCycleCount);
     }
 
     private static async Task<Dictionary<string, PnpBluetoothMetadata>> ReadPnpBluetoothMetadataAsync(CancellationToken cancellationToken)

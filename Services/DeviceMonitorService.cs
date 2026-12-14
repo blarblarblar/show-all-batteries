@@ -129,6 +129,7 @@ public sealed class DeviceMonitorService : IDisposable
         if (providers != null)
         {
             _providers = providers.ToList();
+            AttachPassiveProviderHooks(_providers);
             _providerFactory = () => _providers;
         }
         else
@@ -152,8 +153,24 @@ public sealed class DeviceMonitorService : IDisposable
         if (_providers != null) return _providers;
         lock (_providerInitLock)
         {
-            _providers ??= _providerFactory();
+            if (_providers == null)
+            {
+                var created = _providerFactory();
+                AttachPassiveProviderHooks(created);
+                _providers = created;
+            }
             return _providers;
+        }
+    }
+
+    private void AttachPassiveProviderHooks(List<IDeviceProvider> providers)
+    {
+        foreach (var p in providers)
+        {
+            if (p is BluetoothBatteryProvider bt)
+            {
+                bt.PassiveBeaconStateChanged += NotifyPassiveTelemetryChanged;
+            }
         }
     }
 
@@ -217,14 +234,30 @@ public sealed class DeviceMonitorService : IDisposable
 
     public void NotifyHardwareChanged()
     {
+        NotifyProvidersWakeOrHotPlug(DateTime.UtcNow);
+        ScheduleDebouncedRefresh();
+    }
+
+    /// <summary>
+    /// Called when a passive OS/BLE event (such as an Apple Continuity charging beacon) reports a
+    /// real state transition. Schedules one debounced UI/cache refresh WITHOUT resetting any hardware
+    /// provider's Principle 0 rate-limits or sleep backoffs (zero extra RF/HID/GATT polls).
+    /// </summary>
+    public void NotifyPassiveTelemetryChanged()
+    {
+        ScheduleDebouncedRefresh();
+    }
+
+    private void ScheduleDebouncedRefresh()
+    {
         lock (_scheduleLock)
         {
             if (_disposed || _isSuspended) return;
 
-            // Absorb post-wake WM_DEVICECHANGE re-enumeration storms into the single coalesced wake scan
+            // Absorb post-wake bursts into the single coalesced wake scan
             if (_wakeRefreshPending) return;
 
-            // Debounce rapid hot-plug bursts into one rescan using a single reusable dormant timer (zero Task.Run churn)
+            // Debounce rapid bursts into one rescan using a single reusable dormant timer (zero Task.Run churn)
             _debouncedRefreshTimer.Change(_hardwareChangeDebounce, Timeout.InfiniteTimeSpan);
         }
     }
@@ -257,6 +290,7 @@ public sealed class DeviceMonitorService : IDisposable
     {
         DateTime now = utcNow ?? DateTime.UtcNow;
         _historyService.RecordSystemResume(now);
+        NotifyProvidersWakeOrHotPlug(now);
 
         lock (_scheduleLock)
         {
@@ -1248,6 +1282,34 @@ public sealed class DeviceMonitorService : IDisposable
         }
     }
 
+    private void NotifyProvidersWakeOrHotPlug(DateTime utcNow)
+    {
+        var providers = _providers;
+        if (providers == null) return;
+        foreach (var p in providers)
+        {
+            if (p is IHardwareTelemetryProvider telemetryProvider)
+            {
+                try { telemetryProvider.NotifyWakeOrHotPlug(utcNow); } catch { }
+            }
+        }
+    }
+
+    public IReadOnlyList<ProviderIoSnapshot> GetHardwareIoTelemetrySnapshots()
+    {
+        var providers = _providers;
+        if (providers == null) return Array.Empty<ProviderIoSnapshot>();
+        var list = new List<ProviderIoSnapshot>();
+        foreach (var p in providers)
+        {
+            if (p is IHardwareTelemetryProvider telemetryProvider)
+            {
+                list.Add(telemetryProvider.GetIoTelemetrySnapshot());
+            }
+        }
+        return list;
+    }
+
     public IReadOnlyList<string> GetAppleBeaconDiagnostics() =>
         _providers?.OfType<BluetoothBatteryProvider>().FirstOrDefault()?.GetObservedAppleBeacons()
         ?? Array.Empty<string>();
@@ -1265,6 +1327,10 @@ public sealed class DeviceMonitorService : IDisposable
         {
             foreach (var p in _providers)
             {
+                if (p is BluetoothBatteryProvider bt)
+                {
+                    bt.PassiveBeaconStateChanged -= NotifyPassiveTelemetryChanged;
+                }
                 try { p.Dispose(); } catch { }
             }
         }

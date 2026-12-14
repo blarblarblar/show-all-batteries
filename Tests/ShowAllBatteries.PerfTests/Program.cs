@@ -107,16 +107,18 @@ internal static class Program
         RunTest(results, "15. Adaptive 4-Edge Taskbar & Muelle Top-Bar Flyout Positioning", TestAdaptiveTaskbarAndFlyoutPositioning);
         RunTest(results, "16. Monochrome Cells Icon, Restricted-Tray Detection & Settings Gating", TestMonochromeIconAndRestrictedTrayGating);
         RunTest(results, "17. Inline Battery Strip Latency (< 50ms), Fullscreen Auto-Hide & GPU Hygiene", TestInlineBatteryStripLatencyAndGpuHygiene);
+        RunTest(results, "18. Keychron HID Guardrails (Zero 0xFF60 Spam, Cache Persistence & Rate Limits)", TestKeychronHidGuardrails);
+        RunTest(results, "19. All-Provider Principle 0 I/O Budgets (Razer, Logitech, BLE & Bounded Backoff)", TestAllProviderPrinciple0IoBudgets);
 
         if (!string.IsNullOrWhiteSpace(appExePath) && File.Exists(appExePath))
         {
-            RunTest(results, "18. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
-            RunTest(results, "19. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "20. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
+            RunTest(results, "21. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
         }
         else
         {
             results.Add(new TestResult(
-                "18-19. Real Process Startup & Single-Instance",
+                "20-21. Real Process Startup & Single-Instance",
                 false,
                 "App executable not found",
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
@@ -2163,6 +2165,375 @@ internal static class Program
         {
             win.CloseForTest();
         }
+    }
+
+    private sealed class FakeKeychronTransport : KeychronHidProvider.IKeychronHidTransport
+    {
+        public List<HidDeviceDescriptor> Devices { get; set; } = new();
+        public List<KeychronHidProvider.PairedSlotInfo> PairedSlots { get; set; } = new();
+        public Dictionary<ushort, (bool supported, int? pct, bool charging)> RawHid0xA4ByPid { get; } = new();
+        public (int? pct, bool charging) MouseBatteryResponse { get; set; } = (82, false);
+
+        public int Ffc1SlotQueries { get; private set; }
+        public int Ffc1MouseQueries { get; private set; }
+        public int RawHid0xA4Queries { get; private set; }
+        public int RawHidFallbackQueries { get; private set; }
+        public int RawHidFallbackWith0xA4 { get; private set; }
+
+        public void ResetCounts()
+        {
+            Ffc1SlotQueries = 0;
+            Ffc1MouseQueries = 0;
+            RawHid0xA4Queries = 0;
+            RawHidFallbackQueries = 0;
+            RawHidFallbackWith0xA4 = 0;
+        }
+
+        public List<HidDeviceDescriptor> EnumerateKeychronDevices() => Devices;
+
+        public List<KeychronHidProvider.PairedSlotInfo> QueryUltraLinkPairedSlots(HidDeviceDescriptor ffc1)
+        {
+            Ffc1SlotQueries++;
+            return PairedSlots;
+        }
+
+        public (int? percent, bool isCharging) QueryMouseBatteryOverFfc1(HidDeviceDescriptor ffc1)
+        {
+            Ffc1MouseQueries++;
+            return MouseBatteryResponse;
+        }
+
+        public (bool supported, int? percent, bool isCharging) TryQueryRawHidBattery0xA4(HidDeviceDescriptor rawHid)
+        {
+            RawHid0xA4Queries++;
+            if (RawHid0xA4ByPid.TryGetValue(rawHid.ProductId, out var cfg))
+                return cfg;
+            return (false, null, false);
+        }
+
+        public (bool online, bool batterySupported, int? percent, bool isCharging) QueryRawHidLinkFallback(HidDeviceDescriptor rawHid, bool queryBattery0xA4)
+        {
+            RawHidFallbackQueries++;
+            if (queryBattery0xA4) RawHidFallbackWith0xA4++;
+            if (queryBattery0xA4 && RawHid0xA4ByPid.TryGetValue(rawHid.ProductId, out var cfg) && cfg.supported)
+                return (true, true, cfg.pct, cfg.charging);
+            return (true, false, null, false);
+        }
+    }
+
+    private static string TestKeychronHidGuardrails()
+    {
+        DateTime simNow = new(2026, 12, 13, 20, 0, 0, DateTimeKind.Utc);
+        var transport = new FakeKeychronTransport();
+        using var provider = new KeychronHidProvider(transport, () => simNow);
+
+        // 1. Ultra-Link 8K (0xD028) + paired Q11 Ultra 8K (0x12B0): 20 consecutive 5s polls (100s)
+        //    Must NEVER touch 0xFF60 (0 writes) and must rate-limit 0xFFC1 slot polling to >= 15s intervals.
+        transport.Devices = new List<HidDeviceDescriptor>
+        {
+            new(@"\\?\hid#vid_3434&pid_d028&mi_04", 0x3434, 0xD028, 0x0016, 0xFFC1, 0x0001, 64, 64, 0, "Keychron", "Keychron Ultra-Link 8K"),
+            new(@"\\?\hid#vid_3434&pid_d028&mi_02", 0x3434, 0xD028, 0x0016, 0xFF60, 0x0061, 33, 33, 0, "Keychron", "Keychron Ultra-Link 8K"),
+        };
+        transport.PairedSlots = new List<KeychronHidProvider.PairedSlotInfo>
+        {
+            new(0x3434, 0x12B0, true)
+        };
+
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = provider.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].Name == "Keychron Q11 Ultra 8K" && devs[0].State == DeviceConnectionState.Connected,
+                $"Ultra-Link poll {i} returned unexpected Q11 state");
+            simNow = simNow.AddSeconds(5);
+        }
+        int q11DongleFfc1 = transport.Ffc1SlotQueries;
+        Assert(transport.RawHid0xA4Queries == 0, $"Q11 Ultra 8K (0x12B0) must make 0 Raw HID 0xFF60 writes, made {transport.RawHid0xA4Queries}");
+        Assert(q11DongleFfc1 <= 7, $"0xFFC1 slot queries must be rate-limited (<=7 over 100s), got {q11DongleFfc1}");
+
+        // 2. Regression check for the paired-slot cache-eviction bug:
+        //    Unknown keyboard PID (0x12FF) paired behind 0xD028 where 0xA4 is unsupported.
+        //    Over 20 polls, 0xFF60 (0xA4) must be probed AT MOST ONCE (not re-probed after activeUsbPids eviction!).
+        transport.ResetCounts();
+        transport.PairedSlots = new List<KeychronHidProvider.PairedSlotInfo>
+        {
+            new(0x3434, 0x12FF, true)
+        };
+        simNow = simNow.AddSeconds(20);
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = provider.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].State == DeviceConnectionState.Connected,
+                $"Unknown paired slot poll {i} failed");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(transport.RawHid0xA4Queries == 1,
+            $"Unsupported paired-slot 0xA4 cache was evicted! Expected 1 probe over 20 polls, got {transport.RawHid0xA4Queries}");
+
+        // 3. Wired Q11 Ultra 8K L (0x12B0) + Wired Knob R (0x12B1): 20 polls
+        //    Must make ZERO 0xFF60 writes on both halves, report 0x12B0 as Connected USB-C Wired, and ignore 0x12B1.
+        transport.ResetCounts();
+        transport.Devices = new List<HidDeviceDescriptor>
+        {
+            new(@"\\?\hid#vid_3434&pid_12b0&mi_01", 0x3434, 0x12B0, 0x0100, 0xFF60, 0x0061, 33, 33, 0, "Keychron", "Keychron Q11 Ultra 8K L"),
+            new(@"\\?\hid#vid_3434&pid_12b1&mi_01", 0x3434, 0x12B1, 0x0100, 0xFF60, 0x0061, 33, 33, 0, "Keychron", "Keychron Q11 Ultra 8K R"),
+        };
+        transport.PairedSlots = new();
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = provider.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].Name == "Keychron Q11 Ultra 8K"
+                   && devs[0].ConnectionType == ConnectionType.UsbWired
+                   && devs[0].State == DeviceConnectionState.Connected,
+                $"Wired Q11 poll {i} returned unexpected devices ({devs.Count})");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(transport.RawHid0xA4Queries == 0 && transport.RawHidFallbackQueries == 0,
+            $"Wired Q11 Ultra must make 0 Raw HID 0xFF60 writes, made 0xA4={transport.RawHid0xA4Queries}, fallback={transport.RawHidFallbackQueries}");
+
+        // 4. Wired unknown Keychron board (0x12FE) that DOES support 0xA4: 20 x 5s polls (100s)
+        //    Must throttle discharging 0xA4 battery queries to 1 over 100s (3 min cooldown) while reporting 77% on all 20 polls.
+        transport.ResetCounts();
+        transport.RawHid0xA4ByPid[0x12FE] = (true, 77, false);
+        transport.Devices = new List<HidDeviceDescriptor>
+        {
+            new(@"\\?\hid#vid_3434&pid_12fe&mi_01", 0x3434, 0x12FE, 0x0100, 0xFF60, 0x0061, 33, 33, 0, "Keychron", "Keychron Q6 Max"),
+        };
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = provider.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].BatteryPercent == 77, $"Supported wired 0xA4 poll {i} lost cached battery %");
+            simNow = simNow.AddSeconds(5);
+        }
+        int supportedWiredQueries = transport.RawHid0xA4Queries;
+        Assert(supportedWiredQueries == 1, $"Supported wired discharging 0xA4 must be throttled to 1 in 100s (3m cooldown), got {supportedWiredQueries}");
+
+        // 5. Wired unknown Keychron board (0x12FD) where 0xA4 is unsupported: 20 polls -> at most 1 probe total.
+        transport.ResetCounts();
+        transport.Devices = new List<HidDeviceDescriptor>
+        {
+            new(@"\\?\hid#vid_3434&pid_12fd&mi_01", 0x3434, 0x12FD, 0x0100, 0xFF60, 0x0061, 33, 33, 0, "Keychron", "Keychron Q99 Ultra"),
+        };
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = provider.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].State == DeviceConnectionState.Connected, $"Unsupported wired poll {i} failed");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(transport.RawHid0xA4Queries == 1, $"Unsupported wired 0xA4 must probe once over 20 polls, got {transport.RawHid0xA4Queries}");
+
+        var kcSnap = provider.GetIoTelemetrySnapshot();
+        Assert(kcSnap.CooldownSkips > 0 && kcSnap.NegativeCacheSkips > 0,
+            $"Expected non-zero Keychron telemetry skips, got {kcSnap.FormatDiagnosticLine()}");
+
+        return $"Q11 dongle: 0xFF60=0 & 0xFFC1={q11DongleFfc1}/20 polls; paired unsupported=1/20; wired Q11 L+R: 0xFF60=0; wired supported 0xA4={supportedWiredQueries}/20";
+    }
+
+    private sealed class FakeRazerTransport : RazerHidProvider.IRazerHidTransport
+    {
+        public List<HidDeviceDescriptor> Devices { get; set; } = new();
+        public RazerHidProvider.RazerPowerProbeResult NextResult { get; set; } =
+            new(TelemetryProbeOutcome.Success, true, 82, false, 0x1F, 2);
+        public int QueryCalls { get; private set; }
+        public void Reset() => QueryCalls = 0;
+
+        public List<HidDeviceDescriptor> EnumerateRazerDevices() => Devices;
+
+        public RazerHidProvider.RazerPowerProbeResult QueryPower(
+            string devicePath, ushort pid, byte preferredTx, byte? cachedTx, bool isWired, int? lastKnownBatteryPercent)
+        {
+            QueryCalls++;
+            return NextResult;
+        }
+    }
+
+    private sealed class FakeLogitechTransport : LogitechHidppProvider.ILogitechTestTransport
+    {
+        public List<HidDeviceDescriptor> Devices { get; set; } = new();
+        public Dictionary<byte, LogitechHidppProvider.ReceiverPairingInfo> PairingsBySlot { get; } = new();
+        public Dictionary<byte, LogitechHidppProvider.SlotRfProbeResult> SlotProbeBySlot { get; } = new();
+        public int PairingReads { get; private set; }
+        public int SlotRfProbes { get; private set; }
+        public int EmptySlotRfProbes { get; private set; }
+        public void Reset() { PairingReads = 0; SlotRfProbes = 0; EmptySlotRfProbes = 0; }
+
+        public List<HidDeviceDescriptor> EnumerateLogitechDevices() => Devices;
+
+        public LogitechHidppProvider.ReceiverPairingInfo? ReadReceiverPairing(HidDeviceDescriptor iface, byte slot, ConnectionType connType)
+        {
+            PairingReads++;
+            return PairingsBySlot.TryGetValue(slot, out var info)
+                ? info
+                : new LogitechHidppProvider.ReceiverPairingInfo(null, null, null, null, IsSlotOccupied: false);
+        }
+
+        public LogitechHidppProvider.SlotRfProbeResult ProbeSlotRf(HidDeviceDescriptor iface, byte slot, LogitechHidppProvider.CachedSlotDevice? cached)
+        {
+            SlotRfProbes++;
+            if (!PairingsBySlot.TryGetValue(slot, out var info) || !info.IsSlotOccupied)
+                EmptySlotRfProbes++;
+            return SlotProbeBySlot.TryGetValue(slot, out var res)
+                ? res
+                : new LogitechHidppProvider.SlotRfProbeResult(TelemetryProbeOutcome.AsleepOrUnreachable, false, null, false, false, 1);
+        }
+
+        public LogitechHidppProvider.SlotRfProbeResult ProbeDirectRf(HidDeviceDescriptor iface, LogitechHidppProvider.CachedDirectDevice? cached) =>
+            new(TelemetryProbeOutcome.Success, true, 90, true, false, 1);
+    }
+
+    private sealed class FakeBleGattTransport : BluetoothBatteryProvider.IBluetoothGattTransport
+    {
+        public Dictionary<string, BluetoothBatteryProvider.GattBatteryTelemetry> ResponsesById { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int ReadCalls { get; private set; }
+        public void Reset() => ReadCalls = 0;
+
+        public Task<BluetoothBatteryProvider.GattBatteryTelemetry> ReadGattBatteryTelemetryAsync(string deviceId, bool readBatteryLevel, bool readHealth)
+        {
+            ReadCalls++;
+            return Task.FromResult(ResponsesById.TryGetValue(deviceId, out var resp)
+                ? resp
+                : new BluetoothBatteryProvider.GattBatteryTelemetry(TelemetryProbeOutcome.CapabilityUnsupported, null, null, null, null));
+        }
+    }
+
+    private static string TestAllProviderPrinciple0IoBudgets()
+    {
+        DateTime simNow = new(2026, 12, 13, 22, 0, 0, DateTimeKind.Utc);
+
+        // --- 1. RazerHidProvider: discharging 3m cadence, charging 60s cadence, bounded contention & sleep recovery ---
+        var razerTransport = new FakeRazerTransport
+        {
+            Devices = new List<HidDeviceDescriptor>
+            {
+                new(@"\\?\hid#vid_1532&pid_00bf", 0x1532, 0x00BF, 0x0100, 0xFF00, 0x0001, 0, 0, 91, "Razer", "Razer DeathAdder V4 Pro")
+            }
+        };
+        using var razer = new RazerHidProvider(razerTransport, () => simNow);
+
+        // Discharging over 20 x 5s polls (100s) -> exactly 1 active query, 82% served across all 20 polls
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].BatteryPercent == 82 && devs[0].State == DeviceConnectionState.Connected,
+                $"Razer discharging poll {i} lost cached state");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(razerTransport.QueryCalls == 1, $"Razer discharging must query 1x in 100s (3m cooldown), got {razerTransport.QueryCalls}");
+
+        // Charging over 20 x 5s polls (100s) after cooldown expires -> 2 active queries (t=0s and t=60s)
+        simNow = simNow.AddSeconds(100);
+        razerTransport.Reset();
+        razerTransport.NextResult = new(TelemetryProbeOutcome.Success, true, 64, true, 0x1F, 2);
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].State == DeviceConnectionState.Charging && devs[0].BatteryPercent == 64,
+                $"Razer charging poll {i} failed");
+            simNow = simNow.AddSeconds(5);
+        }
+        int razerChargingQueries = razerTransport.QueryCalls;
+        Assert(razerChargingQueries == 2, $"Razer charging must query 2x in 100s (60s cadence), got {razerChargingQueries}");
+
+        // Contention yield & bounded recovery (15s -> 30s -> recovers cleanly!)
+        simNow = simNow.AddSeconds(65);
+        razerTransport.Reset();
+        razerTransport.NextResult = new(TelemetryProbeOutcome.BusyContention, false, null, null, 0x1F, 1);
+        var contDev = razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Assert(contDev.Count == 1 && contDev[0].BatteryPercent == 64, "Razer contention must preserve prior cached reading");
+        simNow = simNow.AddSeconds(10); // < 15s contention backoff -> skipped!
+        razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Assert(razerTransport.QueryCalls == 1, $"Razer contention must yield for 15s, got {razerTransport.QueryCalls} calls");
+        simNow = simNow.AddSeconds(6); // >= 15s -> retries and recovers!
+        razerTransport.NextResult = new(TelemetryProbeOutcome.Success, true, 68, false, 0x1F, 2);
+        var recovered = razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Assert(razerTransport.QueryCalls == 2 && recovered[0].BatteryPercent == 68, "Razer did not recover after bounded 15s contention backoff");
+
+        // Asleep mouse bounded backoff (60s -> 120s -> 240s -> 300s cap) over 10 minutes + wake reset!
+        simNow = simNow.AddSeconds(190);
+        razerTransport.Reset();
+        razerTransport.NextResult = new(TelemetryProbeOutcome.AsleepOrUnreachable, false, null, null, 0x1F, 1);
+        for (int i = 0; i < 120; i++) // 10 minutes at 5s intervals
+        {
+            razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            simNow = simNow.AddSeconds(5);
+        }
+        int razerSleepProbes10m = razerTransport.QueryCalls;
+        Assert(razerSleepProbes10m is >= 3 and <= 5,
+            $"Razer asleep mouse over 10m should back off to 3-5 probes (60->120->240->300s cap, never stuck), got {razerSleepProbes10m}");
+
+        // Instant recovery on OS wake / hot-plug (honoring 10s anti-spam floor)
+        simNow = simNow.AddSeconds(15);
+        razer.NotifyWakeOrHotPlug(simNow);
+        razerTransport.NextResult = new(TelemetryProbeOutcome.Success, true, 67, false, 0x1F, 2);
+        var wakeDevs = razer.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+        Assert(wakeDevs[0].State == DeviceConnectionState.Connected && wakeDevs[0].BatteryPercent == 67,
+            "Razer failed to recover immediately after NotifyWakeOrHotPlug");
+
+        // --- 2. LogitechHidppProvider: zero empty-slot RF pings, 3m discharging cooldown, bounded sleep backoff ---
+        var logiTransport = new FakeLogitechTransport
+        {
+            Devices = new List<HidDeviceDescriptor>
+            {
+                new(@"\\?\hid#vid_046d&pid_c548&mi_02", 0x046D, 0xC548, 0x0100, 0xFF00, 0x0002, 20, 20, 0, "Logitech", "USB Receiver")
+            }
+        };
+        logiTransport.PairingsBySlot[1] = new("MX Master 4", DeviceCategory.Mouse, "SIG001", 0xB034, IsSlotOccupied: true);
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.Success, true, 86, false, false, 1);
+
+        using var logi = new LogitechHidppProvider(logiTransport, () => simNow);
+        for (int i = 0; i < 20; i++)
+        {
+            var devs = logi.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            Assert(devs.Count == 1 && devs[0].Name == "MX Master 4" && devs[0].BatteryPercent == 86,
+                $"Logitech poll {i} lost cached state");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(logiTransport.EmptySlotRfProbes == 0, $"Logitech must make 0 RF probes on empty slots, made {logiTransport.EmptySlotRfProbes}");
+        Assert(logiTransport.SlotRfProbes == 1, $"Logitech discharging mouse must make 1 RF probe in 100s, made {logiTransport.SlotRfProbes}");
+
+        // Asleep Logitech mouse over 10 minutes -> bounded backoff (3-5 probes, not 240 double-pings)
+        simNow = simNow.AddSeconds(190);
+        logiTransport.Reset();
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.AsleepOrUnreachable, false, null, false, false, 1);
+        for (int i = 0; i < 120; i++)
+        {
+            logi.PollDevicesAsync(CancellationToken.None).GetAwaiter().GetResult();
+            simNow = simNow.AddSeconds(5);
+        }
+        int logiSleepProbes10m = logiTransport.SlotRfProbes;
+        Assert(logiSleepProbes10m is >= 3 and <= 5,
+            $"Logitech asleep mouse over 10m should back off to 3-5 probes, got {logiSleepProbes10m}");
+
+        // --- 3. BluetoothBatteryProvider: GATT 0x180F negative cache & 3m cooldown ---
+        var bleTransport = new FakeBleGattTransport();
+        bleTransport.ResponsesById["ble_no_bas"] = new(TelemetryProbeOutcome.CapabilityUnsupported, null, null, null, null);
+        bleTransport.ResponsesById["ble_with_bas"] = new(TelemetryProbeOutcome.Success, 73, null, null, null);
+        using var ble = new BluetoothBatteryProvider(bleTransport, () => simNow);
+
+        for (int i = 0; i < 20; i++)
+        {
+            var pct = ble.ResolveBleGattBatteryAsync("ble_no_bas", null, false, null, simNow).GetAwaiter().GetResult();
+            Assert(pct == null, "Unsupported BLE BAS should return null");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(bleTransport.ReadCalls == 1, $"Unsupported BLE GATT 0x180F must probe 1x over 20 polls, got {bleTransport.ReadCalls}");
+
+        bleTransport.Reset();
+        for (int i = 0; i < 20; i++)
+        {
+            var pct = ble.ResolveBleGattBatteryAsync("ble_with_bas", null, false, null, simNow).GetAwaiter().GetResult();
+            Assert(pct == 73, $"Supported BLE GATT poll {i} lost cached 73%");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(bleTransport.ReadCalls == 1, $"Supported BLE GATT 0x180F must throttle to 1x in 100s, got {bleTransport.ReadCalls}");
+
+        // Verify --diag telemetry snapshots format cleanly
+        string rzLine = razer.GetIoTelemetrySnapshot().FormatDiagnosticLine();
+        string lgLine = logi.GetIoTelemetrySnapshot().FormatDiagnosticLine();
+        string btLine = ble.GetIoTelemetrySnapshot().FormatDiagnosticLine();
+        Assert(rzLine.Contains("RazerHidProvider") && lgLine.Contains("LogitechHidppProvider") && btLine.Contains("BluetoothBatteryProvider"),
+            "Diagnostic telemetry lines malformed");
+
+        return $"Razer: 1/20 disch, {razerChargingQueries}/20 chg, {razerSleepProbes10m} sleep/10m + wake OK; Logi: 0 empty-slot RF, 1/20 disch, {logiSleepProbes10m} sleep/10m; BLE GATT: 1/20 unsupp & 1/20 supp";
     }
 
     private static bool WaitWithDispatcherPump(Func<bool> condition, int timeoutMs)

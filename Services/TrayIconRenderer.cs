@@ -349,15 +349,41 @@ public static class TrayIconRenderer
         const float cellH = 9.2f;
 
         int clampedPct = Math.Clamp(fillPercent, 0, 100);
-        for (int i = 0; i < 4; i++)
+        if (anyCharging)
         {
-            float cellStart = i * 25f;
-            float cellFrac = Math.Clamp((clampedPct - cellStart) / 25f, 0f, 1f);
-            bool filled = cellFrac >= 0.35f || (i == 0 && clampedPct > 0);
+            // While charging, use a clean dimmed continuous level fill behind the tall white bolt
+            // so buried middle bar corners never leave tiny 1px specks around the bolt cutout.
+            Color chargingFill = Color.FromArgb(isLightTaskbar ? 118 : 115, ink);
+            const float innerX = 3.6f;
+            const float innerY = 11.3f;
+            const float innerMaxW = 21.0f;
+            const float innerH = 9.4f;
+            float fillW = Math.Max(2.6f, innerMaxW * Math.Clamp(clampedPct, 5, 100) / 100f);
 
-            using var cellPath = CreateRoundedRect(xs[i], cellY, cellW, cellH, 0.9f);
-            using var cellBrush = new SolidBrush(filled ? ink : emptyCell);
-            g.FillPath(cellBrush, cellPath);
+            using (var trackPath = CreateRoundedRect(innerX, innerY, innerMaxW, innerH, 1.5f))
+            using (var trackBrush = new SolidBrush(emptyCell))
+            {
+                g.FillPath(trackBrush, trackPath);
+            }
+
+            using (var fillPath = CreateRoundedRect(innerX, innerY, fillW, innerH, 1.5f))
+            using (var fillBrush = new SolidBrush(chargingFill))
+            {
+                g.FillPath(fillBrush, fillPath);
+            }
+        }
+        else
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                float cellStart = i * 25f;
+                float cellFrac = Math.Clamp((clampedPct - cellStart) / 25f, 0f, 1f);
+                bool filled = cellFrac >= 0.35f || (i == 0 && clampedPct > 0);
+
+                using var cellPath = CreateRoundedRect(xs[i], cellY, cellW, cellH, 0.9f);
+                using var cellBrush = new SolidBrush(filled ? ink : emptyCell);
+                g.FillPath(cellBrush, cellPath);
+            }
         }
 
         using (var shellPath = CreateRoundedRect(shellX, shellY, shellW, shellH, shellR))
@@ -588,33 +614,62 @@ public static class TrayIconRenderer
         }
     }
 
+    /// <summary>
+    /// Draws a bold, tall macOS/Fluent-style charging lightning bolt centered on the battery body.
+    /// Uses a true transparent cutout (CompositingMode.SourceCopy) so the bolt never collides with
+    /// underlying battery bars or leaves a mismatched opaque halo on Dark, Light, Acrylic, or Muelle bars.
+    /// </summary>
     private static void DrawChargingBolt(Graphics g, Color fill, Color outline, float centerY)
     {
         float dy = centerY - 16.0f;
         var bolt = new PointF[]
         {
-            new(15.4f, 8.8f + dy),
-            new(10.6f, 16.4f + dy),
-            new(14.0f, 16.4f + dy),
-            new(12.6f, 23.2f + dy),
-            new(17.6f, 15.2f + dy),
-            new(14.2f, 15.2f + dy)
+            new(16.2f, 4.6f + dy),   // crisp top peak extending cleanly above shell
+            new(9.2f,  16.8f + dy),  // bold left shoulder
+            new(13.8f, 16.8f + dy),  // clean center step
+            new(12.2f, 27.4f + dy),  // crisp bottom tip extending cleanly below shell
+            new(19.2f, 14.8f + dy),  // bold right shoulder
+            new(14.6f, 14.8f + dy)   // clean center step
         };
-        using var boltOutline = new Pen(outline, 2.1f) { LineJoin = LineJoin.Round };
-        using var boltFill = new SolidBrush(fill);
-        g.DrawPolygon(boltOutline, bolt);
-        g.FillPolygon(boltFill, bolt);
+
+        // Punch a crisp true-transparent moat through underlying bars & shell borders
+        var prevMode = g.CompositingMode;
+        g.CompositingMode = CompositingMode.SourceCopy;
+        using (var clearPen = new Pen(Color.Transparent, 3.3f) { LineJoin = LineJoin.Round })
+        using (var clearBrush = new SolidBrush(Color.Transparent))
+        {
+            g.DrawPolygon(clearPen, bolt);
+            g.FillPolygon(clearBrush, bolt);
+        }
+
+        // Paint razor-sharp solid bolt on top
+        g.CompositingMode = CompositingMode.SourceOver;
+        using (var boltFill = new SolidBrush(fill))
+        {
+            g.FillPolygon(boltFill, bolt);
+        }
+        g.CompositingMode = prevMode;
     }
 
     private static void DrawAlertDot(Graphics g, Color dotColor, Color haloColor, float cx, float cy)
     {
         const float outerR = 4.3f;
         const float innerR = 2.9f;
-        using var haloBrush = new SolidBrush(haloColor);
-        g.FillEllipse(haloBrush, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
 
-        using var dotBrush = new SolidBrush(dotColor);
-        g.FillEllipse(dotBrush, cx - innerR, cy - innerR, innerR * 2f, innerR * 2f);
+        // Punch a true-transparent cutout ring so the dot floats cleanly over any taskbar/Muelle color
+        var prevMode = g.CompositingMode;
+        g.CompositingMode = CompositingMode.SourceCopy;
+        using (var clearBrush = new SolidBrush(Color.Transparent))
+        {
+            g.FillEllipse(clearBrush, cx - outerR, cy - outerR, outerR * 2f, outerR * 2f);
+        }
+
+        g.CompositingMode = CompositingMode.SourceOver;
+        using (var dotBrush = new SolidBrush(dotColor))
+        {
+            g.FillEllipse(dotBrush, cx - innerR, cy - innerR, innerR * 2f, innerR * 2f);
+        }
+        g.CompositingMode = prevMode;
     }
 
     private static void ConfigureGraphics(Graphics g)

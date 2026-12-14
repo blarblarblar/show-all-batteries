@@ -2,6 +2,30 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [Unreleased]
+
+### Added
+- **Centralized Principle 0 Hardware Stewardship (`DeviceTelemetryPolicy`) & `--diag` I/O Telemetry Audit:**
+  - Added shared `Services/DeviceTelemetryPolicy.cs` owned centrally across all hardware providers (`KeychronHidProvider`, `RazerHidProvider`, `LogitechHidppProvider`, `BluetoothBatteryProvider`), decoupling UI/presence refresh from active RF telemetry (`3 min` discharging, `60 s` charging, `15 s` receiver-local).
+  - Implemented bounded contention backoff (`15s → 30s → 60s` cap) and bounded sleep backoff (`60s → 120s → 240s → 300s` cap) with automatic backoff reset on OS wake (`PowerModes.Resume`) and USB/BT hot-plug (`WM_DEVICECHANGE`), guarded by a `10 s` anti-spam floor.
+  - Added lock-free per-provider I/O telemetry counters (`activeWrites` by endpoint, `passiveReads`, `cooldownSkips`, `negCacheSkips`, `contentionYields`, `sleepBackoffs`, `timeouts`) printed in `--diag` (`diag_output.txt`).
+  - Expanded the automated Release E2E suite to **21 gates** with Gate 18 (`TestKeychronHidGuardrails`) and Gate 19 (`TestAllProviderPrinciple0IoBudgets`) verifying mock-transport I/O ceilings across all four providers.
+- **Event-Driven Passive Apple BLE Transition Refresh (`BluetoothBatteryProvider` / `DeviceMonitorService`):**
+  - Added a transition-only `PassiveBeaconStateChanged` hook (rate-limited to `2 s` and debounced via the existing `700 ms` refresh timer) so Apple AirPods / AirPods Max charging and battery transitions update the system tray icon and Muelle snapshot within ~1–2 s without issuing extra RF/HID/GATT polls or resetting Principle 0 provider backoffs.
+
+### Fixed
+- **Dark-Mode Monochrome Charging Bolt & Alert Dot Clarity (`TrayIconRenderer`):**
+  - Redesigned the tray charging bolt with a taller, bolder silhouette and true transparent alpha cutout (`CompositingMode.SourceCopy`) for both the bolt and Low/Critical dot (replacing the opaque dark halo), and switched `MonochromeCells` charging mode to a dimmed continuous fill behind the bolt so it stays sharp at 16 px on both Dark and Light Muelle/Windows taskbars.
+- **Keychron Raw HID (`0xFF60`) Over-Polling & Paired-Slot Cache Eviction (`KeychronHidProvider`):**
+  - Fixed a cache-eviction bug where paired Ultra-Link 8K keyboard PIDs (`0x12B0` behind receiver `0xD028`) were evicted from `_rawHidBatteryUnsupported` and `_lastKnownBattery` on every poll tick, re-sending unsupported `0xA4` packets onto `0xFF60` every cycle.
+  - Eliminated active `0xFF60` probing on wired USB-C boards (using passive OS HID enumeration), skipped `0xFF60` completely on stock ZMK PIDs (`0x12B0` / `0x12B1`), and ignored peripheral-only flashing ports (`0x12B1`).
+- **Razer Wireless Feature Report & Asleep TxID Sweep Storm (`RazerHidProvider`):**
+  - Replaced unthrottled per-tick Feature Report polling and 3-TxID × 3×4 retry sweeps on asleep mice with single-TxID probing, `3 min`/`60 s` telemetry cooldowns, and clean contention/sleep yields.
+- **Logitech Asleep Slot Double-Ping & Unthrottled RF Polling (`LogitechHidppProvider`):**
+  - Applied `3 min`/`60 s` telemetry cooldowns to active HID++ wireless battery reads and replaced repeated back-to-back wireless pings on sleeping devices with single-attempt bounded sleep backoff.
+- **Bluetooth Non-BAS GATT `0x180F` Re-Connect Loop (`BluetoothBatteryProvider`):**
+  - Added attach-scoped negative caching (`gatt_bas_180f`) and `3 min` GATT read throttling so connected BLE peripherals without Battery Service `0x180F` are probed at most once per connection.
+
 ## [2.0.0] - 2026-12-12
 
 Major platform, shell, and performance milestone upgrading to **.NET 10 LTS** (replacing end-of-life .NET 8), delivering Adaptive 4-Edge Taskbar & Alternative Shell support (including Muelle top-bar live `IconSnapshot` sync across all 4 tray styles and the hardware-composited `Below Menu Bar` Glanceable Inline Battery Percentage Strip), and slashing cold startup CPU & 15-device grid render latency — backed by an expanded 19-gate automated E2E performance suite.
