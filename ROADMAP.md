@@ -1,6 +1,6 @@
 # Show All Batteries — Feature Roadmap & Hardware Backlog
 
-This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v2.0.0** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
+This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v2.0.2** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
 
 > **Hardware Verification Policy:** Hardware-specific integrations are prioritized only when physical hardware is on hand for end-to-end verification. Devices without hardware on hand remain in the **Hardware-Gated Backlog** until they can be tested live.
 

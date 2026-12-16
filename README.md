@@ -4,7 +4,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)
 ![.NET](https://img.shields.io/badge/.NET-10.0%20LTS%20WPF-512BD4)
-![Version](https://img.shields.io/badge/version-2.0.0-10B981)
+![Version](https://img.shields.io/badge/version-2.0.2-10B981)
 
 ## Features
 
@@ -51,7 +51,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 ## Installation
 
 ### Download Prebuilt Executable (Recommended)
-1. Download `ShowAllBatteries-v2.0.0-win-x64.zip` from the [Releases](../../releases) page and verify its SHA-256 checksum listed in the release notes.
+1. Download `ShowAllBatteries-v2.0.2-win-x64.zip` from the [Releases](../../releases) page and verify its SHA-256 checksum listed in the release notes.
 2. Extract `ShowAllBatteries.exe` to any folder (for example `%LocalAppData%\Programs\ShowAllBatteries\`) and run it — this is a self-contained **.NET 10 LTS** `win-x64` ReadyToRun single-file executable, so **no separate .NET runtime installation is required**.
 
 ### Upgrading & Rolling Back

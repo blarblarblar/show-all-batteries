@@ -2,7 +2,9 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
-## [Unreleased]
+## [2.0.2] - 2026-12-16
+
+Hardware stewardship, Logitech Bolt reliability, and multi-hour steady-state efficiency release introducing centralized **Principle 0** `DeviceTelemetryPolicy` budgets across all four hardware providers, zero-RF Logi Bolt link-presence wake recovery & companion-app contention resilience, and an OS-filtered Apple Continuity BLE pipeline that cuts multi-hour steady-state tray/strip CPU by over **25×** (`~5.0%` → `~0.18%`) and Working Set by **>50%** — backed by an expanded **23-gate** automated E2E performance suite.
 
 ### Added
 - **Centralized Principle 0 Hardware Stewardship (`DeviceTelemetryPolicy`) & `--diag` I/O Telemetry Audit:**
@@ -31,6 +33,13 @@ All notable changes to **Show All Batteries** will be documented in this file.
   - Scaled in-memory decoded `.webp` UI bitmaps to `240 px` height, deduplicated unchanged `Shell_NotifyIcon` tray tooltip updates, replaced uncached `Process.GetProcesses()` companion-app probing & duplicate `OpenDeviceDetail` refreshes with cached Win32 Toolhelp32 snapshots, added single-`Reset` initial `BatchObservableCollection` population, hooked a pure-Win32 `NativeWindow` message sink on `--startup` for live `WM_DEVICECHANGE` / `WM_DISPLAYCHANGE` / `WM_SETTINGCHANGE` events before the Dashboard is opened, and added a debounced one-shot background tray working-set settle (`~316 MB` → `~21–30 MB` settled tray footprint).
 - **Bluetooth Non-BAS GATT `0x180F` Re-Connect Loop (`BluetoothBatteryProvider`):**
   - Added attach-scoped negative caching (`gatt_bas_180f`) and `3 min` GATT read throttling so connected BLE peripherals without Battery Service `0x180F` are probed at most once per connection.
+
+### Upgrade & Rollback Notes
+- **Upgrade:** Exit the running app (Tray → **Exit**), replace `ShowAllBatteries.exe` (and bundled native DLLs) with the files from `ShowAllBatteries-v2.0.2-win-x64.zip`, and relaunch. All `%LocalAppData%\ShowAllBatteries\` settings, custom aliases, hardware identities, and 30-day battery history carry over automatically.
+- **Roll Back:** Exit, restore the files from a prior release zip (e.g., `v2.0.0`), and relaunch — all persisted schemas remain 100% backward-compatible.
+- **Portable Distribution Exclusion:** As a portable zero-installer desktop utility, `<200 ms` live background self-updating is intentionally omitted in favor of clean user-initiated binary replacement.
+
+---
 
 ## [2.0.0] - 2026-12-12
 
