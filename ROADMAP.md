@@ -14,9 +14,12 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Implemented |
 | **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Implemented |
 | **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M–L | None | Implemented |
-| **5** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
-| **6** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
-| **7** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
+| **5** | `v2.0.1` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Recovery Fix** | M | On-hand devices | In Progress |
+| **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak)** | S–M | None | In Progress |
+| **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | Planned |
+| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
+| **9** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
+| **10** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
 ---
 
@@ -59,9 +62,30 @@ Upgrades the application runtime and SDK to **.NET 10 LTS** (`net10.0-windows10.
 
 ---
 
-## Milestone `v2.1.0` — Desktop Glanceability
+## Milestone `v2.0.x` — Hardware Stewardship & Steady-State Efficiency
 
-### 5. Compact Always-on-Top Mini-HUD Strip
+### 5. Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`) & Logitech Recovery
+- Centralized `DeviceTelemetryPolicy` guard across all four hardware providers (3 min discharging / 60 s charging / 15 s receiver-local cadences, bounded contention & sleep backoff with instant wake/hot-plug reset, attach-scoped negative capability caching, and zero `0xFF60` traffic on stock ZMK Keychron boards).
+- Surfaced lock-free per-provider I/O telemetry counters in `--diag` (`diag_output.txt`) and added Release Gates 18–19 enforcing strict HID/GATT write budgets.
+- Audit and resolve intermittent Logitech mouse visibility drops under Principle 0 backoff / receiver slot caching / Logi Options+ contention so active Logitech devices recover reliably without losing visibility.
+
+### 6. Steady-State CPU & Memory Optimization (`< 0.5%` Multi-Hour / Multi-Charging Soak)
+- Profile and eliminate the ~4–5% steady-state CPU and ~316 MB Working Set growth observed during multi-hour soak runs (especially with charging peripherals and the inline strip active):
+  - Audit `BluetoothLEAdvertisementWatcher` Apple Continuity callback frequency and deduplicate/throttle noisy nearby Apple beacon bursts before parsing.
+  - Audit `SetupDi` / WinRT `DeviceInformation.FindAllAsync` enumeration cadence when running tray/strip-only vs. visible Dashboard (`5 s` vs. `30 s` foreground/background switching).
+  - Stop `ChargingPulseController` glow animations automatically once a charging device reaches `100%` (steady solid indicator instead of continuous 24 fps pulsing) and ensure multi-device charging scales flatly.
+  - Audit WPF/GDI handle and managed/unmanaged Working Set growth across long tray/strip sessions.
+- **Verification Gate:** Add a lightweight steady-state soak CPU & memory assertion to `ShowAllBatteries.PerfTests` proving sub-1% idle/charging CPU and stable memory even with multiple charging devices connected.
+
+---
+
+## Milestone `v2.1.0` — Desktop Glanceability & Battery Longevity
+
+### 7. Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)
+- Extends the existing `FullChargeNoticesEnabled` / `FullChargeTargetPercent` alert with an optional, non-focus-stealing battery-health suggestion when a peripheral remains plugged in at `100%` (or custom longevity target such as `80%`) past a configurable dwell window (e.g., 60–120 minutes): *"Still plugged in at 100% — unplug when charged to protect Li-ion battery health."*
+- Supports one-click **Dismiss / Snooze** and per-device opt-out (for peripherals that live on a charging dock or stay wired intentionally), strictly respecting Focus Assist and fullscreen suppression.
+
+### 8. Compact Always-on-Top Mini-HUD Strip
 - Expands the `v2.0.0` inline strip architecture into a full draggable, free-floating Fluent Acrylic desk bar for multi-monitor setups.
 - Displays compact device icons, live battery `%`, and charging/low-battery indicators; click a device to open its Detail View, right-click for quick actions (Lock position, Dock/Float mode, Hide, Open Dashboard).
 - Persist enabled state and screen position with **multi-monitor DPI and disconnected-monitor bounds clamping**, plus optional fullscreen auto-hide via `UserNotificationStateService`.
@@ -71,13 +95,13 @@ Upgrades the application runtime and SDK to **.NET 10 LTS** (`net10.0-windows10.
 
 ## Milestone `v2.2.0` — Hardware Expansion (Hardware-Verified)
 
-### 6. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
+### 9. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
 - **2-Component (`Left / Right`) Multi-Battery UI & Model:** Generalize the AirPods Pro 3 3-column (`L / R / Case`) layout so split keyboards render a clean 2-column **LEFT / RIGHT** breakdown across `DeviceCardControl`, `DeviceDetailView`, `TrayFlyoutWindow`, tooltips, and lowest-half low-battery alerting (catching asymmetric drain where one half drains faster than the other).
 - **BLE GATT Multi-Instance Support (`BluetoothBatteryProvider`):** Enumerate multiple `0x180F` Battery Service instances and `0x2901` / `0x2904` descriptors on ZMK-based wireless split keyboards without unnecessarily waking sleeping peripheral halves.
 - **Keychron Q11 Ultra 8K Raw HID Extension (`KeychronHidProvider`):** Prepare extensible single- and per-half Raw HID battery parsing aligned with upstream `Keychron/zmk` firmware work, ready to validate live on the Q11 Ultra 8K as firmware telemetry lands.
 - Include Preview Mode states and simulated protocol E2E tests.
 
-### 7. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
+### 10. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
 - Introduce `GameControllerProvider` (`IDeviceProvider`) supporting:
   - **Bluetooth (BLE GATT `0x180F`)** for exact battery percentage when paired over Bluetooth.
   - **Xbox Wireless / XInput (`XInputGetBatteryInformation`)** when connected via Xbox Wireless Adapter.
@@ -134,4 +158,5 @@ Every newly supported hardware model must integrate with:
 - [ ] **Studio Artwork (Standard, Charging & Detail Poses)** (`Assets/Devices/`, `DeviceIconResolver`, `DeviceArtworkCache`, `.agents/rules/device-artwork-standard.md`) — photorealistic 512×512 transparent PNG renders across straight-on/top-down dashboard, 3/4 charging, and 3/4 detail hero poses.
 - [ ] **Calibrated Charging & Discharge ETAs** (`ChargingEtaEstimator`, `BatteryHistoryService`) — realistic model-specific Li-ion CC/CV full-charge baselines and 24H / 7D / 30D history charts.
 - [ ] **Unified Alerting & Companion App Silencing** (`LowBatteryAlertService`, `CompanionAlertService`) — Gentle/Critical/Full-Charge notices (with Fullscreen/DND suppression) plus 1-click muting of Windows Bluetooth and vendor companion alerts.
+- [ ] **Principle 0 Hardware I/O Stewardship** (`DeviceTelemetryPolicy`, `IHardwareTelemetryProvider`, `Tests/ShowAllBatteries.PerfTests`) — passive-first presence, decoupled active telemetry cadences (`3 min` discharging / `60 s` charging), bounded contention & sleep backoff with wake/hot-plug reset, attach-scoped negative capability caching, `--diag` I/O telemetry counters, and an automated multi-poll I/O budget gate.
 - [ ] **Preview States & Automated E2E Gates** (`MainWindow`, `Tests/ShowAllBatteries.PerfTests`) — simulated protocol parsing tests and `< 50 ms` rendering verification.
