@@ -339,7 +339,7 @@ public static class ThemeManager
                 if ((style & WS_SYSMENU) != 0)
                 {
                     SetWindowLong(hwnd, GWL_STYLE, style & ~WS_SYSMENU);
-                    if (window.IsVisible)
+                    if (window.IsLoaded)
                     {
                         SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);

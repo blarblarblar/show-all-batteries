@@ -14,8 +14,8 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Implemented |
 | **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Implemented |
 | **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M–L | None | Implemented |
-| **5** | `v2.0.1` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Recovery Fix** | M | On-hand devices | In Progress |
-| **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak)** | S–M | None | In Progress |
+| **5** | `v2.0.1` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Recovery Fix** | M | On-hand devices | Implemented |
+| **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak)** | S–M | None | Implemented |
 | **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | Planned |
 | **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
 | **9** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
@@ -67,15 +67,15 @@ Upgrades the application runtime and SDK to **.NET 10 LTS** (`net10.0-windows10.
 ### 5. Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`) & Logitech Recovery
 - Centralized `DeviceTelemetryPolicy` guard across all four hardware providers (3 min discharging / 60 s charging / 15 s receiver-local cadences, bounded contention & sleep backoff with instant wake/hot-plug reset, attach-scoped negative capability caching, and zero `0xFF60` traffic on stock ZMK Keychron boards).
 - Surfaced lock-free per-provider I/O telemetry counters in `--diag` (`diag_output.txt`) and added Release Gates 18–19 enforcing strict HID/GATT write budgets.
-- Audit and resolve intermittent Logitech mouse visibility drops under Principle 0 backoff / receiver slot caching / Logi Options+ contention so active Logitech devices recover reliably without losing visibility.
+- Resolved intermittent Logitech MX Master 4 visibility drops under Principle 0 backoff & `Logi Options+` / `openlogi-agent` contention via zero-RF Logi Bolt receiver-local link-presence reads (`0xB5 0x50+slot` bit 6), instant wake backoff reset without requiring `WM_DEVICECHANGE`, dual-slot same-serial deduplication, non-blocking `hid.dll` ring-buffer draining, and Release Gate 22.
 
 ### 6. Steady-State CPU & Memory Optimization (`< 0.5%` Multi-Hour / Multi-Charging Soak)
-- Profile and eliminate the ~4–5% steady-state CPU and ~316 MB Working Set growth observed during multi-hour soak runs (especially with charging peripherals and the inline strip active):
-  - Audit `BluetoothLEAdvertisementWatcher` Apple Continuity callback frequency and deduplicate/throttle noisy nearby Apple beacon bursts before parsing.
-  - Audit `SetupDi` / WinRT `DeviceInformation.FindAllAsync` enumeration cadence when running tray/strip-only vs. visible Dashboard (`5 s` vs. `30 s` foreground/background switching).
-  - Stop `ChargingPulseController` glow animations automatically once a charging device reaches `100%` (steady solid indicator instead of continuous 24 fps pulsing) and ensure multi-device charging scales flatly.
-  - Audit WPF/GDI handle and managed/unmanaged Working Set growth across long tray/strip sessions.
-- **Verification Gate:** Add a lightweight steady-state soak CPU & memory assertion to `ShowAllBatteries.PerfTests` proving sub-1% idle/charging CPU and stable memory even with multiple charging devices connected.
+- Eliminated the ~4.8–5.0% steady-state CPU and ~316 MB Working Set growth observed during multi-hour tray/strip soak runs:
+  - Filtered `BluetoothLEAdvertisementWatcher` in-kernel to Apple Continuity Proximity Pairing (`0x004C` + `[0x07, 0x19]`) with a `2 s` `SignalStrengthFilter.SamplingInterval`, zero steady-state hex-string allocations, and `Suspend`/`Resume` watcher lifecycle management.
+  - Coalesced parallel `SetupDi` walks & cached present `HidDeviceDescriptor` metadata across USB HID providers (`NativeHid`), bypassed idle receiver handle opens, and throttled `BTH*` PnP device-node metadata refreshes (`25 s` TTL with instant connect-set invalidation).
+  - Stopped `ChargingPulseController` 24 FPS glow animations automatically once a charging device reaches `100%` (*"Fully Charged"* steady solid glow).
+  - Scaled decoded `.webp` UI bitmaps to `240 px` height, deduplicated `Shell_NotifyIcon` tooltip IPC updates, hooked a zero-size Win32 message sink on `--startup` for live hot-plug/theme events, and added a debounced one-shot background tray working-set settle.
+- **Verification Gate:** Added Release Gate 23 in `ShowAllBatteries.PerfTests` proving `100%` charge pulse auto-stop, 1,000-frame BLE burst deduplication, sub-1% real-process steady-state tray/strip CPU, lean settled Working Set, and flat GDI/USER/kernel handles.
 
 ---
 

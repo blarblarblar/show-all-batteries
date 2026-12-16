@@ -9,7 +9,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 ## Features
 
 - **Unified Multi-Protocol Hardware Monitoring & Colorway Identity**
-  - **Logitech HID++ 2.0**: Logi Bolt (`0xC548`), Unifying (`0xC52B`/`0xC532`), Lightspeed receivers, and direct USB connections — reads receiver pairing tables (`0xB5`) and `extendedModelId` SKU/colorways, caching resolved identities and color-matched artwork cleanly across sleep cycles and Logi Options+ contention.
+  - **Logitech HID++ 2.0**: Logi Bolt (`0xC548`), Unifying (`0xC52B`/`0xC532`), Lightspeed receivers, and direct USB connections — reads receiver pairing & live Bolt link-presence tables (`0xB5`, zero RF traffic) and `extendedModelId` SKU/colorways, recovering waking mice immediately without `WM_DEVICECHANGE`, deduplicating multi-slot pairings, and preserving active visibility across sleep cycles and `Logi Options+` / `openlogi-agent` contention.
   - **Razer 90-Byte HID Protocol**: Razer HyperPolling Wireless Dongles and USB-C wired modes (DeathAdder V4 Pro, DeathAdder V3 Pro, Viper V3 Pro, Viper V2 Pro, Basilisk V3 Pro, and standalone HyperPolling dongles) with strict transaction/command/CRC validation to prevent Razer Synapse contention glitches.
   - **Keychron Ultra-Link 8K & Raw HID**: Instant paired-device identification and Connected/Inactive detection over `0xFFC1` (`0xB5/0x03`) without colliding with Keychron Launcher (`0xFF60`), plus optional `0xA4` keyboard battery and `0xB3/0x06` wireless mouse battery queries. Includes `Scripts/Set-KeychronSleepTimers.ps1` to view or adjust Keychron wireless idle/sleep timers over Raw HID.
   - **Bluetooth Classic, BLE GATT & Apple Continuity**: Windows PnP (`DEVPKEY_Bluetooth_Battery`), BLE GATT Battery Service (`0x180F` / `0x2A19`), plus passive Apple Continuity BLE beacon decoding (`0x004C` / `0x07`) for **Apple AirPods Pro 3** (with **Left / Right / Charging Case** multi-component readouts), **Apple AirPods Max** (Lightning & USB-C with hardware colorway grading), and AirPods models correlated with paired Windows Bluetooth devices.
@@ -102,15 +102,15 @@ The published executable will be created in `publish\ShowAllBatteries.exe`.
 > **Principle 0:** *Don't harm the battery (or the device) to learn about the battery.*
 
 Every hardware provider routes active USB/HID/BLE probes through the centralized `DeviceTelemetryPolicy` guard (`Services/DeviceTelemetryPolicy.cs`):
-- **Passive-first detection:** Wired USB presence uses passive OS enumeration; Apple audio uses passive BLE scanning (`ScanningMode.Passive`) and Windows PnP (`0` radio transmissions); Logitech Bolt/Unifying pairing reads use receiver-local tables (`0xB5`).
-- **Decoupled active telemetry cadences:** Discharging wireless devices are queried at most every **3 minutes**, charging devices every **60 seconds**, and receiver-local status tables (`0xFFC1`) every **15 seconds**.
-- **Bounded backoff with instant event-driven recovery:** Companion-app contention yields cleanly (`15s → 30s → 60s` cap) and asleep wireless peripherals back off (`60s → 120s → 240s → 300s` cap) so radios are never nagged yet never wedge—and OS wake (`PowerModes.Resume`) or USB/BT hot-plug (`WM_DEVICECHANGE`) immediately resets backoff (guarded by a `10s` anti-spam floor).
+- **Passive-first detection:** Wired USB presence uses passive OS enumeration with cached `HidDeviceDescriptor` metadata; Apple audio uses OS-filtered passive BLE scanning (`0x004C` + `[0x07, 0x19]`, `2 s` per-address sampling, `0` radio transmissions) and Windows PnP; Logitech Bolt/Unifying pairing and live Bolt link-presence reads use receiver-local tables (`0xB5`).
+- **Decoupled active telemetry cadences:** Discharging wireless devices are queried at most every **3 minutes**, charging devices every **60 seconds**, and receiver-local status tables (`0xFFC1` / Bolt `0xB5`) every **15 seconds**.
+- **Bounded backoff with instant event-driven recovery:** Companion-app contention yields cleanly (`15s → 30s → 60s` cap) and asleep wireless peripherals back off (`60s → 120s → 240s → 300s` cap) so radios are never nagged yet never wedge—and OS wake (`PowerModes.Resume`), USB/BT hot-plug (`WM_DEVICECHANGE`), or receiver-local Bolt link-up detection immediately resets backoff.
 - **Attach-scoped negative capability caching:** Unsupported optional commands (such as Keychron `0xA4` on ZMK boards or BLE GATT `0x180F` on non-BAS devices) are probed at most once per physical attach and never re-sent; shared configuration channels (`0xFF60`) are never opened on stock ZMK boards (`0x12B0`/`0x12B1`).
 - **Mandatory I/O budget gates for new devices:** Every new `IDeviceProvider` must expose a mockable transport seam, implement `IHardwareTelemetryProvider` for `--diag` telemetry, and pass multi-poll I/O budget assertions in `ShowAllBatteries.PerfTests`.
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 21 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 23 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -132,6 +132,8 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 19. All-provider Principle 0 I/O budgets (Razer, Logitech, BLE GATT, bounded contention/sleep backoff & wake recovery)
 20. Real-process low startup CPU impact
 21. Real-process single-instance enforcement
+22. Logitech Bolt instant wake recovery (without `WM_DEVICECHANGE`), dual-slot + Bluetooth deduplication & 10-minute contention resilience
+23. Real-process steady-state tray/strip soak CPU (`< 1%`), settled Working Set, `100%` charge pulse auto-stop & 1,000-frame BLE burst hygiene
 
 ## Project Structure
 
@@ -143,7 +145,7 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Services/` — `DeviceMonitorService`, `DeviceTelemetryPolicy`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `NotifyIconSnapshotSync`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 21-gate E2E WPF performance, hardware I/O budget, and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 23-gate E2E WPF performance, hardware I/O budget, and stability test suite
 - `ROADMAP.md` — Prioritized feature roadmap, milestone schedule, and hardware-gated backlog
 
 ## Community & Companion Ports

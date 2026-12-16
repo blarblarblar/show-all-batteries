@@ -10,6 +10,23 @@ namespace ShowAllBatteries.Services;
 /// updates charging ETAs, hides inactive devices from view so only connected/charging devices
 /// appear on screen, and adapts its polling cadence between foreground and background tray states.
 /// </summary>
+public sealed class BatchObservableCollection<T> : ObservableCollection<T>
+{
+    public void ReplaceAll(IReadOnlyList<T> items)
+    {
+        CheckReentrancy();
+        Items.Clear();
+        for (int i = 0; i < items.Count; i++)
+        {
+            Items.Add(items[i]);
+        }
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Count"));
+        OnPropertyChanged(new System.ComponentModel.PropertyChangedEventArgs("Item[]"));
+        OnCollectionChanged(new System.Collections.Specialized.NotifyCollectionChangedEventArgs(
+            System.Collections.Specialized.NotifyCollectionChangedAction.Reset));
+    }
+}
+
 public sealed class DeviceMonitorService : IDisposable
 {
     public static readonly TimeSpan ForegroundPollInterval = TimeSpan.FromSeconds(5);
@@ -82,7 +99,9 @@ public sealed class DeviceMonitorService : IDisposable
     private bool _wakeRefreshPending;
     private bool _disposed;
 
-    public ObservableCollection<DeviceInfo> Devices { get; } = new();
+    private readonly BatchObservableCollection<DeviceInfo> _devices = new();
+
+    public ObservableCollection<DeviceInfo> Devices => _devices;
 
     /// <summary>
     /// Full stabilized snapshot from the most recent poll (including inactive devices) for diagnostics.
@@ -234,6 +253,7 @@ public sealed class DeviceMonitorService : IDisposable
 
     public void NotifyHardwareChanged()
     {
+        NativeHid.InvalidateDeviceCache();
         NotifyProvidersWakeOrHotPlug(DateTime.UtcNow);
         ScheduleDebouncedRefresh();
     }
@@ -279,6 +299,7 @@ public sealed class DeviceMonitorService : IDisposable
         }
 
         _historyService.RecordSystemSuspend(now);
+        NotifyProvidersSystemSuspend();
         _historyService.Flush();
     }
 
@@ -289,8 +310,9 @@ public sealed class DeviceMonitorService : IDisposable
     public void NotifySystemResume(DateTime? utcNow = null)
     {
         DateTime now = utcNow ?? DateTime.UtcNow;
+        NativeHid.InvalidateDeviceCache();
         _historyService.RecordSystemResume(now);
-        NotifyProvidersWakeOrHotPlug(now);
+        NotifyProvidersSystemResume(now);
 
         lock (_scheduleLock)
         {
@@ -1122,6 +1144,8 @@ public sealed class DeviceMonitorService : IDisposable
         string clean = dev.Name.Trim().ToLowerInvariant();
         if (clean.Contains("deathadder v4 pro")) return "razer_deathadder_v4_pro";
         if (clean.Contains("mx master 4")) return "logi_mx_master_4";
+        if (clean.Contains("mx master 3s")) return "logi_mx_master_3s";
+        if (clean.Contains("mx anywhere 3s")) return "logi_mx_anywhere_3s";
         if (clean.Contains("q11 ultra")) return "keychron_q11_ultra_8k";
         if (clean.Contains("airpods max")) return "apple_airpods_max";
         return dev.Id;
@@ -1147,6 +1171,14 @@ public sealed class DeviceMonitorService : IDisposable
         IsBatchUpdating = true;
         try
         {
+            // Fast initial population: emit a single Reset instead of N incremental Add layout invalidations
+            if (_devices.Count == 0 && latest.Count > 1)
+            {
+                _devices.ReplaceAll(latest);
+                structuralChange = true;
+            }
+            else
+            {
             var latestKeys = new HashSet<string>(latest.Count, StringComparer.OrdinalIgnoreCase);
             for (int i = 0; i < latest.Count; i++)
             {
@@ -1270,6 +1302,7 @@ public sealed class DeviceMonitorService : IDisposable
                 existing.ReportedBatteryHealth = incoming.ReportedBatteryHealth;
                 existing.LastUpdated = incoming.LastUpdated;
             }
+            }
         }
         finally
         {
@@ -1291,6 +1324,32 @@ public sealed class DeviceMonitorService : IDisposable
             if (p is IHardwareTelemetryProvider telemetryProvider)
             {
                 try { telemetryProvider.NotifyWakeOrHotPlug(utcNow); } catch { }
+            }
+        }
+    }
+
+    private void NotifyProvidersSystemSuspend()
+    {
+        var providers = _providers;
+        if (providers == null) return;
+        foreach (var p in providers)
+        {
+            if (p is IHardwareTelemetryProvider telemetryProvider)
+            {
+                try { telemetryProvider.NotifySystemSuspend(); } catch { }
+            }
+        }
+    }
+
+    private void NotifyProvidersSystemResume(DateTime utcNow)
+    {
+        var providers = _providers;
+        if (providers == null) return;
+        foreach (var p in providers)
+        {
+            if (p is IHardwareTelemetryProvider telemetryProvider)
+            {
+                try { telemetryProvider.NotifySystemResume(utcNow); } catch { }
             }
         }
     }

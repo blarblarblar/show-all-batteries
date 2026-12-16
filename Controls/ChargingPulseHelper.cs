@@ -84,7 +84,10 @@ internal sealed class ChargingPulseController : IDisposable
     private void OnDevicePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
         if (string.IsNullOrEmpty(e.PropertyName)
-            || e.PropertyName is nameof(DeviceInfo.IsChargingState) or nameof(DeviceInfo.State) or nameof(DeviceInfo.IsCharging))
+            || e.PropertyName is nameof(DeviceInfo.IsChargingState)
+                or nameof(DeviceInfo.State)
+                or nameof(DeviceInfo.IsCharging)
+                or nameof(DeviceInfo.BatteryPercent))
         {
             UpdateAnimationState();
         }
@@ -141,10 +144,15 @@ internal sealed class ChargingPulseController : IDisposable
         bool windowVisible = _hostWindow == null
                              || (_hostWindow.IsVisible && _hostWindow.WindowState != WindowState.Minimized);
 
+        // Automatically settle to a steady solid glow once a charging peripheral reaches 100% ("Fully Charged")
+        // so docked/wired 100% peripherals consume zero perpetual 24 FPS composition frames.
+        bool isActivelyChargingBelowFull = _subscribedDevice is { IsChargingState: true }
+                                           && (_subscribedDevice.BatteryPercent ?? 0) < 100;
+
         bool shouldAnimate = _owner.IsLoaded
                              && _owner.IsVisible
                              && windowVisible
-                             && _subscribedDevice is { IsChargingState: true };
+                             && isActivelyChargingBelowFull;
 
         if (shouldAnimate)
         {

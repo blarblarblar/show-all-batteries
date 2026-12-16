@@ -84,7 +84,11 @@ public sealed class ConnectionBadgeControl : Grid
     private readonly Image _badgeIcon;
     private bool _suppressVisualUpdate;
 
-    public ConnectionBadgeControl()
+    public ConnectionBadgeControl() : this(deferInitialVisual: false)
+    {
+    }
+
+    public ConnectionBadgeControl(bool deferInitialVisual)
     {
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
@@ -102,7 +106,10 @@ public sealed class ConnectionBadgeControl : Grid
         };
 
         Children.Add(_badgeIcon);
-        UpdateVisual();
+        if (!deferInitialVisual)
+        {
+            UpdateVisual();
+        }
     }
 
     public void RefreshVisual() => UpdateVisual();

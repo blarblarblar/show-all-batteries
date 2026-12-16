@@ -24,6 +24,10 @@ public partial class MainWindow : Window
     private const int WM_DISPLAYCHANGE = 0x007E;
     private const int WM_DEVICECHANGE = 0x0219;
     private const int SPI_SETWORKAREA = 0x002F;
+    private const int WS_EX_TOOLWINDOW = 0x00000080;
+    private const int WS_EX_NOACTIVATE = 0x08000000;
+
+    private static readonly TimeSpan BackgroundMemorySettleDelay = TimeSpan.FromSeconds(2.5);
 
     // Microsoft Fluent Motion constants (Directionality & Gravity)
     private const double ForwardInOffsetY = 92.0;
@@ -35,6 +39,53 @@ public partial class MainWindow : Window
 
     private static readonly IEasingFunction DecelerateEase = CreateDecelerateEase();
     private static readonly IEasingFunction AccelerateEase = CreateAccelerateEase();
+
+    private static ImageSource? _cachedWindowIcon;
+    private static ImageSource? _cachedTitleBarIcon;
+
+    private void ApplyCachedWindowIcons()
+    {
+        _cachedWindowIcon ??= LoadFrozenWindowIcon();
+        _cachedTitleBarIcon ??= LoadFrozenTitleBarIcon();
+        if (_cachedWindowIcon != null) Icon = _cachedWindowIcon;
+        if (_cachedTitleBarIcon != null) TitleBarAppIconImage.Source = _cachedTitleBarIcon;
+    }
+
+    private static ImageSource? LoadFrozenWindowIcon()
+    {
+        try
+        {
+            var frame = System.Windows.Media.Imaging.BitmapFrame.Create(
+                new Uri("pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.ico", UriKind.Absolute),
+                System.Windows.Media.Imaging.BitmapCreateOptions.None,
+                System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            if (frame.CanFreeze) frame.Freeze();
+            return frame;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static ImageSource? LoadFrozenTitleBarIcon()
+    {
+        try
+        {
+            var bi = new System.Windows.Media.Imaging.BitmapImage();
+            bi.BeginInit();
+            bi.UriSource = new Uri("pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.png", UriKind.Absolute);
+            bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bi.DecodePixelWidth = 48;
+            bi.EndInit();
+            bi.Freeze();
+            return bi;
+        }
+        catch
+        {
+            return null;
+        }
+    }
 
     private static IEasingFunction CreateDecelerateEase()
     {
@@ -53,6 +104,12 @@ public partial class MainWindow : Window
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
 
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetCurrentProcess();
+
+    [DllImport("psapi.dll", SetLastError = true)]
+    private static extern bool EmptyWorkingSet(IntPtr hProcess);
+
     private readonly DeviceMonitorService _monitor;
     private readonly SettingsService _settingsService;
     private readonly StartupRegistrationService _startupService;
@@ -66,8 +123,8 @@ public partial class MainWindow : Window
     private readonly bool _persistSettings;
     private readonly bool _enableCompanionBannerProbing;
     private readonly ObservableCollection<DeviceInfo> _previewDevices = new();
-    private readonly ObservableCollection<DeviceInfo> _activeDashboardDevices = new();
-    private readonly ObservableCollection<DeviceInfo> _inactiveDashboardDevices = new();
+    private readonly BatchObservableCollection<DeviceInfo> _activeDashboardDevices = new();
+    private readonly BatchObservableCollection<DeviceInfo> _inactiveDashboardDevices = new();
     private readonly HashSet<string> _companionProbedDeviceKeys = new(StringComparer.OrdinalIgnoreCase);
 
     private AppSettings _settings;
@@ -90,6 +147,7 @@ public partial class MainWindow : Window
     private bool _syncingTrayMenu;
     private IntPtr _trayIconHandle;
     private TrayIconState _lastTrayIconState = TrayIconState.StaticDefault;
+    private string? _lastTrayTooltipText;
 
     private bool _monitoringStarted;
     private bool _startMinimized;
@@ -103,6 +161,8 @@ public partial class MainWindow : Window
     private bool _resourcesCleanedUp;
     private bool _powerModeHooked;
     private HwndSource? _hwndSource;
+    private BackgroundWin32MessageSink? _backgroundMessageSink;
+    private System.Threading.Timer? _backgroundSettleTimer;
 
     public DeviceMonitorService Monitor => _monitor;
     internal bool IsPowerModeHooked => _powerModeHooked;
@@ -170,6 +230,7 @@ public partial class MainWindow : Window
         {
             InitializeComponent();
             _uiInitialized = true;
+            ApplyCachedWindowIcons();
             DevicesItemsControl.ItemsSource = _monitor.Devices;
             NavDevicesItemsControl.ItemsSource = _monitor.Devices;
         }
@@ -198,7 +259,12 @@ public partial class MainWindow : Window
 
         if (createTrayIcon)
         {
+            _backgroundSettleTimer = new System.Threading.Timer(OnBackgroundMemorySettleElapsed, null, Timeout.Infinite, Timeout.Infinite);
             InitializeTrayIcon();
+            if (startMinimized)
+            {
+                EnsureBackgroundMessageSink();
+            }
         }
     }
 
@@ -216,6 +282,7 @@ public partial class MainWindow : Window
         _uiInitialized = true;
 
         InitializeComponent();
+        ApplyCachedWindowIcons();
         DevicesItemsControl.ItemsSource = _monitor.Devices;
         NavDevicesItemsControl.ItemsSource = _monitor.Devices;
 
@@ -241,6 +308,7 @@ public partial class MainWindow : Window
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
+        DisposeBackgroundMessageSink();
         EnsureUiInitialized();
         ApplyWindowBackdrop();
 
@@ -250,6 +318,102 @@ public partial class MainWindow : Window
         _hwndSource?.AddHook(WndProc);
     }
 
+    private sealed class BackgroundWin32MessageSink : Forms.NativeWindow, IDisposable
+    {
+        private readonly MainWindow _owner;
+
+        public BackgroundWin32MessageSink(MainWindow owner)
+        {
+            _owner = owner;
+            CreateHandle(new Forms.CreateParams
+            {
+                Caption = "ShowAllBatteriesMsgSink",
+                X = 0,
+                Y = 0,
+                Width = 0,
+                Height = 0,
+                Style = 0,
+                ExStyle = WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                Parent = IntPtr.Zero
+            });
+        }
+
+        protected override void WndProc(ref Forms.Message m)
+        {
+            bool handled = false;
+            _owner.WndProc(m.HWnd, m.Msg, m.WParam, m.LParam, ref handled);
+            base.WndProc(ref m);
+        }
+
+        public void Dispose()
+        {
+            if (Handle != IntPtr.Zero)
+            {
+                DestroyHandle();
+            }
+        }
+    }
+
+    private void EnsureBackgroundMessageSink()
+    {
+        if (_backgroundMessageSink != null || _hwndSource != null) return;
+        try
+        {
+            _backgroundMessageSink = new BackgroundWin32MessageSink(this);
+        }
+        catch
+        {
+            _backgroundMessageSink = null;
+        }
+    }
+
+    private void DisposeBackgroundMessageSink()
+    {
+        if (_backgroundMessageSink == null) return;
+        try
+        {
+            _backgroundMessageSink.Dispose();
+        }
+        catch { }
+        _backgroundMessageSink = null;
+    }
+
+    private void ScheduleBackgroundMemorySettle()
+    {
+        if (_resourcesCleanedUp || _backgroundSettleTimer == null) return;
+        try
+        {
+            _backgroundSettleTimer.Change(BackgroundMemorySettleDelay, Timeout.InfiniteTimeSpan);
+        }
+        catch { }
+    }
+
+    private void CancelBackgroundMemorySettle()
+    {
+        if (_backgroundSettleTimer == null) return;
+        try
+        {
+            _backgroundSettleTimer.Change(Timeout.Infinite, Timeout.Infinite);
+        }
+        catch { }
+    }
+
+    private void OnBackgroundMemorySettleElapsed(object? state)
+    {
+        if (_resourcesCleanedUp || !_wasInBackground) return;
+        try
+        {
+            GC.Collect(2, GCCollectionMode.Optimized, blocking: false);
+            EmptyWorkingSet(GetCurrentProcess());
+        }
+        catch
+        {
+            // Best-effort working-set trim of cold startup/shader-compiler pages
+        }
+    }
+
+    private bool _lastBackdropAcrylic = true;
+
     private void ApplyWindowBackdrop()
     {
         bool acrylicActive = ThemeManager.ApplyWindowBackdrop(
@@ -257,9 +421,13 @@ public partial class MainWindow : Window
             enableAcrylic: true,
             roundCorners: true,
             hideNativeCaptionButtons: true);
-        RootBackdropGrid.SetResourceReference(
-            System.Windows.Controls.Panel.BackgroundProperty,
-            acrylicActive ? "AppBackdropTintBrush" : "AppBackdropSolidBrush");
+        if (acrylicActive != _lastBackdropAcrylic)
+        {
+            _lastBackdropAcrylic = acrylicActive;
+            RootBackdropGrid.SetResourceReference(
+                System.Windows.Controls.Panel.BackgroundProperty,
+                acrylicActive ? "AppBackdropTintBrush" : "AppBackdropSolidBrush");
+        }
     }
 
     private void OnThemeChanged(object? sender, EventArgs e)
@@ -352,8 +520,20 @@ public partial class MainWindow : Window
     private void UpdateForegroundMonitoringState()
     {
         bool isForeground = IsVisible && WindowState != WindowState.Minimized;
-        bool returningFromBackground = isForeground && _wasInBackground;
+        bool wasInBackground = _wasInBackground;
+        bool returningFromBackground = isForeground && wasInBackground;
+        bool enteringBackground = !isForeground && !wasInBackground;
         _wasInBackground = !isForeground;
+
+        if (isForeground)
+        {
+            CancelBackgroundMemorySettle();
+        }
+        else if (enteringBackground)
+        {
+            ScheduleBackgroundMemorySettle();
+        }
+
         _monitor.SetForegroundActive(isForeground, refreshImmediately: returningFromBackground);
     }
 
@@ -465,6 +645,10 @@ public partial class MainWindow : Window
             {
                 _deferInlineStripUntilFirstPoll = false;
                 SyncInlineBatteryStrip();
+                if (_wasInBackground)
+                {
+                    ScheduleBackgroundMemorySettle();
+                }
             }
             else
             {
@@ -540,6 +724,21 @@ public partial class MainWindow : Window
 
         if (showInactiveChanged)
         {
+            if (_uiInitialized && _settings.ShowRecentlyInactiveDevices && PreviewToggle.IsChecked != true
+                && !ReferenceEquals(DevicesItemsControl.ItemsSource, _activeDashboardDevices))
+            {
+                // Pre-switch DevicesItemsControl off raw _monitor.Devices before hydrating inactive snapshots so it
+                // never instantiates and immediately discards inactive card containers prior to SyncDashboardSections().
+                var currentActive = new List<DeviceInfo>(_monitor.Devices.Count);
+                for (int i = 0; i < _monitor.Devices.Count; i++)
+                {
+                    if (!_monitor.Devices[i].IsInactive)
+                        currentActive.Add(_monitor.Devices[i]);
+                }
+                SyncCollectionInPlace(_activeDashboardDevices, currentActive);
+                DevicesItemsControl.ItemsSource = _activeDashboardDevices;
+            }
+
             _suppressBatchSyncOnce = true;
             try
             {
@@ -710,7 +909,7 @@ public partial class MainWindow : Window
 
     private void DeviceCard_Clicked(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is DeviceInfo device)
+        if ((e.OriginalSource as FrameworkElement ?? e.Source as FrameworkElement ?? sender as FrameworkElement)?.DataContext is DeviceInfo device)
         {
             OpenDeviceDetail(device);
         }
@@ -718,7 +917,7 @@ public partial class MainWindow : Window
 
     private void NavDeviceItem_Clicked(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement fe && fe.DataContext is DeviceInfo device)
+        if ((e.OriginalSource as FrameworkElement ?? e.Source as FrameworkElement ?? sender as FrameworkElement)?.DataContext is DeviceInfo device)
         {
             if (ReferenceEquals(_selectedDevice, device)) return;
             OpenDeviceDetail(device);
@@ -867,10 +1066,14 @@ public partial class MainWindow : Window
         SettingsHost.Visibility = Visibility.Collapsed;
 
         _selectedDevice = device;
+        bool sameContext = ReferenceEquals(_deviceDetailView.DataContext, device);
         _deviceDetailView.DataContext = device;
         _deviceDetailView.ScrollToTop();
-        _deviceDetailView.RefreshHistory();
-        _deviceDetailView.RefreshCompanionAlerts(forceReload: true);
+        if (sameContext)
+        {
+            _deviceDetailView.RefreshHistory();
+            _deviceDetailView.RefreshCompanionAlerts(forceReload: true);
+        }
 
         // Collapse dashboard synchronously so background card pulse animations pause immediately (Gate 4 GPU hygiene)
         DashboardContainer.Visibility = Visibility.Collapsed;
@@ -1138,13 +1341,17 @@ public partial class MainWindow : Window
         RecentlyInactiveCountText.Text = _inactiveDashboardDevices.Count.ToString();
     }
 
-    private static void SyncCollectionInPlace(ObservableCollection<DeviceInfo> target, List<DeviceInfo> desired)
+    private static void SyncCollectionInPlace(BatchObservableCollection<DeviceInfo> target, List<DeviceInfo> desired)
     {
         if (target.Count == 0)
         {
-            for (int i = 0; i < desired.Count; i++)
+            if (desired.Count > 1)
             {
-                target.Add(desired[i]);
+                target.ReplaceAll(desired);
+            }
+            else if (desired.Count == 1)
+            {
+                target.Add(desired[0]);
             }
             return;
         }
@@ -1824,7 +2031,11 @@ public partial class MainWindow : Window
     private void UpdateTrayTooltip()
     {
         if (_trayIcon == null) return;
-        _trayIcon.Text = FormatTrayTooltip(_monitor.Devices);
+        string tip = FormatTrayTooltip(_monitor.Devices);
+        if (string.Equals(tip, _lastTrayTooltipText, StringComparison.Ordinal))
+            return;
+        _lastTrayTooltipText = tip;
+        _trayIcon.Text = tip;
     }
 
     private void UpdateDynamicTrayIcon()
@@ -1929,6 +2140,12 @@ public partial class MainWindow : Window
             SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             _powerModeHooked = false;
         }
+        if (_backgroundSettleTimer != null)
+        {
+            try { _backgroundSettleTimer.Dispose(); } catch { }
+            _backgroundSettleTimer = null;
+        }
+        DisposeBackgroundMessageSink();
         if (_hwndSource != null)
         {
             _hwndSource.RemoveHook(WndProc);

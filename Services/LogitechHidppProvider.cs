@@ -57,10 +57,12 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         public byte? UnifiedBatteryFeatureIdx { get; set; }
         public byte? LegacyBatteryFeatureIdx { get; set; }
         public bool LastOnline { get; set; }
+        public bool? LastReceiverLinkOnline { get; set; }
         public int? LastBatteryPercent { get; set; }
         public bool LastIsCharging { get; set; }
         public bool LastIsFull { get; set; }
         public DateTime LastNameCheckUtc { get; set; } = DateTime.MinValue;
+        public DateTime LastLinkCheckUtc { get; set; } = DateTime.MinValue;
     }
 
     internal sealed class CachedDirectDevice
@@ -81,7 +83,17 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         public bool LastIsFull { get; set; }
     }
 
-    internal sealed record ReceiverPairingInfo(string? Name, DeviceCategory? Category, string? Signature, ushort? Pid, bool IsSlotOccupied);
+    internal sealed record ReceiverPairingInfo(
+        string? Name,
+        DeviceCategory? Category,
+        string? Signature,
+        ushort? Pid,
+        bool IsSlotOccupied,
+        bool? IsLinkOnline = null);
+
+    private static readonly TimeSpan ReceiverLinkCheckInterval = DeviceTelemetryPolicy.DefaultReceiverLocalInterval;
+    private static readonly TimeSpan ReceiverNameRecheckInterval = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan EmptySlotRecheckInterval = TimeSpan.FromSeconds(60);
 
     private readonly ILogitechTestTransport? _testTransport;
     private readonly Func<DateTime> _utcNow;
@@ -91,6 +103,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
     // their exact name, icon, category, and last battery, and are removed when the receiver is unplugged.
     private readonly ConcurrentDictionary<string, CachedSlotDevice> _knownSlotDevices = new(StringComparer.OrdinalIgnoreCase);
     private readonly ConcurrentDictionary<string, CachedDirectDevice> _knownDirectDevices = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, DateTime> _emptySlotLastCheckedUtc = new(StringComparer.OrdinalIgnoreCase);
 
     public LogitechHidppProvider()
         : this(null, null)
@@ -106,7 +119,11 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
 
     public ProviderIoSnapshot GetIoTelemetrySnapshot() => _policy.GetSnapshot();
 
-    public void NotifyWakeOrHotPlug(DateTime utcNow) => _policy.ResetBackoffs(utcNow);
+    public void NotifyWakeOrHotPlug(DateTime utcNow)
+    {
+        _emptySlotLastCheckedUtc.Clear();
+        _policy.ResetBackoffs(utcNow);
+    }
 
     public Task<IReadOnlyList<DeviceInfo>> PollDevicesAsync(CancellationToken cancellationToken)
     {
@@ -155,6 +172,15 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
                 _knownDirectDevices.TryRemove(key, out _);
             }
         }
+        foreach (var key in _emptySlotLastCheckedUtc.Keys.ToList())
+        {
+            int hashIdx = key.LastIndexOf("#slot", StringComparison.OrdinalIgnoreCase);
+            string recvPath = hashIdx > 0 ? key[..hashIdx] : key;
+            if (!activeReceiverPaths.Contains(recvPath))
+            {
+                _emptySlotLastCheckedUtc.TryRemove(key, out _);
+            }
+        }
 
         var activeLifecycles = new HashSet<string>(activeReceiverPaths.Select(p => $"logi:{p}"), StringComparer.OrdinalIgnoreCase);
         _policy.EvictMissingLifecycles(activeLifecycles);
@@ -184,11 +210,12 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
                 _ => "USB-C Wired"
             };
 
+            int maxSlots = iface.ProductId == BoltPid || UnifyingPids.Contains(iface.ProductId) ? 6 : 2;
+
             if (_testTransport != null)
             {
                 if (isReceiver)
                 {
-                    int maxSlots = iface.ProductId == BoltPid || UnifyingPids.Contains(iface.ProductId) ? 6 : 2;
                     for (byte slot = 1; slot <= maxSlots; slot++)
                     {
                         if (ct.IsCancellationRequested) break;
@@ -204,10 +231,20 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
                 continue;
             }
 
-            IntPtr longHandle = NativeHid.OpenForReadWrite(iface.DevicePath);
-            if (longHandle == NativeHid.InvalidHandle) continue;
+            var matchingShort = isReceiver ? FindMatchingShortInterface(iface, shortInterfaces) : null;
+            if (!DoesEndpointNeedHidIo(iface.DevicePath, isReceiver, connType, maxSlots, matchingShort != null, nowUtc))
+            {
+                CollectCachedEndpointDevices(iface.DevicePath, isReceiver, maxSlots, connType, connLabel, nowUtc, results);
+                continue;
+            }
 
-            var matchingShort = FindMatchingShortInterface(iface, shortInterfaces);
+            IntPtr longHandle = NativeHid.OpenForReadWrite(iface.DevicePath);
+            if (longHandle == NativeHid.InvalidHandle)
+            {
+                CollectCachedEndpointDevices(iface.DevicePath, isReceiver, maxSlots, connType, connLabel, nowUtc, results);
+                continue;
+            }
+
             IntPtr shortHandle = matchingShort != null
                 ? NativeHid.OpenForReadWrite(matchingShort.DevicePath)
                 : NativeHid.InvalidHandle;
@@ -220,7 +257,6 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
 
                 if (isReceiver)
                 {
-                    int maxSlots = iface.ProductId == BoltPid || UnifyingPids.Contains(iface.ProductId) ? 6 : 2;
                     for (byte slot = 1; slot <= maxSlots; slot++)
                     {
                         if (ct.IsCancellationRequested) break;
@@ -242,7 +278,146 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
             }
         }
 
-        return results;
+        return DeduplicateSameIdDevices(results);
+    }
+
+    private bool ShouldReadReceiverPairing(
+        string slotKey,
+        CachedSlotDevice? cached,
+        ConnectionType connType,
+        bool hasShortChannel,
+        DateTime nowUtc)
+    {
+        if (!hasShortChannel || connType is not (ConnectionType.LogiBolt or ConnectionType.LogiUnifying))
+            return false;
+
+        if (cached == null)
+        {
+            if (_emptySlotLastCheckedUtc.TryGetValue(slotKey, out var lastEmptyCheck)
+                && (nowUtc - lastEmptyCheck) < EmptySlotRecheckInterval)
+            {
+                return false;
+            }
+            return true;
+        }
+
+        if (!cached.HasResolvedName)
+            return true;
+
+        // On Logi Bolt, 0xB5 (0x50 + slot) is a 1-packet zero-RF receiver-local read that reports live
+        // encrypted link presence (bit 6: 0 = online, 1 = offline) so waking mice recover within 15s
+        // without waiting out a 5-minute wireless sleep backoff.
+        if (connType == ConnectionType.LogiBolt && (nowUtc - cached.LastLinkCheckUtc) >= ReceiverLinkCheckInterval)
+            return true;
+
+        return (nowUtc - cached.LastNameCheckUtc) >= ReceiverNameRecheckInterval;
+    }
+
+    private bool DoesEndpointNeedHidIo(
+        string devicePath,
+        bool isReceiver,
+        ConnectionType connType,
+        int maxSlots,
+        bool hasShortChannel,
+        DateTime nowUtc)
+    {
+        if (!isReceiver)
+        {
+            return _policy.CanPollActive($"{devicePath}:direct", nowUtc);
+        }
+
+        for (byte slot = 1; slot <= maxSlots; slot++)
+        {
+            string slotKey = $"{devicePath}#slot{slot}";
+            _knownSlotDevices.TryGetValue(slotKey, out var cached);
+
+            if (ShouldReadReceiverPairing(slotKey, cached, connType, hasShortChannel, nowUtc))
+                return true;
+
+            if (cached == null && _emptySlotLastCheckedUtc.ContainsKey(slotKey))
+                continue;
+
+            if (cached?.LastReceiverLinkOnline == false)
+                continue;
+
+            if (_policy.CanPollActive($"{slotKey}:rf", nowUtc))
+                return true;
+        }
+
+        return false;
+    }
+
+    private void CollectCachedEndpointDevices(
+        string devicePath,
+        bool isReceiver,
+        int maxSlots,
+        ConnectionType connType,
+        string connLabel,
+        DateTime nowUtc,
+        List<DeviceInfo> results)
+    {
+        if (!isReceiver)
+        {
+            if (_knownDirectDevices.TryGetValue(devicePath, out var direct) && direct.LastBatteryPercent.HasValue)
+            {
+                results.Add(BuildDirectDeviceInfo(direct, connType, connLabel, isOnline: direct.LastOnline, nowUtc));
+            }
+            return;
+        }
+
+        for (byte slot = 1; slot <= maxSlots; slot++)
+        {
+            string slotKey = $"{devicePath}#slot{slot}";
+            if (!_knownSlotDevices.TryGetValue(slotKey, out var cached))
+                continue;
+
+            if (cached.LastReceiverLinkOnline != false)
+            {
+                // Touch CanPollActive so CooldownSkips accounting stays accurate even when receiver handle I/O is bypassed
+                _ = _policy.CanPollActive($"{slotKey}:rf", nowUtc);
+            }
+
+            bool isOnline = cached.LastReceiverLinkOnline ?? cached.LastOnline;
+            cached.LastOnline = isOnline;
+            results.Add(BuildSlotDeviceInfo(cached, isOnline: isOnline, nowUtc));
+        }
+    }
+
+    private static List<DeviceInfo> DeduplicateSameIdDevices(List<DeviceInfo> discovered)
+    {
+        if (discovered.Count <= 1) return discovered;
+
+        // If the same physical mouse (same serial signature -> same DeviceInfo.Id) is paired to two slots
+        // on the same Logi Bolt receiver (e.g. Slot 1 active + Slot 2 stale re-pairing), merge to the active slot.
+        var byId = new Dictionary<string, DeviceInfo>(discovered.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var dev in discovered)
+        {
+            if (!byId.TryGetValue(dev.Id, out var existing))
+            {
+                byId[dev.Id] = dev;
+                continue;
+            }
+
+            int newScore = (dev.State == DeviceConnectionState.Charging ? 300 : dev.State == DeviceConnectionState.Connected ? 200 : 50)
+                           + (dev.BatteryPercent.HasValue ? 40 : 0)
+                           - dev.SortPriority;
+            int oldScore = (existing.State == DeviceConnectionState.Charging ? 300 : existing.State == DeviceConnectionState.Connected ? 200 : 50)
+                           + (existing.BatteryPercent.HasValue ? 40 : 0)
+                           - existing.SortPriority;
+
+            if (newScore > oldScore)
+            {
+                if (!dev.BatteryPercent.HasValue && existing.BatteryPercent.HasValue)
+                    dev.BatteryPercent = existing.BatteryPercent;
+                byId[dev.Id] = dev;
+            }
+            else if (!existing.BatteryPercent.HasValue && dev.BatteryPercent.HasValue)
+            {
+                existing.BatteryPercent = dev.BatteryPercent;
+            }
+        }
+
+        return byId.Count == discovered.Count ? discovered : byId.Values.ToList();
     }
 
     private DeviceInfo? QuerySlotSimulated(
@@ -257,11 +432,9 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         string rfTarget = $"{slotKey}:rf";
         _knownSlotDevices.TryGetValue(slotKey, out var cached);
 
-        bool needPairingRead = cached == null
-                               || !cached.HasResolvedName
-                               || (nowUtc - cached.LastNameCheckUtc).TotalSeconds >= 60;
+        bool needPairingRead = ShouldReadReceiverPairing(slotKey, cached, connType, hasShortChannel: true, nowUtc);
 
-        if (needPairingRead && connType is ConnectionType.LogiBolt or ConnectionType.LogiUnifying)
+        if (needPairingRead)
         {
             var pairing = _testTransport!.ReadReceiverPairing(iface, slot, connType);
             if (pairing != null)
@@ -269,15 +442,38 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
                 if (!pairing.IsSlotOccupied)
                 {
                     _knownSlotDevices.TryRemove(slotKey, out _);
+                    _emptySlotLastCheckedUtc[slotKey] = nowUtc;
                     return null;
                 }
+
+                _emptySlotLastCheckedUtc.TryRemove(slotKey, out _);
+                bool wasOffline = cached != null && !cached.LastOnline;
                 cached = ApplyPairingMetadata(cached, slotKey, iface.DevicePath, slot, connType, connLabel, pairing, nowUtc);
+
+                if (pairing.IsLinkOnline == true && (wasOffline || _policy.IsTargetInSleepBackoff(rfTarget)))
+                {
+                    _policy.ClearTargetBackoff(rfTarget, nowUtc);
+                }
             }
+        }
+        else if (cached == null && _emptySlotLastCheckedUtc.ContainsKey(slotKey))
+        {
+            return null;
+        }
+
+        // Zero-RF sleep gate: when Bolt receiver confirms slot radio link is down/asleep, skip wireless RF probing completely
+        if (cached?.LastReceiverLinkOnline == false)
+        {
+            cached.LastOnline = false;
+            return BuildSlotDeviceInfo(cached, isOnline: false, nowUtc);
         }
 
         if (!_policy.CanPollActive(rfTarget, nowUtc))
         {
-            return cached != null ? BuildSlotDeviceInfo(cached, isOnline: cached.LastOnline, nowUtc) : null;
+            if (cached == null) return null;
+            bool effectiveOnline = cached.LastReceiverLinkOnline ?? cached.LastOnline;
+            cached.LastOnline = effectiveOnline;
+            return BuildSlotDeviceInfo(cached, isOnline: effectiveOnline, nowUtc);
         }
 
         var probe = _testTransport!.ProbeSlotRf(iface, slot, cached);
@@ -287,11 +483,23 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         if (probe.Outcome == TelemetryProbeOutcome.BusyContention)
         {
             _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
-            return cached != null ? BuildSlotDeviceInfo(cached, isOnline: cached.LastOnline, nowUtc) : null;
+            if (cached == null) return null;
+            bool stayOnline = cached.LastReceiverLinkOnline ?? cached.LastOnline;
+            cached.LastOnline = stayOnline;
+            return BuildSlotDeviceInfo(cached, isOnline: stayOnline, nowUtc);
         }
 
         if (!probe.IsOnline || probe.Outcome == TelemetryProbeOutcome.AsleepOrUnreachable)
         {
+            // If the receiver's own link register confirms the mouse IS encrypted & connected right now,
+            // an RF timeout is HID++ bus/companion contention — never drop the active mouse to Inactive!
+            if (cached?.LastReceiverLinkOnline == true)
+            {
+                _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
+                cached.LastOnline = true;
+                return BuildSlotDeviceInfo(cached, isOnline: true, nowUtc);
+            }
+
             _policy.RecordTimeout();
             _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
             if (cached != null)
@@ -406,6 +614,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
             cached.LastBatteryPercent = null;
             cached.LastIsCharging = false;
             cached.LastIsFull = false;
+            cached.LastReceiverLinkOnline = null;
         }
 
         cached ??= new CachedSlotDevice
@@ -426,6 +635,17 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         {
             cached.Name = pairing.Name!;
             cached.HasResolvedName = true;
+            cached.LastNameCheckUtc = nowUtc;
+        }
+        else if (!cached.HasResolvedName && cached.DevicePid.HasValue)
+        {
+            var catalogVariant = HardwareIdentityCatalog.ResolveLogitech(cached.DevicePid, cached.ExtendedModel);
+            if (IsValidDeviceName(catalogVariant?.DisplayModelName))
+            {
+                cached.Name = catalogVariant!.DisplayModelName!;
+                cached.HasResolvedName = true;
+                cached.LastNameCheckUtc = nowUtc;
+            }
         }
 
         if (pairing.Category.HasValue)
@@ -434,7 +654,16 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
             cached.HasResolvedCategory = true;
         }
 
-        cached.LastNameCheckUtc = nowUtc;
+        if (pairing.IsLinkOnline.HasValue)
+        {
+            cached.LastReceiverLinkOnline = pairing.IsLinkOnline.Value;
+        }
+
+        cached.LastLinkCheckUtc = nowUtc;
+        if (cached.HasResolvedName && cached.LastNameCheckUtc == DateTime.MinValue)
+        {
+            cached.LastNameCheckUtc = nowUtc;
+        }
         _knownSlotDevices[slotKey] = cached;
         return cached;
     }
@@ -453,18 +682,17 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         string rfTarget = $"{slotKey}:rf";
         _knownSlotDevices.TryGetValue(slotKey, out var cached);
 
-        // 1. Read receiver-side pairing table (0xB5 via Short->Long) when available.
+        // 1. Read receiver-side pairing & live link table (0xB5 via Short->Long) when available.
         //    This talks ONLY to the USB receiver (zero wireless traffic, works even while the mouse is asleep!)
-        //    and gives us the exact device name, category, and serial signature immediately.
-        bool needPairingRead = cached == null
-                               || !cached.HasResolvedName
-                               || (nowUtc - cached.LastNameCheckUtc).TotalSeconds >= 60;
+        //    and gives us the exact device name, category, serial signature, and (on Bolt) live RF link presence.
+        bool hasShortChannel = shortHandle != NativeHid.InvalidHandle;
+        bool needPairingRead = ShouldReadReceiverPairing(slotKey, cached, connType, hasShortChannel, nowUtc);
 
-        if (needPairingRead && shortHandle != NativeHid.InvalidHandle
-            && connType is ConnectionType.LogiBolt or ConnectionType.LogiUnifying)
+        if (needPairingRead)
         {
+            string? existingResolvedSig = cached is { HasResolvedName: true } ? cached.DeviceSignature : null;
             var pairing = connType == ConnectionType.LogiBolt
-                ? TryReadBoltPairingInfo(shortHandle, longHandle, slot)
+                ? TryReadBoltPairingInfo(shortHandle, longHandle, slot, existingResolvedSig)
                 : TryReadUnifyingPairingInfo(shortHandle, longHandle, slot);
 
             if (pairing != null)
@@ -473,17 +701,42 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
                 {
                     // Confirmed empty/unpaired slot on the receiver — zero wireless traffic needed
                     _knownSlotDevices.TryRemove(slotKey, out _);
+                    _emptySlotLastCheckedUtc[slotKey] = nowUtc;
                     return null;
                 }
 
+                _emptySlotLastCheckedUtc.TryRemove(slotKey, out _);
+                bool wasOffline = cached != null && !cached.LastOnline;
                 cached = ApplyPairingMetadata(cached, slotKey, receiverPath, slot, connType, connLabel, pairing, nowUtc);
+
+                // Instant wake recovery: when Bolt receiver link status flips to online after wireless sleep,
+                // immediately clear any lingering sleep backoff so battery refreshes without a 5-minute delay.
+                if (pairing.IsLinkOnline == true && (wasOffline || _policy.IsTargetInSleepBackoff(rfTarget)))
+                {
+                    _policy.ClearTargetBackoff(rfTarget, nowUtc);
+                }
             }
+        }
+        else if (cached == null && _emptySlotLastCheckedUtc.ContainsKey(slotKey))
+        {
+            return null;
+        }
+
+        // 1b. Zero-RF sleep gate: when Bolt receiver confirms slot link is currently disconnected/asleep (bit 6 = 1),
+        //     never send wireless RF pings or stall 240 ms on timeouts.
+        if (cached?.LastReceiverLinkOnline == false)
+        {
+            cached.LastOnline = false;
+            return BuildSlotDeviceInfo(cached, isOnline: false, nowUtc);
         }
 
         // 2. Principle 0 cooldown/backoff gate: serve cached telemetry with ZERO wireless RF packets between intervals.
         if (!_policy.CanPollActive(rfTarget, nowUtc))
         {
-            return cached != null ? BuildSlotDeviceInfo(cached, isOnline: cached.LastOnline, nowUtc) : null;
+            if (cached == null) return null;
+            bool effectiveOnline = cached.LastReceiverLinkOnline ?? cached.LastOnline;
+            cached.LastOnline = effectiveOnline;
+            return BuildSlotDeviceInfo(cached, isOnline: effectiveOnline, nowUtc);
         }
 
         // 3. Fast-path steady-state poll: if we already know this slot's battery feature index,
@@ -509,18 +762,38 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         }
 
         // 4. Otherwise (first poll, no cached battery feature yet, or fast-path missed), send ONE clean HID++ 2.0 ping
-        //    (never double-pinging sleeping peripherals inside a single poll).
+        //    (never double-pinging known-sleeping peripherals inside a single poll).
         if (!isOnline)
         {
             _policy.RecordActiveWrite("logi:hidpp_ping");
             int timeoutMs = (cached != null || slot == 1) ? 240 : 100;
             var ping = HidppRequest(longHandle, slot, 0x00, (byte)(0x10 | SwId), 0x00, 0x00, 0x5A, timeoutMs: timeoutMs);
-            isOnline = !IsHidppError(ping);
+            isOnline = IsHidppPingAlive(ping, slot);
+
+            // For non-Bolt receivers where link status isn't in 0xB5, allow 1 quick drain+retry ONLY if the device
+            // was online on the previous check and timed out (guards against transient companion-app crosstalk
+            // without ever double-pinging already-sleeping LastOnline == false devices).
+            if (!isOnline && ping == null && cached is { LastOnline: true, LastReceiverLinkOnline: null })
+            {
+                _policy.RecordActiveWrite("logi:hidpp_ping");
+                ping = HidppRequest(longHandle, slot, 0x00, (byte)(0x10 | SwId), 0x00, 0x00, 0x5A, timeoutMs: 220);
+                isOnline = IsHidppPingAlive(ping, slot);
+            }
         }
 
-        // 5. If device is currently asleep / unreachable over radio: enter bounded sleep backoff (60s -> 300s cap).
+        // 5. If RF ping missed:
+        //    - When Bolt receiver link table confirms the mouse IS encrypted & online right now, treat RF miss
+        //      as companion-app / bus contention (keep device Connected with cached battery, retry in 15-60s).
+        //    - Otherwise enter bounded sleep backoff (60s -> 300s cap).
         if (!isOnline)
         {
+            if (cached?.LastReceiverLinkOnline == true)
+            {
+                _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.BusyContention);
+                cached.LastOnline = true;
+                return BuildSlotDeviceInfo(cached, isOnline: true, nowUtc);
+            }
+
             _policy.RecordTimeout();
             _policy.RecordOutcome(lifecycleKey, rfTarget, nowUtc, TelemetryProbeOutcome.AsleepOrUnreachable);
             if (cached != null)
@@ -981,21 +1254,29 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
 
     /// <summary>
     /// Reads Logi Bolt receiver register 0xB5 via Short (0x10) request -> Long (0x11) reply:
-    ///   - Sub-register 0x50 + slot: pairing info (device kind, WPID, 4-byte serial)
-    ///   - Sub-register 0x60 + slot (part 0x01..): exact paired device name (even while asleep/off!)
+    ///   - Sub-register 0x50 + slot: pairing info (device kind, bit 6 link-down flag, WPID, 4-byte serial)
+    ///   - Sub-register 0x60 + slot (part 0x01..): exact paired device name (skipped once resolved for the same serial!)
     /// </summary>
-    private static ReceiverPairingInfo? TryReadBoltPairingInfo(IntPtr shortHandle, IntPtr longHandle, byte slot)
+    private static ReceiverPairingInfo? TryReadBoltPairingInfo(
+        IntPtr shortHandle,
+        IntPtr longHandle,
+        byte slot,
+        string? existingResolvedSignature = null)
     {
         byte pairSubReg = (byte)(0x50 + slot);
         var (infoResp, infoErr) = QueryReceiverLongRegister(shortHandle, longHandle, 0xB5, pairSubReg, 0x00);
 
         if (infoErr == 0x08) // Invalid parameter -> slot is empty/unpaired
-            return new ReceiverPairingInfo(null, null, null, null, IsSlotOccupied: false);
+            return new ReceiverPairingInfo(null, null, null, null, IsSlotOccupied: false, IsLinkOnline: false);
 
         if (infoResp == null)
             return null; // Transient I/O issue — do not assume unpaired
 
+        // Bolt 0xB5 (0x50 + slot) byte 5:
+        //   bits 0..3 = device_type (1=keyboard, 2=mouse, 3=numpad, 4=presenter, 8=trackball, 9=touchpad)
+        //   bit 6 (0x40) = LINK_NOT_ESTABLISHED (0 = encrypted radio link active, 1 = link disconnected/asleep)
         byte kindCode = (byte)(infoResp[5] & 0x0F);
+        bool isLinkOnline = (infoResp[5] & 0x40) == 0;
         DeviceCategory? category = kindCode switch
         {
             0x01 or 0x03 => DeviceCategory.Keyboard,
@@ -1005,6 +1286,13 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
 
         ushort wpid = (ushort)(infoResp[6] | (infoResp[7] << 8));
         string signature = $"{wpid:X4}:{infoResp[8]:X2}{infoResp[9]:X2}{infoResp[10]:X2}{infoResp[11]:X2}";
+
+        // Skip multi-packet 0x60 + slot ASCII name reads when we already resolved the name for this exact serial
+        if (!string.IsNullOrEmpty(existingResolvedSignature)
+            && string.Equals(existingResolvedSignature, signature, StringComparison.OrdinalIgnoreCase))
+        {
+            return new ReceiverPairingInfo(null, category, signature, wpid != 0 ? wpid : null, IsSlotOccupied: true, IsLinkOnline: isLinkOnline);
+        }
 
         // Read paired device name from sub-register 0x60 + slot (part 1, and part 2 if longer than 13 bytes)
         byte nameSubReg = (byte)(0x60 + slot);
@@ -1036,7 +1324,7 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
             }
         }
 
-        return new ReceiverPairingInfo(name, category, signature, wpid != 0 ? wpid : null, IsSlotOccupied: true);
+        return new ReceiverPairingInfo(name, category, signature, wpid != 0 ? wpid : null, IsSlotOccupied: true, IsLinkOnline: isLinkOnline);
     }
 
     /// <summary>
@@ -1130,6 +1418,10 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
         byte p2,
         int timeoutMs = 250)
     {
+        // Non-blocking flush of any diverted wheel/gesture/companion-app packets queued in hid.dll's
+        // 32-report ring buffer so our incoming response can never be dropped by a full buffer.
+        NativeHid.DrainInput(handle, 20, 16);
+
         byte[] req = new byte[20];
         req[0] = 0x11;
         req[1] = devIdx;
@@ -1164,6 +1456,15 @@ public sealed class LogitechHidppProvider : IDeviceProvider, IHardwareTelemetryP
 
     private static bool IsHidppError(byte[]? resp) =>
         resp == null || resp.Length < 5 || resp[2] == 0xFF || resp[2] == 0x8F;
+
+    /// <summary>
+    /// Returns true if a HID++ 2.0 ping response proves the wireless peripheral itself is awake over radio.
+    /// A 20-byte HID++ 2.0 protocol error (<c>0x11 &lt;slot&gt; 0xFF</c>, e.g. ERR_BUSY) originates from the
+    /// peripheral itself (unlike receiver-generated 7-byte <c>0x10 &lt;slot&gt; 0x8F</c> radio-unreachable errors).
+    /// </summary>
+    private static bool IsHidppPingAlive(byte[]? resp, byte devIdx) =>
+        !IsHidppError(resp)
+        || (resp is { Length: >= 5 } && resp[0] == 0x11 && resp[1] == devIdx && resp[2] == 0xFF);
 
     private static bool IsValidDeviceName(string? name)
     {

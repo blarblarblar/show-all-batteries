@@ -79,7 +79,11 @@ public sealed class BatteryMeterControl : Grid
     private readonly Image _lightningOverlay;
     private bool _suppressVisualUpdate;
 
-    public BatteryMeterControl()
+    public BatteryMeterControl() : this(deferInitialVisual: false)
+    {
+    }
+
+    public BatteryMeterControl(bool deferInitialVisual)
     {
         SnapsToDevicePixels = true;
         UseLayoutRounding = true;
@@ -134,7 +138,10 @@ public sealed class BatteryMeterControl : Grid
         Children.Add(_capBorder);
         Children.Add(_lightningOverlay);
 
-        UpdateVisual();
+        if (!deferInitialVisual)
+        {
+            UpdateVisual();
+        }
     }
 
     private static DrawingImage CreateFrozenLightningImage()

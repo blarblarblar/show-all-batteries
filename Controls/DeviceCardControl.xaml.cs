@@ -312,7 +312,7 @@ public sealed class DeviceCardControl : Grid
         Grid.SetRow(_stateSubtitleBorder, 2);
 
         // Row 3: Status Pill Box
-        _batteryMeter = new BatteryMeterControl { VerticalAlignment = VerticalAlignment.Center };
+        _batteryMeter = new BatteryMeterControl(deferInitialVisual: true) { VerticalAlignment = VerticalAlignment.Center };
 
         _batteryPctText = new TextBlock
         {
@@ -344,7 +344,7 @@ public sealed class DeviceCardControl : Grid
         };
         Grid.SetColumn(_divider, 1);
 
-        _connBadge = new ConnectionBadgeControl { VerticalAlignment = VerticalAlignment.Center };
+        _connBadge = new ConnectionBadgeControl(deferInitialVisual: true) { VerticalAlignment = VerticalAlignment.Center };
         Grid.SetColumn(_connBadge, 2);
 
         var pillGrid = new Grid { VerticalAlignment = VerticalAlignment.Center };
@@ -870,4 +870,15 @@ public sealed class DeviceCardControl : Grid
             RaiseEvent(new RoutedEventArgs(DeviceClickedEvent, this));
         }
     }
+}
+
+/// <summary>
+/// Direct-container ItemsControl that instantiates <see cref="DeviceCardControl"/> directly in C#
+/// with zero ContentPresenter wrapper or BAML DataTemplate inflation overhead per card.
+/// </summary>
+public sealed class DeviceCardItemsControl : ItemsControl
+{
+    protected override bool IsItemItsOwnContainerOverride(object item) => item is DeviceCardControl;
+
+    protected override DependencyObject GetContainerForItemOverride() => new DeviceCardControl();
 }

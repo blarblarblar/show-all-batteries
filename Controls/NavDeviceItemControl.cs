@@ -269,3 +269,14 @@ public sealed class NavDeviceItemControl : Border
         _resolved = true;
     }
 }
+
+/// <summary>
+/// Direct-container ItemsControl that instantiates <see cref="NavDeviceItemControl"/> directly in C#
+/// with zero ContentPresenter wrapper or BAML DataTemplate inflation overhead per nav item.
+/// </summary>
+public sealed class NavDeviceItemsControl : ItemsControl
+{
+    protected override bool IsItemItsOwnContainerOverride(object item) => item is NavDeviceItemControl;
+
+    protected override DependencyObject GetContainerForItemOverride() => new NavDeviceItemControl();
+}

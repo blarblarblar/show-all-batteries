@@ -52,6 +52,8 @@ public interface IHardwareTelemetryProvider
 {
     ProviderIoSnapshot GetIoTelemetrySnapshot();
     void NotifyWakeOrHotPlug(DateTime utcNow);
+    void NotifySystemSuspend() { }
+    void NotifySystemResume(DateTime utcNow) => NotifyWakeOrHotPlug(utcNow);
 }
 
 /// <summary>
@@ -248,6 +250,34 @@ public sealed class DeviceTelemetryPolicy
     }
 
     public void RecordTimeout() => Interlocked.Increment(ref _timeouts);
+
+    /// <summary>
+    /// Returns true if <paramref name="targetKey"/> is currently in bounded wireless sleep backoff.
+    /// </summary>
+    public bool IsTargetInSleepBackoff(string targetKey) =>
+        _schedules.TryGetValue(targetKey, out var state) && state.ConsecutiveSleep > 0;
+
+    /// <summary>
+    /// Clears sleep/contention backoff for a single target when a zero-RF receiver-local link register
+    /// (such as Logi Bolt <c>0xB5 0x50+slot</c> bit 6) authoritatively confirms the peripheral just woke up.
+    /// </summary>
+    public void ClearTargetBackoff(string targetKey, DateTime utcNow, bool respectAntiSpamFloor = false)
+    {
+        if (!_schedules.TryGetValue(targetKey, out var state))
+            return;
+
+        state.ConsecutiveContention = 0;
+        state.ConsecutiveSleep = 0;
+        if (respectAntiSpamFloor && state.LastAttemptUtc != DateTime.MinValue)
+        {
+            var floorTime = state.LastAttemptUtc + _antiSpamFloor;
+            state.NextAllowedUtc = floorTime > utcNow ? floorTime : utcNow;
+        }
+        else
+        {
+            state.NextAllowedUtc = utcNow;
+        }
+    }
 
     /// <summary>
     /// Resets bounded sleep & contention backoffs on OS wake or USB/Bluetooth hot-plug so devices

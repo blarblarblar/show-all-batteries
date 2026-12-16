@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -29,6 +30,28 @@ public static class NativeHid
     private const uint OPEN_EXISTING = 3;
     private const uint FILE_FLAG_OVERLAPPED = 0x40000000;
     private const int ERROR_IO_PENDING = 997;
+
+    // Short-lived present-interface path coalesce window (2s) so parallel providers in Task.WhenAll
+    // share 1 SetupDi walk per poll instead of 3, plus a present-path descriptor cache so steady-state
+    // polls never send redundant USB GET_DESCRIPTOR(STRING) control transfers or CreateFile churn.
+    private const long PresentPathsCoalesceMs = 2000;
+    private static readonly object EnumerateCacheLock = new();
+    private static string[]? _cachedPresentPaths;
+    private static long _cachedPresentPathsTick;
+    private static readonly ConcurrentDictionary<string, HidDeviceDescriptor> DescriptorCacheByPath =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Immediately invalidates the short-lived SetupDi present-path coalesce cache on WM_DEVICECHANGE or OS resume.
+    /// </summary>
+    public static void InvalidateDeviceCache()
+    {
+        lock (EnumerateCacheLock)
+        {
+            _cachedPresentPaths = null;
+            _cachedPresentPathsTick = 0;
+        }
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     private struct SP_DEVICE_INTERFACE_DATA
@@ -139,83 +162,147 @@ public static class NativeHid
     public static List<HidDeviceDescriptor> EnumerateDevices(ushort? filterVid = null)
     {
         var results = new List<HidDeviceDescriptor>();
-        HidD_GetHidGuid(out var hidGuid);
-        IntPtr devInfo = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
-        if (devInfo == InvalidHandle) return results;
+        string[] presentPaths = GetPresentHidPaths();
+        string? vidToken = filterVid.HasValue ? $"vid_{filterVid.Value:x4}" : null;
 
-        try
+        for (int i = 0; i < presentPaths.Length; i++)
         {
-            uint idx = 0;
-            var iface = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
-            while (SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref hidGuid, idx++, ref iface))
+            string path = presentPaths[i];
+            if (vidToken != null && !path.Contains(vidToken, StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (DescriptorCacheByPath.TryGetValue(path, out var cached))
             {
-                SetupDiGetDeviceInterfaceDetail(devInfo, ref iface, IntPtr.Zero, 0, out uint reqSize, IntPtr.Zero);
-                if (reqSize == 0) continue;
-
-                IntPtr buf = Marshal.AllocHGlobal((int)reqSize);
-                try
-                {
-                    Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
-                    if (!SetupDiGetDeviceInterfaceDetail(devInfo, ref iface, buf, reqSize, out _, IntPtr.Zero))
-                        continue;
-
-                    string path = Marshal.PtrToStringUni(IntPtr.Add(buf, 4)) ?? string.Empty;
-                    if (string.IsNullOrEmpty(path)) continue;
-
-                    if (filterVid.HasValue && !path.Contains($"vid_{filterVid.Value:x4}", StringComparison.OrdinalIgnoreCase))
-                        continue;
-
-                    IntPtr h = CreateFile(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
-                    if (h == InvalidHandle) continue;
-
-                    try
-                    {
-                        var attr = new HIDD_ATTRIBUTES { Size = Marshal.SizeOf<HIDD_ATTRIBUTES>() };
-                        if (!HidD_GetAttributes(h, ref attr)) continue;
-                        if (filterVid.HasValue && attr.VendorID != filterVid.Value) continue;
-
-                        HIDP_CAPS caps = default;
-                        if (HidD_GetPreparsedData(h, out IntPtr ppd))
-                        {
-                            HidP_GetCaps(ppd, out caps);
-                            HidD_FreePreparsedData(ppd);
-                        }
-
-                        var mfg = new StringBuilder(256);
-                        var prod = new StringBuilder(256);
-                        HidD_GetManufacturerString(h, mfg, mfg.Capacity);
-                        HidD_GetProductString(h, prod, prod.Capacity);
-
-                        results.Add(new HidDeviceDescriptor(
-                            path,
-                            attr.VendorID,
-                            attr.ProductID,
-                            attr.VersionNumber,
-                            caps.UsagePage,
-                            caps.Usage,
-                            caps.InputReportByteLength,
-                            caps.OutputReportByteLength,
-                            caps.FeatureReportByteLength,
-                            mfg.ToString().Trim(),
-                            prod.ToString().Trim()));
-                    }
-                    finally
-                    {
-                        CloseHandle(h);
-                    }
-                }
-                finally
-                {
-                    Marshal.FreeHGlobal(buf);
-                }
+                if (!filterVid.HasValue || cached.VendorId == filterVid.Value)
+                    results.Add(cached);
+                continue;
             }
-        }
-        finally
-        {
-            SetupDiDestroyDeviceInfoList(devInfo);
+
+            var opened = TryReadHidDescriptor(path);
+            if (opened != null)
+            {
+                DescriptorCacheByPath[path] = opened;
+                if (!filterVid.HasValue || opened.VendorId == filterVid.Value)
+                    results.Add(opened);
+            }
         }
 
         return results;
+    }
+
+    private static string[] GetPresentHidPaths()
+    {
+        long nowTick = Environment.TickCount64;
+        lock (EnumerateCacheLock)
+        {
+            if (_cachedPresentPaths != null && (nowTick - _cachedPresentPathsTick) < PresentPathsCoalesceMs)
+            {
+                return _cachedPresentPaths;
+            }
+        }
+
+        var paths = new List<string>(64);
+        HidD_GetHidGuid(out var hidGuid);
+        IntPtr devInfo = SetupDiGetClassDevs(ref hidGuid, null, IntPtr.Zero, DIGCF_PRESENT | DIGCF_DEVICEINTERFACE);
+        if (devInfo != InvalidHandle)
+        {
+            try
+            {
+                uint idx = 0;
+                var iface = new SP_DEVICE_INTERFACE_DATA { cbSize = Marshal.SizeOf<SP_DEVICE_INTERFACE_DATA>() };
+                while (SetupDiEnumDeviceInterfaces(devInfo, IntPtr.Zero, ref hidGuid, idx++, ref iface))
+                {
+                    SetupDiGetDeviceInterfaceDetail(devInfo, ref iface, IntPtr.Zero, 0, out uint reqSize, IntPtr.Zero);
+                    if (reqSize == 0) continue;
+
+                    IntPtr buf = Marshal.AllocHGlobal((int)reqSize);
+                    try
+                    {
+                        Marshal.WriteInt32(buf, IntPtr.Size == 8 ? 8 : 6);
+                        if (!SetupDiGetDeviceInterfaceDetail(devInfo, ref iface, buf, reqSize, out _, IntPtr.Zero))
+                            continue;
+
+                        string path = Marshal.PtrToStringUni(IntPtr.Add(buf, 4)) ?? string.Empty;
+                        if (!string.IsNullOrEmpty(path))
+                        {
+                            paths.Add(path);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(buf);
+                    }
+                }
+            }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(devInfo);
+            }
+        }
+
+        string[] snapshot = paths.ToArray();
+
+        // Evict cached descriptors for any HID interface that was physically unplugged
+        if (!DescriptorCacheByPath.IsEmpty)
+        {
+            var activeSet = new HashSet<string>(snapshot, StringComparer.OrdinalIgnoreCase);
+            foreach (string key in DescriptorCacheByPath.Keys)
+            {
+                if (!activeSet.Contains(key))
+                {
+                    DescriptorCacheByPath.TryRemove(key, out _);
+                }
+            }
+        }
+
+        lock (EnumerateCacheLock)
+        {
+            _cachedPresentPaths = snapshot;
+            _cachedPresentPathsTick = Environment.TickCount64;
+        }
+
+        return snapshot;
+    }
+
+    private static HidDeviceDescriptor? TryReadHidDescriptor(string path)
+    {
+        IntPtr h = CreateFile(path, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, IntPtr.Zero, OPEN_EXISTING, 0, IntPtr.Zero);
+        if (h == InvalidHandle) return null;
+
+        try
+        {
+            var attr = new HIDD_ATTRIBUTES { Size = Marshal.SizeOf<HIDD_ATTRIBUTES>() };
+            if (!HidD_GetAttributes(h, ref attr)) return null;
+
+            HIDP_CAPS caps = default;
+            if (HidD_GetPreparsedData(h, out IntPtr ppd))
+            {
+                HidP_GetCaps(ppd, out caps);
+                HidD_FreePreparsedData(ppd);
+            }
+
+            var mfg = new StringBuilder(256);
+            var prod = new StringBuilder(256);
+            HidD_GetManufacturerString(h, mfg, mfg.Capacity);
+            HidD_GetProductString(h, prod, prod.Capacity);
+
+            return new HidDeviceDescriptor(
+                path,
+                attr.VendorID,
+                attr.ProductID,
+                attr.VersionNumber,
+                caps.UsagePage,
+                caps.Usage,
+                caps.InputReportByteLength,
+                caps.OutputReportByteLength,
+                caps.FeatureReportByteLength,
+                mfg.ToString().Trim(),
+                prod.ToString().Trim());
+        }
+        finally
+        {
+            CloseHandle(h);
+        }
     }
 
     public static IntPtr OpenForFeature(string path) =>
@@ -281,7 +368,7 @@ public static class NativeHid
     {
         for (int i = 0; i < maxPackets; i++)
         {
-            if (ReadOverlapped(handle, length, 10) == null) break;
+            if (ReadOverlapped(handle, length, timeoutMs: 0) == null) break;
         }
     }
 

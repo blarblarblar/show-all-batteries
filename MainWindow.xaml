@@ -6,7 +6,6 @@
         xmlns:controls="clr-namespace:ShowAllBatteries.Controls"
         mc:Ignorable="po"
         Title="Show All Batteries"
-        Icon="pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.ico"
         Width="1220"
         Height="840"
         MinWidth="680"
@@ -25,9 +24,6 @@
             <WrapPanel Orientation="Horizontal"
                        HorizontalAlignment="Center" />
         </ItemsPanelTemplate>
-        <DataTemplate x:Key="DeviceCardDataTemplate">
-            <controls:DeviceCardControl DeviceClicked="DeviceCard_Clicked" />
-        </DataTemplate>
     </Window.Resources>
 
     <WindowChrome.WindowChrome>
@@ -98,7 +94,7 @@
                         </Viewbox>
                     </Button>
 
-                    <Image Source="pack://application:,,,/ShowAllBatteries;component/Assets/app_icon.png"
+                    <Image x:Name="TitleBarAppIconImage"
                            Width="20" Height="20"
                            Margin="0,0,9,0"
                            VerticalAlignment="Center"
@@ -241,13 +237,8 @@
                                       Grid.Row="2"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
-                            <ItemsControl x:Name="NavDevicesItemsControl">
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate>
-                                        <controls:NavDeviceItemControl NavDeviceClicked="NavDeviceItem_Clicked" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
+                            <controls:NavDeviceItemsControl x:Name="NavDevicesItemsControl"
+                                                            controls:NavDeviceItemControl.NavDeviceClicked="NavDeviceItem_Clicked" />
                         </ScrollViewer>
                     </Grid>
 
@@ -471,10 +462,10 @@
                                         <StackPanel x:Name="DeviceSectionsPanel"
                                                     VerticalAlignment="Center">
                                             <!-- Active Connected & Charging Devices -->
-                                            <ItemsControl x:Name="DevicesItemsControl"
-                                                          HorizontalAlignment="Center"
-                                                          ItemsPanel="{StaticResource DeviceCardWrapPanelTemplate}"
-                                                          ItemTemplate="{StaticResource DeviceCardDataTemplate}" />
+                                            <controls:DeviceCardItemsControl x:Name="DevicesItemsControl"
+                                                                             HorizontalAlignment="Center"
+                                                                             ItemsPanel="{StaticResource DeviceCardWrapPanelTemplate}"
+                                                                             controls:DeviceCardControl.DeviceClicked="DeviceCard_Clicked" />
 
                                             <!-- Visually Separated Recently Inactive Devices Section -->
                                             <StackPanel x:Name="RecentlyInactiveSection"
@@ -518,10 +509,10 @@
                                                             VerticalAlignment="Center" />
                                                 </Grid>
 
-                                                <ItemsControl x:Name="InactiveDevicesItemsControl"
-                                                              HorizontalAlignment="Center"
-                                                              ItemsPanel="{StaticResource DeviceCardWrapPanelTemplate}"
-                                                              ItemTemplate="{StaticResource DeviceCardDataTemplate}" />
+                                                <controls:DeviceCardItemsControl x:Name="InactiveDevicesItemsControl"
+                                                                                 HorizontalAlignment="Center"
+                                                                                 ItemsPanel="{StaticResource DeviceCardWrapPanelTemplate}"
+                                                                                 controls:DeviceCardControl.DeviceClicked="DeviceCard_Clicked" />
                                             </StackPanel>
                                         </StackPanel>
 

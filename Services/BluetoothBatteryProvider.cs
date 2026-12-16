@@ -82,6 +82,7 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
         public int? CaseBatteryPercent { get; set; }
         public bool IsCaseCharging { get; set; }
         public short Rssi { get; set; }
+        public byte[]? RawFrame { get; set; }
         public string RawHex { get; set; } = string.Empty;
         public DateTime LastSeenUtc { get; set; }
     }
@@ -115,10 +116,17 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
             string subStr = b.LeftBatteryPercent.HasValue || b.RightBatteryPercent.HasValue || b.CaseBatteryPercent.HasValue
                 ? $" [L={b.LeftBatteryPercent?.ToString() ?? "--"}%{(b.IsLeftCharging ? "⚡" : "")} R={b.RightBatteryPercent?.ToString() ?? "--"}%{(b.IsRightCharging ? "⚡" : "")} Case={b.CaseBatteryPercent?.ToString() ?? "--"}%{(b.IsCaseCharging ? "⚡" : "")}]"
                 : string.Empty;
-            return $"Model=0x{b.ModelId:X4} Color={colorStr} Bat={b.BatteryPercent}%{subStr} Chg={b.IsCharging} RSSI={b.Rssi} Raw={b.RawHex}";
+            string hex = !string.IsNullOrEmpty(b.RawHex)
+                ? b.RawHex
+                : (b.RawFrame is { Length: > 0 } rf ? BitConverter.ToString(rf, 0, Math.Min(27, rf.Length)) : string.Empty);
+            return $"Model=0x{b.ModelId:X4} Color={colorStr} Bat={b.BatteryPercent}%{subStr} Chg={b.IsCharging} RSSI={b.Rssi} Raw={hex}";
         }).ToList();
 
     private static readonly TimeSpan PassiveBeaconNotifyCooldown = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan BleAdvertisementSamplingInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan PnpMetadataRefreshInterval = TimeSpan.FromSeconds(25);
+    // Apple Continuity Proximity Pairing header (type 0x07, length 0x19 = 25 bytes; 4 + 27 = 31-byte full BLE Legacy Adv PDU)
+    private static readonly byte[] ProximityPairingPrefix = { 0x07, 0x19 };
 
     /// <summary>
     /// Fired when a passive Apple Continuity BLE advertisement reports a brand-new audio model
@@ -136,6 +144,10 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
     private readonly ConcurrentDictionary<ushort, AirPodsBeaconState> _airPodsBeacons = new();
     private readonly ConcurrentDictionary<string, int> _lastKnownBattery = new();
     private readonly ConcurrentDictionary<string, CachedBleHealth> _lastKnownBleHealth = new();
+    private readonly object _pnpCacheLock = new();
+    private Dictionary<string, PnpBluetoothMetadata>? _cachedPnpMetadata;
+    private DateTime _cachedPnpMetadataUtc = DateTime.MinValue;
+    private HashSet<string> _lastConnectedPairedIds = new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     public BluetoothBatteryProvider()
@@ -153,7 +165,49 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
 
     public ProviderIoSnapshot GetIoTelemetrySnapshot() => _policy.GetSnapshot();
 
-    public void NotifyWakeOrHotPlug(DateTime utcNow) => _policy.ResetBackoffs(utcNow);
+    public void NotifyWakeOrHotPlug(DateTime utcNow)
+    {
+        InvalidatePnpMetadataCache();
+        _policy.ResetBackoffs(utcNow);
+    }
+
+    public void NotifySystemSuspend()
+    {
+        lock (_watcherLock)
+        {
+            if (_bleWatcher != null)
+            {
+                try { _bleWatcher.Stop(); } catch { }
+            }
+        }
+    }
+
+    public void NotifySystemResume(DateTime utcNow)
+    {
+        InvalidatePnpMetadataCache();
+        _policy.ResetBackoffs(utcNow);
+        lock (_watcherLock)
+        {
+            if (_disposed || _bleWatcher == null) return;
+            try
+            {
+                if (_bleWatcher.Status is BluetoothLEAdvertisementWatcherStatus.Stopped or BluetoothLEAdvertisementWatcherStatus.Aborted)
+                {
+                    _bleWatcher.Start();
+                }
+            }
+            catch { }
+        }
+    }
+
+    private void InvalidatePnpMetadataCache()
+    {
+        lock (_pnpCacheLock)
+        {
+            _cachedPnpMetadata = null;
+            _cachedPnpMetadataUtc = DateTime.MinValue;
+        }
+    }
 
     private void EnsureAppleBleWatcherStarted()
     {
@@ -175,7 +229,17 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
                 ScanningMode = BluetoothLEScanningMode.Passive
             };
 
-            var appleFilter = new BluetoothLEManufacturerData { CompanyId = AppleCompanyId };
+            // Coalesce high-frequency (~10 Hz) BLE bursts per address in the OS Bluetooth service before crossing WinRT ABI
+            watcher.SignalStrengthFilter.SamplingInterval = BleAdvertisementSamplingInterval;
+
+            // Filter in-kernel strictly to Apple Continuity Proximity Pairing (0x004C + [0x07, 0x19]) so nearby
+            // iPhone/Mac/AirTag Nearby Action (0x0F), AirPlay (0x09), Nearby Info (0x10), and Find My (0x12) packets
+            // never wake managed worker threads or allocate WinRT marshaling wrappers.
+            var appleFilter = new BluetoothLEManufacturerData
+            {
+                CompanyId = AppleCompanyId,
+                Data = ProximityPairingPrefix.AsBuffer()
+            };
             watcher.AdvertisementFilter.Advertisement.ManufacturerData.Add(appleFilter);
             watcher.Received += OnBleAdvertisementReceived;
             watcher.Start();
@@ -191,10 +255,16 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
     {
         try
         {
-            foreach (var mfg in args.Advertisement.ManufacturerData)
+            var mfgList = args.Advertisement.ManufacturerData;
+            int mfgCount = mfgList.Count;
+            for (int i = 0; i < mfgCount; i++)
             {
+                var mfg = mfgList[i];
                 if (mfg.CompanyId != AppleCompanyId) continue;
-                byte[] rawPayload = mfg.Data.ToArray();
+                var buffer = mfg.Data;
+                if (buffer == null || buffer.Length < 27) continue;
+
+                byte[] rawPayload = buffer.ToArray();
 
                 // Walk Apple Continuity TLV sub-messages (each is [type][length][value...]) so concatenated
                 // frames (e.g. Nearby Info 0x10 + Proximity Pairing 0x07 0x19) are parsed cleanly without
@@ -208,9 +278,8 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
 
                 var parsed = ParseAppleAudioPayloadFull(data, modelId);
 
-                // Prefer closest beacon if multiple nearby Apple headphones exist
-                string rawHex = BitConverter.ToString(data, 0, Math.Min(27, data.Length));
-                if (RecordAppleBeaconFrame(modelId, parsed, args.RawSignalStrengthInDBm, rawHex, _utcNow()))
+                // Prefer closest beacon if multiple nearby Apple headphones exist (zero hex-string allocation in steady state)
+                if (RecordAppleBeaconFrame(modelId, parsed, args.RawSignalStrengthInDBm, rawHex: null, _utcNow(), rawFrame: data))
                 {
                     PassiveBeaconStateChanged?.Invoke();
                 }
@@ -226,8 +295,9 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
         ushort modelId,
         ParsedAppleAudioPayload parsed,
         short rssi,
-        string rawHex,
-        DateTime nowUtc)
+        string? rawHex,
+        DateTime nowUtc,
+        byte[]? rawFrame = null)
     {
         bool stateChanged = false;
 
@@ -249,7 +319,8 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
                     CaseBatteryPercent = parsed.CaseBatteryPercent,
                     IsCaseCharging = parsed.IsCaseCharging,
                     Rssi = rssi,
-                    RawHex = rawHex,
+                    RawFrame = rawFrame,
+                    RawHex = rawHex ?? string.Empty,
                     LastSeenUtc = nowUtc
                 };
             },
@@ -280,7 +351,15 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
                     if (parsed.CaseBatteryPercent.HasValue) existing.CaseBatteryPercent = parsed.CaseBatteryPercent;
                     existing.IsCaseCharging = parsed.IsCaseCharging;
                     existing.Rssi = rssi;
-                    existing.RawHex = rawHex;
+                    if (rawFrame != null)
+                    {
+                        existing.RawFrame = rawFrame;
+                        if (stateChanged) existing.RawHex = string.Empty;
+                    }
+                    if (!string.IsNullOrEmpty(rawHex))
+                    {
+                        existing.RawHex = rawHex;
+                    }
                     existing.LastSeenUtc = nowUtc;
                 }
                 return existing;
@@ -305,17 +384,54 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
         var results = new List<DeviceInfo>();
         DateTime nowUtc = _utcNow();
         var activeConnectedBleLifecycles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var pnpMeta = await ReadPnpBluetoothMetadataAsync(cancellationToken);
         _policy.RecordPassiveRead();
 
-        // 1. Paired Bluetooth Classic devices (AirPods Max, Bluetooth headsets, controllers, etc.)
+        // Enumerate paired Bluetooth Classic & LE endpoints first (small fast lists), then refresh the heavier
+        // BTH* PnP device-node metadata map at <= 25s cadence OR immediately when any paired device connects/disconnects.
+        DeviceInformationCollection? classicDevices = null;
+        DeviceInformationCollection? bleDevices = null;
+        var currentConnectedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
         try
         {
             string classicSelector = BluetoothDevice.GetDeviceSelectorFromPairingState(true);
             var classicProps = new[] { PnpContainerIdKey, PnpConnectedKey };
-            var classicDevices = await DeviceInformation.FindAllAsync(classicSelector, classicProps);
-
+            classicDevices = await DeviceInformation.FindAllAsync(classicSelector, classicProps);
             foreach (var di in classicDevices)
+            {
+                if (di.Properties.TryGetValue(PnpConnectedKey, out var cObj) && cObj is true)
+                    currentConnectedIds.Add(di.Id);
+            }
+        }
+        catch
+        {
+            // Ignore Bluetooth Classic enumeration failure
+        }
+
+        try
+        {
+            string bleSelector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
+            var bleProps = new[] { PnpContainerIdKey, PnpConnectedKey };
+            bleDevices = await DeviceInformation.FindAllAsync(bleSelector, bleProps);
+            foreach (var di in bleDevices)
+            {
+                if (di.Properties.TryGetValue(PnpConnectedKey, out var cObj) && cObj is true)
+                    currentConnectedIds.Add(di.Id);
+            }
+        }
+        catch
+        {
+            // Ignore BLE enumeration failure
+        }
+
+        var pnpMeta = await GetOrRefreshPnpBluetoothMetadataAsync(currentConnectedIds, nowUtc, cancellationToken);
+
+        // 1. Paired Bluetooth Classic devices (AirPods Max, Bluetooth headsets, controllers, etc.)
+        if (classicDevices != null)
+        {
+            try
+            {
+                foreach (var di in classicDevices)
             {
                 if (cancellationToken.IsCancellationRequested) break;
                 if (string.IsNullOrWhiteSpace(di.Name)) continue;
@@ -427,20 +543,19 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
                     LastUpdated = DateTime.UtcNow
                 });
             }
-        }
-        catch
-        {
-            // Ignore Bluetooth Classic enumeration failure
+            }
+            catch
+            {
+                // Ignore Bluetooth Classic processing failure
+            }
         }
 
         // 2. Paired Bluetooth LE devices (BLE mice, keyboards, headphones - including Logitech MX Master over BT & Keychron over BT!)
-        try
+        if (bleDevices != null)
         {
-            string bleSelector = BluetoothLEDevice.GetDeviceSelectorFromPairingState(true);
-            var bleProps = new[] { PnpContainerIdKey, PnpConnectedKey };
-            var bleDevices = await DeviceInformation.FindAllAsync(bleSelector, bleProps);
-
-            foreach (var di in bleDevices)
+            try
+            {
+                foreach (var di in bleDevices)
             {
                 if (cancellationToken.IsCancellationRequested) break;
                 if (string.IsNullOrWhiteSpace(di.Name)) continue;
@@ -529,14 +644,45 @@ public sealed class BluetoothBatteryProvider : IDeviceProvider, IHardwareTelemet
                     LastUpdated = DateTime.UtcNow
                 });
             }
-            _policy.EvictMissingLifecycles(activeConnectedBleLifecycles);
-        }
-        catch
-        {
-            // Ignore BLE enumeration failure
+                _policy.EvictMissingLifecycles(activeConnectedBleLifecycles);
+            }
+            catch
+            {
+                // Ignore BLE processing failure
+            }
         }
 
         return results;
+    }
+
+    private async Task<Dictionary<string, PnpBluetoothMetadata>> GetOrRefreshPnpBluetoothMetadataAsync(
+        HashSet<string> currentConnectedIds,
+        DateTime nowUtc,
+        CancellationToken cancellationToken)
+    {
+        Dictionary<string, PnpBluetoothMetadata>? cached = null;
+        lock (_pnpCacheLock)
+        {
+            bool connectionSetUnchanged = _lastConnectedPairedIds.SetEquals(currentConnectedIds);
+            if (_cachedPnpMetadata != null
+                && connectionSetUnchanged
+                && (nowUtc - _cachedPnpMetadataUtc) < PnpMetadataRefreshInterval)
+            {
+                cached = _cachedPnpMetadata;
+            }
+        }
+
+        if (cached != null)
+            return cached;
+
+        var fresh = await ReadPnpBluetoothMetadataAsync(cancellationToken);
+        lock (_pnpCacheLock)
+        {
+            _cachedPnpMetadata = fresh;
+            _cachedPnpMetadataUtc = nowUtc;
+            _lastConnectedPairedIds = currentConnectedIds;
+        }
+        return fresh;
     }
 
     internal async Task<int?> ResolveBleGattBatteryAsync(

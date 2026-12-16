@@ -154,6 +154,7 @@ public partial class InlineBatteryStripWindow : Window
 
     private IntPtr _foregroundEventHook;
     private WinEventDelegate? _foregroundEventProc;
+    private int _fullscreenEvalQueued;
 
     public int RenderedDeviceCount => _renderedDeviceCount;
     public bool IsHiddenByFullscreen => _isHiddenByFullscreen;
@@ -565,10 +566,20 @@ public partial class InlineBatteryStripWindow : Window
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_isDetached || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+        if (_isDetached || (!_autoHideInFullscreen && !_isHiddenByFullscreen))
+            return;
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
             return;
 
-        Dispatcher.BeginInvoke(EvaluateFullscreenVisibility);
+        // Coalesce bursts of EVENT_SYSTEM_FOREGROUND notifications during window switches into a single check
+        if (Interlocked.Exchange(ref _fullscreenEvalQueued, 1) != 0)
+            return;
+
+        Dispatcher.BeginInvoke(() =>
+        {
+            Interlocked.Exchange(ref _fullscreenEvalQueued, 0);
+            EvaluateFullscreenVisibility();
+        });
     }
 
     private void ApplyChromePalette()

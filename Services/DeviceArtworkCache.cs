@@ -114,7 +114,7 @@ public static class DeviceArtworkCache
             if (decodedPtr == IntPtr.Zero || width <= 0 || height <= 0)
                 return null;
 
-            BitmapSource bmp;
+            BitmapSource fullBmp;
             try
             {
                 int stride = width * 4;
@@ -122,12 +122,23 @@ public static class DeviceArtworkCache
                 byte[] bgra = new byte[byteLen];
                 Marshal.Copy(decodedPtr, bgra, 0, byteLen);
 
-                bmp = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, stride);
-                bmp.Freeze();
+                fullBmp = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, bgra, stride);
+                fullBmp.Freeze();
             }
             finally
             {
                 WebPFree(decodedPtr);
+            }
+
+            // Downscale in-memory UI bitmap to 240 px height (matching TryLoadColorBitmap DecodePixelHeight = 240)
+            // so 700x1024 raw BGRA textures (~2.9 MB each) never bloat ColorCache or D3D9 GPU staging memory.
+            BitmapSource displayBmp = fullBmp;
+            if (height > 240)
+            {
+                double scale = 240.0 / height;
+                var scaled = new TransformedBitmap(fullBmp, new ScaleTransform(scale, scale));
+                scaled.Freeze();
+                displayBmp = scaled;
             }
 
             // Persist the PNG cache asynchronously on a background thread so UI layout never blocks on PNG encoding
@@ -138,7 +149,7 @@ public static class DeviceArtworkCache
                     Directory.CreateDirectory(CacheDirectory);
                     if (!File.Exists(pngPath) || new FileInfo(pngPath).Length == 0)
                     {
-                        SaveBitmapAsPngAtomic(bmp, pngPath);
+                        SaveBitmapAsPngAtomic(fullBmp, pngPath);
                     }
                     ResolvedFileCache[cacheKey] = pngPath;
                 }
@@ -148,7 +159,7 @@ public static class DeviceArtworkCache
                 }
             });
 
-            return bmp;
+            return displayBmp;
         }
         catch
         {

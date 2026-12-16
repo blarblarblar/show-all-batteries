@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using ShowAllBatteries.Models;
 
@@ -32,8 +33,41 @@ public sealed class WindowsCompanionNotificationBackend : ICompanionNotification
         @"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
     };
 
-    private HashSet<string>? _cachedUninstallDisplayNames;
-    private DateTime _uninstallCacheTimeUtc = DateTime.MinValue;
+    private static readonly object CacheLock = new();
+    private static HashSet<string>? _cachedUninstallDisplayNames;
+    private static DateTime _uninstallCacheTimeUtc = DateTime.MinValue;
+    private static HashSet<string>? _cachedProcessNames;
+    private static DateTime _processCacheTimeUtc = DateTime.MinValue;
+
+    private const uint TH32CS_SNAPPROCESS = 0x00000002;
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct PROCESSENTRY32W
+    {
+        public uint dwSize;
+        public uint cntUsage;
+        public uint th32ProcessID;
+        public IntPtr th32DefaultHeapID;
+        public uint th32ModuleID;
+        public uint cntThreads;
+        public uint th32ParentProcessID;
+        public int pcPriClassBase;
+        public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)]
+        public string szExeFile;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern IntPtr CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32FirstW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool Process32NextW(IntPtr hSnapshot, ref PROCESSENTRY32W lppe);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool CloseHandle(IntPtr hObject);
 
     public IReadOnlyList<string> GetExistingNotificationAppIds()
     {
@@ -166,24 +200,21 @@ public sealed class WindowsCompanionNotificationBackend : ICompanionNotification
         {
             try
             {
-                var tokens = processNameTokens.ToList();
+                var tokens = processNameTokens as IReadOnlyList<string> ?? processNameTokens.ToList();
                 if (tokens.Count > 0)
                 {
-                    foreach (var p in Process.GetProcesses())
+                    var runningNames = GetRunningProcessNames();
+                    foreach (string pname in runningNames)
                     {
-                        try
+                        for (int i = 0; i < tokens.Count; i++)
                         {
-                            string pname = p.ProcessName;
-                            if (tokens.Any(t => pname.Contains(t, StringComparison.OrdinalIgnoreCase)))
+                            if (pname.Contains(tokens[i], StringComparison.OrdinalIgnoreCase))
                             {
                                 found = true;
                                 break;
                             }
                         }
-                        finally
-                        {
-                            p.Dispose();
-                        }
+                        if (found) break;
                     }
                 }
             }
@@ -196,19 +227,70 @@ public sealed class WindowsCompanionNotificationBackend : ICompanionNotification
         return found;
     }
 
-    private HashSet<string> GetUninstallDisplayNames()
+    private static HashSet<string> GetRunningProcessNames()
     {
-        if (_cachedUninstallDisplayNames != null && (DateTime.UtcNow - _uninstallCacheTimeUtc) < TimeSpan.FromMinutes(2))
+        DateTime nowUtc = DateTime.UtcNow;
+        lock (CacheLock)
         {
-            return _cachedUninstallDisplayNames;
+            if (_cachedProcessNames != null && (nowUtc - _processCacheTimeUtc) < TimeSpan.FromSeconds(30))
+            {
+                return _cachedProcessNames;
+            }
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        IntPtr snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snap != IntPtr.Zero && snap != new IntPtr(-1))
+        {
+            try
+            {
+                var entry = new PROCESSENTRY32W { dwSize = (uint)Marshal.SizeOf<PROCESSENTRY32W>() };
+                if (Process32FirstW(snap, ref entry))
+                {
+                    do
+                    {
+                        if (!string.IsNullOrEmpty(entry.szExeFile))
+                        {
+                            names.Add(Path.GetFileNameWithoutExtension(entry.szExeFile));
+                        }
+                    }
+                    while (Process32NextW(snap, ref entry));
+                }
+            }
+            finally
+            {
+                CloseHandle(snap);
+            }
+        }
+
+        lock (CacheLock)
+        {
+            _cachedProcessNames = names;
+            _processCacheTimeUtc = nowUtc;
+            return names;
+        }
+    }
+
+    private static HashSet<string> GetUninstallDisplayNames()
+    {
+        DateTime nowUtc = DateTime.UtcNow;
+        lock (CacheLock)
+        {
+            if (_cachedUninstallDisplayNames != null && (nowUtc - _uninstallCacheTimeUtc) < TimeSpan.FromMinutes(2))
+            {
+                return _cachedUninstallDisplayNames;
+            }
         }
 
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         CollectUninstallNames(Registry.LocalMachine, names);
         CollectUninstallNames(Registry.CurrentUser, names);
-        _cachedUninstallDisplayNames = names;
-        _uninstallCacheTimeUtc = DateTime.UtcNow;
-        return names;
+        lock (CacheLock)
+        {
+            _cachedUninstallDisplayNames = names;
+            _uninstallCacheTimeUtc = nowUtc;
+            return names;
+        }
     }
 
     private static void CollectUninstallNames(RegistryKey hive, HashSet<string> names)

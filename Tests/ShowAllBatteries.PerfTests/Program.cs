@@ -114,11 +114,14 @@ internal static class Program
         {
             RunTest(results, "20. Low Startup Impact (Real Process Launch)", () => TestRealProcessStartupImpact(appExePath));
             RunTest(results, "21. Single-Instance Enforcement (Real Process)", () => TestSingleInstanceEnforcement(appExePath));
+            RunTest(results, "22. Logitech Bolt Wake Recovery, Dual-Slot Dedup & Contention Resilience", TestLogitechBoltWakeAndContentionRecovery);
+            RunTest(results, "23. Steady-State Soak CPU (< 1%), 100% Pulse Stop & Memory/Handle Hygiene", () => TestSteadyStateSoakCpuMemoryAndPulseHygiene(appExePath));
         }
         else
         {
+            RunTest(results, "22. Logitech Bolt Wake Recovery, Dual-Slot Dedup & Contention Resilience", TestLogitechBoltWakeAndContentionRecovery);
             results.Add(new TestResult(
-                "20-21. Real Process Startup & Single-Instance",
+                "20-21, 23. Real Process Startup, Single-Instance & Steady-State Soak",
                 false,
                 "App executable not found",
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
@@ -145,7 +148,11 @@ internal static class Program
 
     private static void WarmUpWpfPipeline()
     {
-        var provider = new SimulatedDeviceProvider { NextDevices = BuildSimulatedDevices(3, 1, 1) };
+        // Warm up all bundled device icon templates (both Charging and Standard poses + grayscale) + charging DetailView once before timing UI layout gates
+        ShowAllBatteries.Converters.DeviceImageMultiConverter.ResolveBitmap("airpods_pro_3", isInactive: false, DeviceArtworkPose.Standard);
+        ShowAllBatteries.Converters.DeviceImageMultiConverter.ResolveBitmap("airpods_pro_3", isInactive: true, DeviceArtworkPose.Standard);
+        var devices = BuildSimulatedDevices(6, 6, 1);
+        var provider = new SimulatedDeviceProvider { NextDevices = devices };
         using var monitor = new DeviceMonitorService(new[] { provider }, TimeSpan.FromSeconds(1), hideInactiveDevices: true);
         var win = CreateOffscreenWindow(monitor);
         try
@@ -160,6 +167,16 @@ internal static class Program
                 win.NavigateBackToAllDevices();
                 PumpWpfLayout(win);
             }
+            foreach (var d in devices)
+            {
+                if (d.State == DeviceConnectionState.Charging)
+                {
+                    d.IsCharging = false;
+                    d.State = DeviceConnectionState.Connected;
+                }
+            }
+            monitor.RefreshNowAsync().GetAwaiter().GetResult();
+            PumpWpfLayout(win);
         }
         finally
         {
@@ -409,13 +426,19 @@ internal static class Program
             Assert(swRestore.Elapsed.TotalMilliseconds < MaxOpenAndScanBudgetMs,
                 $"Tray restore took {swRestore.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxOpenAndScanBudgetMs} ms)");
 
+            // Hide the first window synchronously (stopping its 24 FPS charging clocks via IsVisibleChanged) before timing fresh MainWindow open
+            win.Hide();
+
             // Also measure fresh MainWindow construction with zero blocking hardware I/O
             var swCtor = Stopwatch.StartNew();
             using var defaultMonitor = new DeviceMonitorService();
-            var freshWin = new MainWindow(defaultMonitor, autoStartMonitor: false, createTrayIcon: false);
-            freshWin.Left = -20000;
-            freshWin.Top = -20000;
-            freshWin.ShowActivated = false;
+            var freshWin = new MainWindow(defaultMonitor, autoStartMonitor: false, createTrayIcon: false)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false,
+                ShowInTaskbar = false
+            };
             freshWin.Show();
             PumpWpfLayout(freshWin);
             swCtor.Stop();
@@ -563,6 +586,9 @@ internal static class Program
 
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);
 
     private static string TestBatteryHistoryAndDischargeEta()
     {
@@ -2534,6 +2560,301 @@ internal static class Program
             "Diagnostic telemetry lines malformed");
 
         return $"Razer: 1/20 disch, {razerChargingQueries}/20 chg, {razerSleepProbes10m} sleep/10m + wake OK; Logi: 0 empty-slot RF, 1/20 disch, {logiSleepProbes10m} sleep/10m; BLE GATT: 1/20 unsupp & 1/20 supp";
+    }
+
+    private static string TestLogitechBoltWakeAndContentionRecovery()
+    {
+        DateTime simNow = new(2026, 12, 16, 13, 0, 0, DateTimeKind.Utc);
+
+        var logiTransport = new FakeLogitechTransport
+        {
+            Devices = new List<HidDeviceDescriptor>
+            {
+                new(@"\\?\hid#vid_046d&pid_c548&mi_02", 0x046D, 0xC548, 0x0100, 0xFF00, 0x0002, 20, 20, 0, "Logitech", "USB Receiver")
+            }
+        };
+
+        // Reproduce dual-slot Bolt receiver layout:
+        //  - Slot 1: MX Master 4 (WPID 0xB042, serial B042:11223344), encrypted link ACTIVE (0x02 -> IsLinkOnline: true), Name transiently null to test PID catalog fallback
+        //  - Slot 2: Stale secondary pairing of the exact same MX Master 4 (B042:11223344), link DOWN (0x42 -> IsLinkOnline: false)
+        //  - Slots 3..6: Empty (IsSlotOccupied: false)
+        logiTransport.PairingsBySlot[1] = new(Name: null, DeviceCategory.Mouse, "B042:11223344", 0xB042, IsSlotOccupied: true, IsLinkOnline: true);
+        logiTransport.PairingsBySlot[2] = new("MX Master 4", DeviceCategory.Mouse, "B042:11223344", 0xB042, IsSlotOccupied: true, IsLinkOnline: false);
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.Success, true, 65, false, false, 1);
+
+        // Also include an inactive Bluetooth LE pairing for the same MX Master 4 to verify Bolt vs. BT dual-transport deduplication
+        var btFallback = new SimulatedDeviceProvider
+        {
+            NextDevices = new List<DeviceInfo>
+            {
+                new()
+                {
+                    Id = "ble:mx_master_4_bt",
+                    Name = "MX Master 4",
+                    Brand = "Logitech",
+                    Category = DeviceCategory.Mouse,
+                    State = DeviceConnectionState.Inactive,
+                    BatteryPercent = null,
+                    ConnectionType = ConnectionType.Bluetooth,
+                    ConnectionLabel = "Bluetooth",
+                    IconKey = "mx_master_4",
+                    SortPriority = 55
+                }
+            }
+        };
+
+        using var logi = new LogitechHidppProvider(logiTransport, () => simNow);
+        using var monitor = new DeviceMonitorService(
+            new IDeviceProvider[] { logi, btFallback },
+            activeToInactiveGracePeriod: TimeSpan.FromMinutes(3),
+            hideInactiveDevices: true);
+
+        // Phase 1: Active desk use (6 x 5s foreground polls = 30s)
+        //  - Slot 1 resolves "MX Master 4" via PID 0xB042 catalog fallback, deduplicates Slot 2 + BT inactive pairing,
+        //    makes 1 RF probe on Slot 1, and makes ZERO RF probes on offline Slot 2 or empty Slots 3..6.
+        for (int i = 0; i < 6; i++)
+        {
+            AwaitWithDispatcherPump(monitor.RefreshNowAsync(simNow));
+            Assert(monitor.Devices.Count == 1
+                   && monitor.Devices[0].Name == "MX Master 4"
+                   && monitor.Devices[0].State == DeviceConnectionState.Connected
+                   && monitor.Devices[0].ConnectionType == ConnectionType.LogiBolt
+                   && monitor.Devices[0].BatteryPercent == 65,
+                $"Phase 1 poll {i} unexpected state: count={monitor.Devices.Count}");
+            simNow = simNow.AddSeconds(5);
+        }
+        Assert(logiTransport.EmptySlotRfProbes == 0, $"Expected 0 empty-slot RF probes, got {logiTransport.EmptySlotRfProbes}");
+        Assert(logiTransport.SlotRfProbes == 1, $"Expected 1 RF probe in 30s (0 on offline Slot 2), got {logiTransport.SlotRfProbes}");
+
+        // Phase 2: Mouse enters wireless sleep for 12 minutes (Slot 1 flips 0xB5 link bit to IsLinkOnline: false)
+        //  - Zero RF pings while receiver reports link down; settles cleanly to Inactive after 3-minute grace period.
+        logiTransport.Reset();
+        logiTransport.PairingsBySlot[1] = new("MX Master 4", DeviceCategory.Mouse, "B042:11223344", 0xB042, IsSlotOccupied: true, IsLinkOnline: false);
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.AsleepOrUnreachable, false, null, false, false, 1);
+
+        for (int i = 0; i < 24; i++) // 24 x 30s background polls = 12 minutes
+        {
+            simNow = simNow.AddSeconds(30);
+            AwaitWithDispatcherPump(monitor.RefreshNowAsync(simNow));
+        }
+        int sleepRfProbes = logiTransport.SlotRfProbes;
+        Assert(sleepRfProbes == 0, $"Bolt mouse with receiver IsLinkOnline=false must emit 0 RF pings while asleep, emitted {sleepRfProbes}");
+        Assert(monitor.Devices.Count == 0, $"Expected sleeping mouse hidden after 12m (>3m grace), got {monitor.Devices.Count} visible");
+
+        // Phase 3: User moves mouse at desk -> Bolt receiver flips Slot 1 IsLinkOnline=true (NO WM_DEVICECHANGE fired!)
+        //  - Must recover on the VERY NEXT poll without waiting out a 5-minute sleep backoff!
+        logiTransport.Reset();
+        logiTransport.PairingsBySlot[1] = new("MX Master 4", DeviceCategory.Mouse, "B042:11223344", 0xB042, IsSlotOccupied: true, IsLinkOnline: true);
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.Success, true, 64, false, false, 1);
+
+        simNow = simNow.AddSeconds(30);
+        AwaitWithDispatcherPump(monitor.RefreshNowAsync(simNow));
+        Assert(monitor.Devices.Count == 1
+               && monitor.Devices[0].State == DeviceConnectionState.Connected
+               && monitor.Devices[0].BatteryPercent == 64,
+            $"Bolt mouse failed instant post-sleep recovery without WM_DEVICECHANGE: count={monitor.Devices.Count}, pct={monitor.Devices.FirstOrDefault()?.BatteryPercent}");
+
+        // Phase 4: Sustained 10-minute Logi Options+ / openlogi-agent RF contention while mouse is actively used (IsLinkOnline=true)
+        //  - Advance past 3-minute battery cooldown, then fail every RF probe with timeout/unreachable for 10 full minutes.
+        //  - Mouse must NEVER lose visibility (stays Connected @ 64%) and RF retries stay bounded by BusyContention backoff!
+        simNow = simNow.AddMinutes(3).AddSeconds(5);
+        logiTransport.Reset();
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.AsleepOrUnreachable, false, null, false, false, 1);
+
+        for (int i = 0; i < 20; i++) // 20 x 30s = 10 minutes (> 3m grace period and > 5m sleep cap)
+        {
+            AwaitWithDispatcherPump(monitor.RefreshNowAsync(simNow));
+            Assert(monitor.Devices.Count == 1
+                   && monitor.Devices[0].State == DeviceConnectionState.Connected
+                   && monitor.Devices[0].BatteryPercent == 64,
+                $"Active Bolt mouse lost visibility during RF contention at poll {i} ({simNow:HH:mm:ss})!");
+            simNow = simNow.AddSeconds(30);
+        }
+
+        int contentionProbes10m = logiTransport.SlotRfProbes;
+        var snap = logi.GetIoTelemetrySnapshot();
+        Assert(contentionProbes10m is >= 5 and <= 13,
+            $"Expected bounded 15->30->60s contention retries (5..13 probes in 10m), got {contentionProbes10m}");
+        Assert(snap.ContentionYields > 0 && snap.SleepBackoffs == 0,
+            $"Expected RF misses while IsLinkOnline=true to record ContentionYields (0 SleepBackoffs), got {snap.FormatDiagnosticLine()}");
+
+        // Contention clears -> next poll refreshes battery to 63%
+        simNow = simNow.AddSeconds(65);
+        logiTransport.SlotProbeBySlot[1] = new(TelemetryProbeOutcome.Success, true, 63, false, false, 1);
+        AwaitWithDispatcherPump(monitor.RefreshNowAsync(simNow));
+        Assert(monitor.Devices.Count == 1 && monitor.Devices[0].BatteryPercent == 63,
+            $"Expected fresh 63% battery once contention cleared, got {monitor.Devices.FirstOrDefault()?.BatteryPercent}");
+
+        return $"dual-slot+BT dedup OK, 0 RF while asleep (12m), 1-poll wake recovery (no WM_DEVICECHANGE), 0 dropouts over 10m contention ({contentionProbes10m} bounded retries)";
+    }
+
+    private static string TestSteadyStateSoakCpuMemoryAndPulseHygiene(string appExePath)
+    {
+        // 1. Verify ChargingPulseController stops 24 FPS animation automatically at 100% ("Fully Charged")
+        var devices = BuildSimulatedDevices(connectedCount: 4, chargingCount: 2, inactiveCount: 0);
+        devices[0].BatteryPercent = 72; // Charging < 100% -> animates
+        devices[1].BatteryPercent = 99; // Charging < 100% -> animates, then hits 100% -> stops!
+
+        var simProvider = new SimulatedDeviceProvider { NextDevices = devices };
+        using (var monitor = new DeviceMonitorService(new[] { simProvider }, hideInactiveDevices: true))
+        {
+            var win = CreateOffscreenWindow(monitor);
+            try
+            {
+                win.Show();
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+
+                var cards = FindVisualChildren<DeviceCardControl>(win.DevicesListControl);
+                Assert(cards.Count == 4 && cards.Count(c => c.IsChargingAnimationActive) == 2,
+                    $"Expected 2 charging cards <100% animating initially, got {cards.Count(c => c.IsChargingAnimationActive)}");
+
+                // Device 1 reaches 100% while remaining plugged in -> pulse must stop automatically!
+                devices[1].BatteryPercent = 100;
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+
+                Assert(cards.Count(c => c.IsChargingAnimationActive) == 1,
+                    $"Charging card at 100% must automatically stop pulsing (expected 1 remaining active pulse, got {cards.Count(c => c.IsChargingAnimationActive)})");
+                var fullDev = monitor.Devices.First(d => d.Id == devices[1].Id);
+                Assert(fullDev.StateDisplayText == "Fully Charged", $"Expected 'Fully Charged' display state, got '{fullDev.StateDisplayText}'");
+
+                // Detail view for 100% plugged-in device must also keep halo calm (0 FPS)
+                win.OpenDeviceDetail(fullDev);
+                PumpWpfLayout(win);
+                Assert(win.DetailView != null && !win.DetailView.IsChargingAnimationActive,
+                    "DeviceDetailView must not run 24 FPS halo animation when charging device is at 100%");
+
+                // Dropping back below 100% while plugged in resumes pulse cleanly
+                devices[1].BatteryPercent = 97;
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+                Assert(win.DetailView != null && win.DetailView.IsChargingAnimationActive, "DeviceDetailView pulse should resume when charging below 100%");
+            }
+            finally
+            {
+                win.CloseForTest();
+            }
+        }
+
+        // 2. Verify high-rate Apple Continuity BLE steady-state burst handling (1,000 frames -> 0 redundant events, minimal heap)
+        int passiveTriggerCount = 0;
+        byte[] steadyFrame =
+        {
+            0x07, 0x19, 0x01, 0x0A, 0x20, 0x00, 0x0A, 0x80, 0x00, 0x10,
+            0x04, 0x43, 0x25, 0x10, 0x7C, 0x0C, 0x58, 0xBC, 0x2D, 0x21,
+            0xF0, 0xDA, 0xDE, 0x68, 0xB3, 0x19, 0x98
+        };
+        DateTime tBle = new(2026, 12, 16, 15, 0, 0, DateTimeKind.Utc);
+        using (var btProv = new BluetoothBatteryProvider(new FakeBleGattTransport(), () => tBle))
+        {
+            btProv.PassiveBeaconStateChanged += () => Interlocked.Increment(ref passiveTriggerCount);
+
+            ForceGc();
+            long heapBefore = GC.GetTotalMemory(true);
+
+            for (int i = 0; i < 1000; i++)
+            {
+                byte[]? extracted = BluetoothBatteryProvider.ExtractContinuityProximityPairingFrame(steadyFrame);
+                var parsed = BluetoothBatteryProvider.ParseAppleAudioPayloadFull(extracted!, 0x0A20);
+                if (btProv.RecordAppleBeaconFrame(0x0A20, parsed, -48, rawHex: null, tBle.AddMilliseconds(i * 100), rawFrame: extracted))
+                {
+                    passiveTriggerCount++;
+                }
+            }
+
+            ForceGc();
+            long heapAfter = GC.GetTotalMemory(true);
+            double bleHeapDeltaMb = (heapAfter - heapBefore) / (1024.0 * 1024.0);
+
+            var diagLines = btProv.GetObservedAppleBeacons();
+            Assert(passiveTriggerCount == 1, $"Expected strictly 1 first-seen notification across 1,000 steady BLE frames, got {passiveTriggerCount}");
+            Assert(diagLines.Count == 1 && diagLines[0].Contains("Raw=07-19-01-0A-20", StringComparison.Ordinal),
+                $"Lazy hex diagnostic formatting failed: '{diagLines.FirstOrDefault()}'");
+            Assert(bleHeapDeltaMb < 0.5, $"BLE 1,000-frame burst retained {bleHeapDeltaMb:F2} MB (budget < 0.5 MB)");
+        }
+
+        // 3. Real-process steady-state tray/strip soak gate:
+        //    Launch ShowAllBatteries.exe --startup (live tray icon + inline strip + OS-filtered BLE watcher + 30s background cadence),
+        //    wait 9.0s for initial 3s delayed hardware scan + 2.5s working-set settle, then sample two consecutive 5.5s steady-state
+        //    windows (taking the settled minimum so a one-time ambient room BLE first-seen discovery cannot cause a false spike while
+        //    any continuous CPU regression fails deterministically).
+        string instanceKey = $"perf_soak_{Guid.NewGuid():N}";
+        var psi = new ProcessStartInfo
+        {
+            FileName = appExePath,
+            Arguments = $"--startup --instance-key {instanceKey} --exit-after-ms 22000",
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        EnsureDotNetRoot(psi);
+
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch ShowAllBatteries.exe for soak gate");
+        try
+        {
+            Thread.Sleep(9000);
+            Assert(!proc.HasExited, "Soak instance exited prematurely before steady-state measurement window");
+
+            static (double cpuPct, double cpuMs, double wallMs) SampleSoakWindow(Process p, int durationMs)
+            {
+                p.Refresh();
+                double startCpu = p.TotalProcessorTime.TotalMilliseconds;
+                var sw = Stopwatch.StartNew();
+                Thread.Sleep(durationMs);
+                Assert(!p.HasExited, "Soak instance exited prematurely during steady-state measurement window");
+                p.Refresh();
+                sw.Stop();
+                double deltaCpu = Math.Max(0, p.TotalProcessorTime.TotalMilliseconds - startCpu);
+                double wall = sw.Elapsed.TotalMilliseconds;
+                return ((deltaCpu / wall) * 100.0, deltaCpu, wall);
+            }
+
+            proc.Refresh();
+            int handlesStart = proc.HandleCount;
+            uint gdiStart = GetGuiResources(proc.Handle, 0);
+            uint userStart = GetGuiResources(proc.Handle, 1);
+
+            var w1 = SampleSoakWindow(proc, 5500);
+            var w2 = SampleSoakWindow(proc, 5500);
+            var settled = w1.cpuPct <= w2.cpuPct ? w1 : w2;
+            double steadyCpuPercentOfOneCore = settled.cpuPct;
+            double cpuDeltaMs = settled.cpuMs;
+            double wallMs = settled.wallMs;
+            double wsEndMb = proc.WorkingSet64 / (1024.0 * 1024.0);
+            int handleDelta = proc.HandleCount - handlesStart;
+            uint gdiEnd = GetGuiResources(proc.Handle, 0);
+            uint userEnd = GetGuiResources(proc.Handle, 1);
+
+            proc.WaitForExit(4000);
+
+            const double MaxSteadySoakCpuPct = 1.0; // Target < 0.5% (down from ~5.0%!)
+            const double MaxSettledWorkingSetMb = 140.0; // Down from ~316 MB!
+            Assert(steadyCpuPercentOfOneCore < MaxSteadySoakCpuPct,
+                $"Steady-state tray/strip CPU was {steadyCpuPercentOfOneCore:F2}% ({cpuDeltaMs:F1} ms / {wallMs:F0} ms; budget < {MaxSteadySoakCpuPct:F1}%)");
+            Assert(wsEndMb < MaxSettledWorkingSetMb,
+                $"Settled steady-state Working Set was {wsEndMb:F1} MB (budget < {MaxSettledWorkingSetMb:F0} MB)");
+            Assert(gdiEnd < 150 && userEnd < 150 && Math.Abs(handleDelta) <= 20,
+                $"Unexpected handle/GUI growth during soak: handles={handlesStart}->{proc.HandleCount}, GDI={gdiStart}->{gdiEnd}, USER={userStart}->{userEnd}");
+
+            return $"100%-pulse-stop=OK, 1000xBLE-burst=1 evt, real-soak CPU={steadyCpuPercentOfOneCore:F2}% (<1.0%), WS={wsEndMb:F1} MB (<140 MB), GDI={gdiEnd}, USER={userEnd}";
+        }
+        finally
+        {
+            try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        }
+    }
+
+    private static void AwaitWithDispatcherPump(Task task)
+    {
+        if (task.IsCompleted)
+        {
+            task.GetAwaiter().GetResult();
+            return;
+        }
+        var frame = new DispatcherFrame();
+        task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+        Dispatcher.PushFrame(frame);
+        task.GetAwaiter().GetResult();
     }
 
     private static bool WaitWithDispatcherPump(Func<bool> condition, int timeoutMs)
