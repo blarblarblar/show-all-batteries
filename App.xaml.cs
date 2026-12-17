@@ -249,6 +249,17 @@ public partial class App : System.Windows.Application
                 fullWin.DismissImmediately();
             }
 
+            // Capture Prolonged Full-Charge ("Unplug to protect battery life") longevity nudge
+            var prolongedWin = win.ShowSampleNotice(
+                new LowBatteryAlert(fullDev, 100, LowBatteryAlertSeverity.ProlongedFullCharge, DateTime.UtcNow, ThresholdPercent: 100, DwellMinutes: 90),
+                playSound: false);
+            if (prolongedWin != null)
+            {
+                await Task.Delay(550);
+                SaveWindowPng(prolongedWin, Path.Combine(outDir, "notice_prolonged_charge.png"));
+                prolongedWin.DismissImmediately();
+            }
+
             // Capture Settings view
             win.OpenSettings();
             await Task.Delay(500);
@@ -445,6 +456,57 @@ public partial class App : System.Windows.Application
         var rCustomCritical = fcSvc.Evaluate(new[] { chargingMouse }, t0.AddMinutes(41));
         Assert(rCustomCritical.Count == 1 && rCustomCritical[0].Severity == LowBatteryAlertSeverity.Critical && rCustomCritical[0].ThresholdPercent == 15,
             "Custom 15% critical threshold escalates immediately at 14%");
+
+        // 12b. Prolonged Full-Charge Longevity Nudge: dwell, unplug reset, snooze, per-device opt-out, DND
+        var lonSvc = new LowBatteryAlertService();
+        var lonSettings = AppSettings.CreateDefaults();
+        lonSettings.FullChargeTargetPercent = 100;
+        lonSettings.ProlongedChargeNudgeEnabled = true;
+        lonSettings.ProlongedChargeDwellMinutes = 90;
+        lonSvc.ApplySettings(lonSettings);
+
+        var lonMouse = new DeviceInfo { Id = "test:lon_mouse", Name = "MX Master 4", State = DeviceConnectionState.Charging, IsCharging = true, BatteryPercent = 96 };
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0).Count == 0, "No prolonged nudge while charging below target");
+
+        lonMouse.BatteryPercent = 100;
+        var rLonFull = lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(10));
+        Assert(rLonFull.Count == 1 && rLonFull[0].Severity == LowBatteryAlertSeverity.FullCharge,
+            "FullCharge fires when hitting 100%; prolonged nudge does not fire immediately");
+
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(99)).Count == 0,
+            "Prolonged nudge does not fire at 89 min dwell (< 90 min)");
+
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(100), suppressDueToFullscreenOrDnd: true).Count == 0,
+            "Prolonged nudge deferred while Fullscreen/DND is active");
+
+        var rLonFire = lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(102), suppressDueToFullscreenOrDnd: false);
+        Assert(rLonFire.Count == 1 && rLonFire[0].Severity == LowBatteryAlertSeverity.ProlongedFullCharge,
+            "Prolonged nudge delivers once Fullscreen/DND ends after dwell elapsed");
+
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(140)).Count == 0,
+            "Prolonged nudge does not spam within the same charge session");
+
+        lonSvc.SnoozeProlongedChargeNudge(lonMouse, TimeSpan.FromHours(2), t0.AddMinutes(140));
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(259)).Count == 0,
+            "Snoozed prolonged nudge stays quiet before 2 hr expires");
+        var rLonSnoozeFire = lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(260));
+        Assert(rLonSnoozeFire.Count == 1 && rLonSnoozeFire[0].Severity == LowBatteryAlertSeverity.ProlongedFullCharge,
+            "Snoozed prolonged nudge fires once 2 hr snooze expires");
+
+        lonMouse.State = DeviceConnectionState.Connected;
+        lonMouse.IsCharging = false;
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(265)).Count == 0, "Unplugging resets dwell state");
+        lonMouse.State = DeviceConnectionState.Charging;
+        lonMouse.IsCharging = true;
+        lonMouse.BatteryPercent = 100;
+        lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(270));
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(330)).Count == 0,
+            "Re-plugged device does not fire before fresh 90 min dwell");
+
+        lonSettings.SetProlongedChargeNudgeExcluded(DeviceMonitorService.CanonicalDeviceKey(lonMouse), true);
+        lonSvc.ApplySettings(lonSettings);
+        Assert(lonSvc.Evaluate(new[] { lonMouse }, t0.AddMinutes(400)).Count == 0,
+            "Per-device excluded device never fires prolonged nudge");
 
         // 10. AirPods Max BLE parser regression checks (byte 5 bit 5 = 0x20 must NOT flip into unused 0x0 high nibble!)
         var apmNormal = BluetoothBatteryProvider.ParseAppleAudioPayload(

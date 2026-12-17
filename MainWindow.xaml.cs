@@ -165,6 +165,8 @@ public partial class MainWindow : Window
     private System.Threading.Timer? _backgroundSettleTimer;
 
     public DeviceMonitorService Monitor => _monitor;
+    internal LowBatteryAlertService AlertService => _alertService;
+    internal LowBatteryNoticeManager NoticeManager => _noticeManager;
     internal bool IsPowerModeHooked => _powerModeHooked;
     public DeviceInfo? SelectedDevice => _selectedDevice;
     public DeviceDetailView? DetailView => _deviceDetailView;
@@ -221,7 +223,10 @@ public partial class MainWindow : Window
             _settings.LowBatteryNoticesEnabled = enableLowBatteryNotices.Value;
         }
 
-        _noticeManager = new LowBatteryNoticeManager(OnNoticeInspectDevice)
+        _noticeManager = new LowBatteryNoticeManager(
+            OnNoticeInspectDevice,
+            OnNoticeSnoozeProlongedNudge,
+            OnNoticeMuteProlongedNudgeDevice)
         {
             IsEnabled = enableLowBatteryNotices ?? createTrayIcon
         };
@@ -661,6 +666,7 @@ public partial class MainWindow : Window
                 if (_noticeManager.HasActiveNotices)
                 {
                     int gentleThreshold = _alertService.ActiveGentleThresholdPercent;
+                    int fullTarget = _alertService.ActiveFullChargeTargetPercent;
                     foreach (var d in _monitor.Devices)
                     {
                         if (d.IsChargingState || d.IsInactive || !d.HasBatteryReading || d.BatteryPercent >= gentleThreshold)
@@ -668,9 +674,10 @@ public partial class MainWindow : Window
                             _noticeManager.DismissLowBatteryForDevice(d);
                         }
 
-                        if (!d.IsChargingState || d.IsInactive)
+                        if (!d.IsChargingState || d.IsInactive || !d.HasBatteryReading || d.BatteryPercent < fullTarget)
                         {
                             _noticeManager.DismissForDevice(d, LowBatteryAlertSeverity.FullCharge);
+                            _noticeManager.DismissForDevice(d, LowBatteryAlertSeverity.ProlongedFullCharge);
                         }
                     }
                 }
@@ -756,7 +763,10 @@ public partial class MainWindow : Window
 
         if (_isSettingsOpen && _settingsView != null &&
             (_settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices
-             || _settingsView.IsInlineBatteryStripChecked != _settings.InlineBatteryStripEnabled))
+             || _settingsView.IsInlineBatteryStripChecked != _settings.InlineBatteryStripEnabled
+             || _settingsView.IsProlongedChargeNudgeChecked != _settings.ProlongedChargeNudgeEnabled
+             || _settingsView.SelectedProlongedChargeDwellMinutes != _settings.ProlongedChargeDwellMinutes
+             || _settingsView.ProlongedExcludedDeviceCount != _settings.ProlongedChargeExcludedDeviceKeys.Count))
         {
             _settingsView.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
         }
@@ -776,6 +786,20 @@ public partial class MainWindow : Window
         {
             _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.FullCharge);
         }
+
+        if (!_settings.ProlongedChargeNudgeEnabled)
+        {
+            _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.ProlongedFullCharge);
+        }
+        else if (_noticeManager.HasActiveNotices && _settings.ProlongedChargeExcludedDeviceKeys.Count > 0)
+        {
+            foreach (string excludedKey in _settings.ProlongedChargeExcludedDeviceKeys)
+            {
+                _noticeManager.DismissForDeviceKey(excludedKey, LowBatteryAlertSeverity.ProlongedFullCharge);
+            }
+        }
+
+        _deviceDetailView?.SyncProlongedNudgeSettings(_settings);
 
         _noticeManager.RefreshDeviceNames();
         SyncTrayMenuChecks();
@@ -900,6 +924,16 @@ public partial class MainWindow : Window
             PreviewToggle.IsChecked = false;
         }
         OpenDeviceDetail(device);
+    }
+
+    private void OnNoticeSnoozeProlongedNudge(DeviceInfo device, TimeSpan snoozeDuration)
+    {
+        _alertService.SnoozeProlongedChargeNudge(device, snoozeDuration);
+    }
+
+    private void OnNoticeMuteProlongedNudgeDevice(DeviceInfo device)
+    {
+        SetDeviceProlongedNudgeMuted(device, muted: true);
     }
 
     public LowBatteryNoticeWindow? ShowSampleNotice(LowBatteryAlert alert, bool playSound = false) =>
@@ -1059,6 +1093,7 @@ public partial class MainWindow : Window
             _deviceDetailView.BackRequested += (_, _) => NavigateBackToAllDevices();
             _deviceDetailView.CompanionAlertsChanged += (_, _) => RefreshCompanionBanner(onlyCheckNewDevices: false);
             _deviceDetailView.AliasChangeRequested += OnDeviceAliasChangeRequested;
+            _deviceDetailView.ProlongedNudgeMuteChangeRequested += OnDeviceProlongedNudgeMuteChangeRequested;
             DeviceDetailHost.Content = _deviceDetailView;
         }
 
@@ -1068,6 +1103,7 @@ public partial class MainWindow : Window
         _selectedDevice = device;
         bool sameContext = ReferenceEquals(_deviceDetailView.DataContext, device);
         _deviceDetailView.DataContext = device;
+        _deviceDetailView.SyncProlongedNudgeSettings(_settings);
         _deviceDetailView.ScrollToTop();
         if (sameContext)
         {
@@ -1234,6 +1270,33 @@ public partial class MainWindow : Window
     private void OnDeviceAliasChangeRequested(object? sender, DeviceAliasChangedEventArgs e)
     {
         SetDeviceAlias(e.Device, e.NewAlias);
+    }
+
+    public void SetDeviceProlongedNudgeMuted(DeviceInfo device, bool muted)
+    {
+        bool isPreview = (_uiInitialized && PreviewToggle.IsChecked == true)
+            || device.Id.StartsWith("preview:", StringComparison.OrdinalIgnoreCase);
+
+        if (isPreview)
+        {
+            return;
+        }
+
+        string canonicalKey = DeviceMonitorService.CanonicalDeviceKey(device);
+        var updated = _settings.Clone();
+        if (updated.SetProlongedChargeNudgeExcluded(canonicalKey, muted))
+        {
+            ApplySettings(updated, persist: true);
+        }
+        else if (muted)
+        {
+            _noticeManager.DismissForDeviceKey(canonicalKey, LowBatteryAlertSeverity.ProlongedFullCharge);
+        }
+    }
+
+    private void OnDeviceProlongedNudgeMuteChangeRequested(object? sender, DeviceProlongedNudgeMuteChangedEventArgs e)
+    {
+        SetDeviceProlongedNudgeMuted(e.Device, e.IsMuted);
     }
 
     public bool OpenDeviceDetailByIndex(int index)

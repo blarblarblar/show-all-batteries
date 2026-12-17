@@ -127,6 +127,8 @@ internal static class Program
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
         }
 
+        RunTest(results, "24. Prolonged Full-Charge Longevity Nudge (Dwell, Snooze, Opt-Out, DND & Aliases)", TestProlongedFullChargeLongevityNudge);
+
         PrintReport(results);
 
         bool allPassed = results.All(r => r.Passed);
@@ -2847,6 +2849,337 @@ internal static class Program
         finally
         {
             try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        }
+    }
+
+    private static string TestProlongedFullChargeLongevityNudge()
+    {
+        string tempSettingsPath = Path.Combine(Path.GetTempPath(), $"sab_prolonged_nudge_{Guid.NewGuid():N}.json");
+        try
+        {
+            // 1. Settings normalization, clamping (30-480 min), exclusion dedup & JSON disk round-trip
+            var lowClamp = new AppSettings
+            {
+                ProlongedChargeNudgeEnabled = true,
+                ProlongedChargeDwellMinutes = 10,
+                ProlongedChargeExcludedDeviceKeys = new List<string> { "  LOGI_MX_MASTER_4 ", "logi_mx_master_4", "   ", "razer_dav4" }
+            }.Normalize();
+            Assert(lowClamp.ProlongedChargeDwellMinutes == AppSettings.MinProlongedChargeDwellMinutes,
+                $"Expected low dwell clamp to {AppSettings.MinProlongedChargeDwellMinutes}, got {lowClamp.ProlongedChargeDwellMinutes}");
+            Assert(lowClamp.ProlongedChargeExcludedDeviceKeys.Count == 2
+                   && lowClamp.IsProlongedChargeNudgeExcluded("logi_mx_master_4")
+                   && lowClamp.IsProlongedChargeNudgeExcluded("RAZER_DAV4"),
+                $"Unexpected normalized exclusion keys: [{string.Join(", ", lowClamp.ProlongedChargeExcludedDeviceKeys)}]");
+
+            var highClamp = new AppSettings { ProlongedChargeDwellMinutes = 999 }.Normalize();
+            Assert(highClamp.ProlongedChargeDwellMinutes == AppSettings.MaxProlongedChargeDwellMinutes,
+                $"Expected high dwell clamp to {AppSettings.MaxProlongedChargeDwellMinutes}, got {highClamp.ProlongedChargeDwellMinutes}");
+
+            var settingsSvc = new SettingsService(tempSettingsPath);
+            var seedSettings = AppSettings.CreateDefaults();
+            Assert(seedSettings.ProlongedChargeNudgeEnabled
+                   && seedSettings.ProlongedChargeDwellMinutes == AppSettings.DefaultProlongedChargeDwellMinutes
+                   && seedSettings.ProlongedChargeExcludedDeviceKeys.Count == 0,
+                "Unexpected default prolonged charge nudge settings");
+            Assert(settingsSvc.Save(lowClamp), "Failed to save prolonged nudge settings");
+            var loadedClamp = settingsSvc.Load();
+            Assert(loadedClamp.ProlongedChargeDwellMinutes == 30
+                   && loadedClamp.ProlongedChargeExcludedDeviceKeys.Count == 2
+                   && loadedClamp.IsProlongedChargeNudgeExcluded("logi_mx_master_4"),
+                "Prolonged charge settings JSON round-trip mismatch");
+
+            // 2. LowBatteryAlertService dwell tracking, unplug/drop/disconnect resets, custom 80% target, DND & inactive guardrails
+            var t0 = new DateTime(2026, 12, 16, 12, 0, 0, DateTimeKind.Utc);
+            var alertSvc = new LowBatteryAlertService();
+            var evalSettings = AppSettings.CreateDefaults();
+            evalSettings.FullChargeNoticesEnabled = true;
+            evalSettings.FullChargeTargetPercent = 100;
+            evalSettings.ProlongedChargeNudgeEnabled = true;
+            evalSettings.ProlongedChargeDwellMinutes = 90;
+            alertSvc.ApplySettings(evalSettings);
+
+            var mouse = new DeviceInfo
+            {
+                Id = "lon:mx4",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Charging,
+                IsCharging = true,
+                BatteryPercent = 95,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4"
+            };
+            var inactiveDev = new DeviceInfo
+            {
+                Id = "lon:inactive_apm",
+                Name = "AirPods Max",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                State = DeviceConnectionState.Inactive,
+                IsCharging = true, // stale charging flag must NEVER fire when State == Inactive
+                BatteryPercent = 100,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_max"
+            };
+            var secondMouse = new DeviceInfo
+            {
+                Id = "lon:dav4",
+                Name = "Razer DeathAdder V4 Pro",
+                Brand = "Razer",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Charging,
+                IsCharging = true,
+                BatteryPercent = 100,
+                ConnectionType = ConnectionType.RazerHyperPolling,
+                ConnectionLabel = "Razer HyperPolling Dongle",
+                IconKey = "deathadder_v4_pro"
+            };
+
+            // Below target -> 0 alerts
+            Assert(alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0).Count == 0,
+                "Expected 0 alerts while charging below target (95%) and inactive device at 100%");
+
+            // Reaches 100% -> FullCharge fires immediately, ProlongedFullCharge does NOT
+            mouse.BatteryPercent = 100;
+            var hit100 = alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(5));
+            Assert(hit100.Count == 1 && hit100[0].Severity == LowBatteryAlertSeverity.FullCharge,
+                "Expected FullCharge alert on reaching 100% (no premature prolonged nudge)");
+
+            // At 89 min dwell -> still 0 alerts
+            Assert(alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(94)).Count == 0,
+                "Prolonged nudge must NOT fire before full dwell (89 min < 90 min)");
+
+            // At 90 min dwell under Focus Assist / Fullscreen suppression -> deferred, not lost
+            Assert(alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(95), suppressDueToFullscreenOrDnd: true).Count == 0,
+                "Prolonged nudge must be suppressed during Focus Assist / fullscreen");
+
+            // Focus Assist / Fullscreen ends at 97 min dwell -> fires immediately
+            var prolonged1 = alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(102), suppressDueToFullscreenOrDnd: false);
+            Assert(prolonged1.Count == 1
+                   && prolonged1[0].Severity == LowBatteryAlertSeverity.ProlongedFullCharge
+                   && prolonged1[0].Device == mouse
+                   && prolonged1[0].BatteryPercent == 100
+                   && prolonged1[0].ThresholdPercent == 100
+                   && prolonged1[0].DwellMinutes >= 90,
+                "Expected ProlongedFullCharge nudge immediately after Focus Assist / fullscreen ended");
+
+            // No repeat spam later in the same charge session
+            Assert(alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(160)).Count == 0,
+                "Prolonged nudge must not repeat within the same charge session unless snoozed");
+
+            // Unplug resets dwell immediately; re-plug requires a fresh 90-min window
+            mouse.State = DeviceConnectionState.Connected;
+            mouse.IsCharging = false;
+            Assert(alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(165)).Count == 0,
+                "Unplugging must reset dwell cleanly without alerts");
+
+            mouse.State = DeviceConnectionState.Charging;
+            mouse.IsCharging = true;
+            mouse.BatteryPercent = 100;
+            var replugFull = alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(170));
+            Assert(replugFull.Count == 1 && replugFull[0].Severity == LowBatteryAlertSeverity.FullCharge,
+                "Re-plugging at 100% should emit FullCharge only");
+            Assert(alertSvc.Evaluate(new[] { mouse, inactiveDev }, t0.AddMinutes(230)).Count == 0,
+                "60 min after re-plug (< 90 min) must not fire prolonged nudge");
+
+            // Disappearing from active list (disconnected & hidden) resets dwell immediately
+            Assert(alertSvc.Evaluate(Array.Empty<DeviceInfo>(), t0.AddMinutes(235)).Count == 0,
+                "Empty poll should reset absent device dwell");
+            alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(240));
+            Assert(alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(290)).Count == 0,
+                "Device returning after disconnect must start a fresh dwell window (50 min < 90 min)");
+
+            // Custom 80% longevity target + 60 min dwell + drop-below-target reset
+            evalSettings.FullChargeTargetPercent = 80;
+            evalSettings.ProlongedChargeDwellMinutes = 60;
+            alertSvc.ApplySettings(evalSettings);
+
+            mouse.BatteryPercent = 75; // cleanly below 80% - RecoveryResetMarginPercent (3%)
+            Assert(alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(300)).Count == 0,
+                "Dropping below 80% target must reset dwell and re-arm FullCharge");
+            mouse.BatteryPercent = 82;
+            var hit80 = alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(305));
+            Assert(hit80.Count == 1 && hit80[0].Severity == LowBatteryAlertSeverity.FullCharge && hit80[0].ThresholdPercent == 80,
+                "Expected FullCharge at custom 80% target");
+            // Brief dip to 79% resets prolonged dwell immediately even within FullCharge hysteresis
+            mouse.BatteryPercent = 79;
+            Assert(alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(340)).Count == 0,
+                "Dipping below 80% target must reset prolonged dwell immediately");
+            mouse.BatteryPercent = 94; // back >= 80% continuously starting at t0+345
+            Assert(alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(345)).Count == 0,
+                "Returning to >= 80% starts a fresh prolonged dwell window");
+            Assert(alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(404)).Count == 0,
+                "59 min at >= 80% must not fire 60 min dwell nudge");
+            var hit80Prolonged = alertSvc.Evaluate(new[] { mouse }, t0.AddMinutes(405));
+            Assert(hit80Prolonged.Count == 1
+                   && hit80Prolonged[0].Severity == LowBatteryAlertSeverity.ProlongedFullCharge
+                   && hit80Prolonged[0].ThresholdPercent == 80
+                   && hit80Prolonged[0].BatteryPercent == 94,
+                "Expected ProlongedFullCharge after 60 min continuously at >= 80% target");
+
+            // 3. End-to-end UI + MainWindow + Notice Snooze/Mute + Custom Alias + DetailView + SettingsView + Zero Extra I/O
+            Assert(settingsSvc.Save(AppSettings.CreateDefaults()), "Failed to reset temp settings");
+            var liveMouse = new DeviceInfo
+            {
+                Id = "logi:bolt:mx4_longevity_ui",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Charging,
+                IsCharging = true,
+                BatteryPercent = 100,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4"
+            };
+            var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { liveMouse, secondMouse } };
+            bool simulatedDnd = false;
+            var notifState = new UserNotificationStateService(suppressOverride: () => simulatedDnd);
+
+            using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+            var win = new MainWindow(
+                monitor,
+                autoStartMonitor: false,
+                createTrayIcon: false,
+                enableLowBatteryNotices: true,
+                settingsService: settingsSvc,
+                notificationStateService: notifState)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false,
+                ShowInTaskbar = false
+            };
+
+            try
+            {
+                win.Show();
+                monitor.RefreshNowAsync(t0).GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+                int pollsBeforeUi = provider.PollCount;
+
+                var trackedMouse = monitor.Devices.First(d => d.Id == liveMouse.Id);
+                var trackedSecond = monitor.Devices.First(d => d.Id == secondMouse.Id);
+                string mouseKey = DeviceMonitorService.CanonicalDeviceKey(trackedMouse);
+
+                // Apply custom alias and verify notice window displays alias + action row + non-focus-stealing message
+                win.SetDeviceAlias(trackedMouse, "Desk MX Master");
+                PumpWpfLayout(win);
+
+                var sampleAlert = new LowBatteryAlert(
+                    trackedMouse,
+                    100,
+                    LowBatteryAlertSeverity.ProlongedFullCharge,
+                    t0.AddHours(2),
+                    ThresholdPercent: 100,
+                    DwellMinutes: 90);
+                var noticeWin = win.ShowSampleNotice(sampleAlert, playSound: false);
+                Assert(noticeWin != null, "Expected ProlongedFullCharge notice window to open");
+                PumpWpfLayout(noticeWin!);
+
+                Assert(noticeWin!.DisplayedDeviceName == "Desk MX Master",
+                    $"Expected custom alias 'Desk MX Master' on notice, got '{noticeWin.DisplayedDeviceName}'");
+                Assert(noticeWin.IsProlongedActionRowVisible,
+                    "Expected Snooze / Mute action row visible on ProlongedFullCharge notice");
+                Assert(noticeWin.DisplayedMessageText.Contains("100%") && noticeWin.DisplayedMessageText.Contains("Li-ion"),
+                    $"Unexpected longevity message text: '{noticeWin.DisplayedMessageText}'");
+
+                // Exercise one-click Snooze 2 hr directly on the notice window
+                DateTime snoozeBase = DateTime.UtcNow;
+                noticeWin.TriggerSnoozeAction();
+                PumpWpfLayout(win);
+
+                Assert(win.AlertService.Evaluate(new[] { trackedMouse }, snoozeBase.AddMinutes(119)).Count == 0,
+                    "One-click Snooze 2 hr must suppress prolonged nudge at 119 min");
+                var afterSnooze = win.AlertService.Evaluate(new[] { trackedMouse }, snoozeBase.AddMinutes(121));
+                Assert(afterSnooze.Count == 1 && afterSnooze[0].Severity == LowBatteryAlertSeverity.ProlongedFullCharge,
+                    "One-click Snooze 2 hr must re-emit prolonged nudge once 2 hours elapse");
+
+                // Exercise one-click Mute for this device directly on a fresh notice window
+                var muteNotice = win.ShowSampleNotice(sampleAlert, playSound: false);
+                Assert(muteNotice != null, "Expected second ProlongedFullCharge notice window to open");
+                PumpWpfLayout(muteNotice!);
+                muteNotice!.TriggerMuteDeviceAction();
+                PumpWpfLayout(win);
+
+                Assert(win.CurrentSettings.IsProlongedChargeNudgeExcluded(mouseKey),
+                    "One-click Mute must add canonical device key to ProlongedChargeExcludedDeviceKeys");
+                settingsSvc.Flush();
+                var persistedAfterMute = settingsSvc.Load();
+                Assert(persistedAfterMute.IsProlongedChargeNudgeExcluded(mouseKey),
+                    "Per-device opt-out must persist to settings.json");
+
+                // Verify muted device never fires prolonged nudge while non-excluded second device still fires!
+                win.AlertService.Reset();
+                win.AlertService.ApplySettings(win.CurrentSettings);
+                win.AlertService.Evaluate(new[] { trackedMouse, trackedSecond }, t0);
+                var afterMuteEval = win.AlertService.Evaluate(new[] { trackedMouse, trackedSecond }, t0.AddMinutes(95));
+                Assert(afterMuteEval.Count == 1
+                       && afterMuteEval[0].Severity == LowBatteryAlertSeverity.ProlongedFullCharge
+                       && afterMuteEval[0].Device == trackedSecond,
+                    $"Expected only non-excluded device to fire prolonged nudge, got {afterMuteEval.Count} alerts");
+
+                // Verify DeviceDetailView per-device opt-out toggle reflects muted state & unmutes cleanly
+                win.OpenDeviceDetail(trackedMouse);
+                PumpWpfLayout(win);
+                Assert(win.DetailView != null && win.DetailView.IsProlongedNudgeMutedChecked,
+                    "DeviceDetailView must reflect muted prolonged-nudge toggle for opted-out device");
+
+                win.DetailView!.SetProlongedNudgeMuted(false);
+                PumpWpfLayout(win);
+                Assert(!win.CurrentSettings.IsProlongedChargeNudgeExcluded(mouseKey),
+                    "Unchecking DeviceDetailView opt-out toggle must remove device from exclusion list");
+                settingsSvc.Flush();
+                Assert(!settingsSvc.Load().IsProlongedChargeNudgeExcluded(mouseKey),
+                    "Unmuting in DeviceDetailView must persist to settings.json");
+
+                // Verify SettingsView prolonged-charge toggle & dwell selection + Light/Dark theme safety
+                win.OpenSettings();
+                PumpWpfLayout(win);
+                Assert(win.SettingsPanelView != null
+                       && win.SettingsPanelView.IsProlongedChargeNudgeChecked
+                       && win.SettingsPanelView.SelectedProlongedChargeDwellMinutes == 90,
+                    "SettingsView did not load default prolonged nudge state");
+
+                win.SettingsPanelView!.SelectProlongedChargeDwellMinutes(120);
+                PumpWpfLayout(win);
+                Assert(win.CurrentSettings.ProlongedChargeDwellMinutes == 120
+                       && win.AlertService.ActiveProlongedChargeDwell == TimeSpan.FromMinutes(120),
+                    "Selecting 2 hours dwell in SettingsView did not propagate to AppSettings / AlertService");
+
+                win.SettingsPanelView.SetProlongedChargeNudgeToggle(false);
+                PumpWpfLayout(win);
+                Assert(!win.CurrentSettings.ProlongedChargeNudgeEnabled && !win.AlertService.ProlongedChargeNudgeEnabled,
+                    "Disabling ProlongedChargeNudgeToggle in SettingsView did not propagate");
+
+                ThemeManager.SetPreference(AppThemePreference.Light);
+                PumpWpfLayout(win);
+                ThemeManager.SetPreference(AppThemePreference.Dark);
+                PumpWpfLayout(win);
+
+                settingsSvc.Flush();
+                var persistedFinal = settingsSvc.Load();
+                Assert(!persistedFinal.ProlongedChargeNudgeEnabled && persistedFinal.ProlongedChargeDwellMinutes == 120,
+                    "SettingsView prolonged nudge changes did not persist to disk");
+
+                // Zero extra hardware provider polls throughout the entire longevity UI workflow
+                Assert(provider.PollCount == pollsBeforeUi,
+                    $"Expected 0 extra hardware polls during longevity UI/notice flow, got {provider.PollCount - pollsBeforeUi}");
+
+                return "dwell=90m/60m@80% OK, unplug/drop/disconnect reset OK, DND defer OK, 1-click Snooze+Mute+Alias OK, DetailView+SettingsView persist OK, 0 extra I/O";
+            }
+            finally
+            {
+                win.CloseAllNotices();
+                win.CloseForTest();
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }
         }
     }
 

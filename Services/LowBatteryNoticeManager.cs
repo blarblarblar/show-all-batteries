@@ -17,13 +17,21 @@ public sealed class LowBatteryNoticeManager
 
     private readonly List<LowBatteryNoticeWindow> _activeNotices = new();
     private readonly Action<DeviceInfo>? _onInspectDevice;
+    private readonly Action<DeviceInfo, TimeSpan>? _onSnoozeProlongedNudge;
+    private readonly Action<DeviceInfo>? _onMuteProlongedNudgeDevice;
 
     public bool IsEnabled { get; set; } = true;
     public bool HasActiveNotices => _activeNotices.Count > 0;
+    internal IReadOnlyList<LowBatteryNoticeWindow> ActiveNotices => _activeNotices;
 
-    public LowBatteryNoticeManager(Action<DeviceInfo>? onInspectDevice)
+    public LowBatteryNoticeManager(
+        Action<DeviceInfo>? onInspectDevice,
+        Action<DeviceInfo, TimeSpan>? onSnoozeProlongedNudge = null,
+        Action<DeviceInfo>? onMuteProlongedNudgeDevice = null)
     {
         _onInspectDevice = onInspectDevice;
+        _onSnoozeProlongedNudge = onSnoozeProlongedNudge;
+        _onMuteProlongedNudgeDevice = onMuteProlongedNudgeDevice;
     }
 
     public LowBatteryNoticeWindow? ShowNotice(LowBatteryAlert alert, bool playSound = true, bool ignoreEnabledFlag = false)
@@ -42,7 +50,12 @@ public sealed class LowBatteryNoticeManager
             existing.DismissImmediately();
         }
 
-        var win = new LowBatteryNoticeWindow(alert, _onInspectDevice, playSound);
+        var win = new LowBatteryNoticeWindow(
+            alert,
+            _onInspectDevice,
+            playSound,
+            _onSnoozeProlongedNudge,
+            _onMuteProlongedNudgeDevice);
         win.Closed += (_, _) =>
         {
             _activeNotices.Remove(win);
@@ -58,7 +71,15 @@ public sealed class LowBatteryNoticeManager
 
     public void DismissForDevice(DeviceInfo device, LowBatteryAlertSeverity? onlySeverity = null)
     {
-        string key = DeviceMonitorService.CanonicalDeviceKey(device);
+        DismissForDeviceKey(DeviceMonitorService.CanonicalDeviceKey(device), onlySeverity);
+    }
+
+    public void DismissForDeviceKey(string canonicalDeviceKey, LowBatteryAlertSeverity? onlySeverity = null)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalDeviceKey))
+            return;
+
+        string key = canonicalDeviceKey.Trim();
         var match = _activeNotices.FirstOrDefault(w =>
             w.DeviceCanonicalKey.Equals(key, StringComparison.OrdinalIgnoreCase) &&
             (!onlySeverity.HasValue || w.Alert.Severity == onlySeverity.Value));

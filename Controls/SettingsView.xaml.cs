@@ -24,6 +24,9 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
     public bool IsShowRecentlyInactiveChecked => ShowRecentlyInactiveToggle.IsChecked == true;
     public bool IsInlineBatteryStripChecked => InlineBatteryStripToggle.IsChecked == true;
+    public bool IsProlongedChargeNudgeChecked => ProlongedChargeNudgeToggle.IsChecked == true;
+    public int SelectedProlongedChargeDwellMinutes => _currentSettings.ProlongedChargeDwellMinutes;
+    public int ProlongedExcludedDeviceCount => _currentSettings.ProlongedChargeExcludedDeviceKeys.Count;
     public bool IsRetroCellsEnabled => TrayStyleRetroCellsRadio.IsEnabled;
     public bool IsFluentSpectrumEnabled => TrayStyleFluentSpectrumRadio.IsEnabled;
     public bool IsMonochromeCellsEnabled => TrayStyleMonochromeCellsRadio.IsEnabled;
@@ -36,6 +39,23 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     public void SetShowRecentlyInactiveToggle(bool enabled)
     {
         ShowRecentlyInactiveToggle.IsChecked = enabled;
+    }
+
+    public void SetProlongedChargeNudgeToggle(bool enabled)
+    {
+        ProlongedChargeNudgeToggle.IsChecked = enabled;
+    }
+
+    public void SelectProlongedChargeDwellMinutes(int minutes)
+    {
+        int clamped = Math.Clamp(minutes, AppSettings.MinProlongedChargeDwellMinutes, AppSettings.MaxProlongedChargeDwellMinutes);
+        _currentSettings.ProlongedChargeDwellMinutes = clamped;
+        SelectProlongedDwellRadio(clamped);
+        UpdateProlongedDwellUi();
+        if (!_isLoading && IsLoaded)
+        {
+            EmitSettingsChanged("Saved");
+        }
     }
 
     public void LoadSettings(AppSettings settings, TaskbarEnvironmentSnapshot? environment = null)
@@ -87,6 +107,9 @@ public partial class SettingsView : System.Windows.Controls.UserControl
                 new[] { FullChargeTarget80, FullChargeTarget85, FullChargeTarget90, FullChargeTarget95, FullChargeTarget100 },
                 _currentSettings.FullChargeTargetPercent,
                 fallback: FullChargeTarget100);
+            ProlongedChargeNudgeToggle.IsChecked = _currentSettings.ProlongedChargeNudgeEnabled;
+            SelectProlongedDwellRadio(_currentSettings.ProlongedChargeDwellMinutes);
+            UpdateProlongedDwellUi();
             FullscreenDndToggle.IsChecked = _currentSettings.SuppressAlertsInFullscreen;
 
             UpdateThresholdLabels();
@@ -185,6 +208,27 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         EmitSettingsChanged("Strip position reset");
     }
 
+    private void ProlongedDwell_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading || !IsLoaded) return;
+
+        if (sender is RadioButton rb && rb.Tag is string s && int.TryParse(s, out int minutes))
+        {
+            _currentSettings.ProlongedChargeDwellMinutes = minutes;
+        }
+        ReadUiIntoSettings();
+        UpdateProlongedDwellUi();
+        EmitSettingsChanged("Saved");
+    }
+
+    private void UnmuteAllProlongedDevicesButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isLoading) return;
+        _currentSettings.ProlongedChargeExcludedDeviceKeys.Clear();
+        UpdateProlongedDwellUi();
+        EmitSettingsChanged("Unplug reminders restored for all devices");
+    }
+
     private void SettingControl_Changed(object sender, RoutedEventArgs e)
     {
         if (_isLoading || !IsLoaded) return;
@@ -245,6 +289,12 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         _currentSettings.FullChargeTargetPercent = ReadSelectedTag(
             new[] { FullChargeTarget80, FullChargeTarget85, FullChargeTarget90, FullChargeTarget95, FullChargeTarget100 },
             AppSettings.DefaultFullChargeTargetPercent);
+        _currentSettings.ProlongedChargeNudgeEnabled = ProlongedChargeNudgeToggle.IsChecked == true;
+        int? selectedDwell = TryReadSelectedTag(new[] { ProlongedDwell30, ProlongedDwell60, ProlongedDwell90, ProlongedDwell120, ProlongedDwell240 });
+        if (selectedDwell.HasValue)
+        {
+            _currentSettings.ProlongedChargeDwellMinutes = selectedDwell.Value;
+        }
         _currentSettings.SuppressAlertsInFullscreen = FullscreenDndToggle.IsChecked == true;
         _currentSettings.Normalize();
     }
@@ -266,8 +316,12 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         LowBatteryOptionsPanel.IsEnabled = LowBatteryNoticesToggle.IsChecked == true;
         LowBatteryOptionsPanel.Opacity = LowBatteryOptionsPanel.IsEnabled ? 1.0 : 0.48;
 
-        FullChargeTargetRow.IsEnabled = FullChargeNoticesToggle.IsChecked == true;
+        FullChargeTargetRow.IsEnabled = FullChargeNoticesToggle.IsChecked == true
+            || ProlongedChargeNudgeToggle.IsChecked == true;
         FullChargeTargetRow.Opacity = FullChargeTargetRow.IsEnabled ? 1.0 : 0.48;
+
+        ProlongedChargeOptionsPanel.IsEnabled = ProlongedChargeNudgeToggle.IsChecked == true;
+        ProlongedChargeOptionsPanel.Opacity = ProlongedChargeOptionsPanel.IsEnabled ? 1.0 : 0.48;
     }
 
     private void ApplyTrayHostRestrictions()
@@ -339,6 +393,48 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             _ => $"Follows Windows system preference (currently {active}) with Acrylic backdrop"
         };
         ThemeSubtitleText.Text = $"{baseText} · The tray icon always follows your taskbar/menu-bar Light/Dark theme.";
+    }
+
+    private void SelectProlongedDwellRadio(int dwellMinutes)
+    {
+        var radios = new[] { ProlongedDwell30, ProlongedDwell60, ProlongedDwell90, ProlongedDwell120, ProlongedDwell240 };
+        bool matched = false;
+        foreach (var rb in radios)
+        {
+            bool isMatch = rb.Tag is string s && int.TryParse(s, out int tagVal) && tagVal == dwellMinutes;
+            rb.IsChecked = isMatch;
+            if (isMatch) matched = true;
+        }
+        ProlongedChargeDwellLabelText.Text = matched
+            ? "Remind After Staying Full"
+            : $"Remind After Staying Full (Custom: {dwellMinutes} min)";
+    }
+
+    private void UpdateProlongedDwellUi()
+    {
+        int excludedCount = _currentSettings.ProlongedChargeExcludedDeviceKeys.Count;
+        if (excludedCount > 0)
+        {
+            string noun = excludedCount == 1 ? "device is" : "devices are";
+            ProlongedMutedDevicesText.Text = $"{excludedCount} {noun} muted from unplug reminders (per-device setting in Device Details)";
+            ProlongedMutedDevicesRow.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            ProlongedMutedDevicesRow.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private static int? TryReadSelectedTag(RadioButton[] radios)
+    {
+        foreach (var rb in radios)
+        {
+            if (rb.IsChecked == true && rb.Tag is string s && int.TryParse(s, out int tagVal))
+            {
+                return tagVal;
+            }
+        }
+        return null;
     }
 
     private static void SelectRadioByTag(RadioButton[] radios, int value, RadioButton fallback)
