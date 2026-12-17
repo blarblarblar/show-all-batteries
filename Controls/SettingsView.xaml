@@ -205,7 +205,12 @@
         </Style>
     </UserControl.Resources>
 
-    <ScrollViewer VerticalScrollBarVisibility="Auto"
+    <ScrollViewer x:Name="SettingsScrollViewer"
+                  Background="Transparent"
+                  Focusable="True"
+                  FocusVisualStyle="{x:Null}"
+                  PanningMode="VerticalOnly"
+                  VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="28,22,28,28">
         <StackPanel MaxWidth="820" HorizontalAlignment="Stretch" VerticalAlignment="Top">

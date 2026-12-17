@@ -35,6 +35,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     public bool IsClassicRainbowSelected => TrayStyleClassicRainbowRadio.IsChecked == true;
     public bool IsRestrictedTrayNoticeVisible => RestrictedTrayNoticeBorder.Visibility == Visibility.Visible;
     public string RestrictedTrayNoticeMessage => RestrictedTrayNoticeText.Text;
+    internal ScrollViewer ContentScrollViewer => SettingsScrollViewer;
 
     public void SetShowRecentlyInactiveToggle(bool enabled)
     {

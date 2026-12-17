@@ -336,12 +336,56 @@ internal static class Program
             PumpWpfLayout(win);
             Assert(!win.DetailView.IsChargingAnimationActive, "Non-charging device detail view must not animate");
 
+            // Verify Device View mouse-wheel (standard -120, high-res smooth -15, scroll-up +120, Win32 WM_MOUSEWHEEL) & keyboard scrolling
+            var detailSv = win.DetailView.ContentScrollViewer;
+            Assert(detailSv.ScrollableHeight > 0, $"Expected scrollable DeviceDetailView, got ScrollableHeight={detailSv.ScrollableHeight:F1}");
+            var hwnd = new System.Windows.Interop.WindowInteropHelper(win).Handle;
+            Assert(hwnd != IntPtr.Zero, "Expected valid MainWindow HWND for WM_MOUSEWHEEL verification");
+
+            const uint WmMouseWheel = 0x020A;
+            double v0 = detailSv.VerticalOffset;
+            SendMessage(hwnd, WmMouseWheel, (IntPtr)(unchecked((short)-120) << 16), IntPtr.Zero);
+            PumpWpfLayout(win);
+            double v1 = detailSv.VerticalOffset;
+            Assert(v1 > v0, $"WM_MOUSEWHEEL (-120) did not scroll DeviceDetailView ({v0:F1} -> {v1:F1})");
+
+            SendMessage(hwnd, WmMouseWheel, (IntPtr)(unchecked((short)-15) << 16), IntPtr.Zero);
+            PumpWpfLayout(win);
+            double v2 = detailSv.VerticalOffset;
+            Assert(v2 > v1 && (v2 - v1) < (v1 - v0),
+                $"High-res WM_MOUSEWHEEL (-15) should scroll proportionally ({v1:F1} -> {v2:F1}, full notch was {v1 - v0:F1})");
+
+            SendMessage(hwnd, WmMouseWheel, (IntPtr)(unchecked((short)120) << 16), IntPtr.Zero);
+            PumpWpfLayout(win);
+            double v3 = detailSv.VerticalOffset;
+            Assert(v3 < v2, $"WM_MOUSEWHEEL (+120) did not scroll DeviceDetailView back up ({v2:F1} -> {v3:F1})");
+
+            win.RaiseEvent(new System.Windows.Input.MouseWheelEventArgs(System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, -120)
+            {
+                RoutedEvent = UIElement.PreviewMouseWheelEvent
+            });
+            PumpWpfLayout(win);
+            double v4 = detailSv.VerticalOffset;
+            Assert(v4 > v3, $"WPF PreviewMouseWheel (-120) did not scroll DeviceDetailView ({v3:F1} -> {v4:F1})");
+
+            win.RaiseEvent(new System.Windows.Input.KeyEventArgs(
+                System.Windows.Input.Keyboard.PrimaryDevice,
+                PresentationSource.FromVisual(win)!,
+                Environment.TickCount,
+                System.Windows.Input.Key.PageDown)
+            {
+                RoutedEvent = System.Windows.Input.Keyboard.PreviewKeyDownEvent
+            });
+            PumpWpfLayout(win);
+            Assert(detailSv.VerticalOffset > v4,
+                $"Keyboard PageDown did not scroll DeviceDetailView ({v4:F1} -> {detailSv.VerticalOffset:F1})");
+
             Assert(swOpen.Elapsed.TotalMilliseconds < MaxDetailNavBudgetMs,
                 $"Detail open took {swOpen.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxDetailNavBudgetMs} ms)");
             Assert(swBack.Elapsed.TotalMilliseconds < MaxDetailNavBudgetMs,
                 $"Detail back took {swBack.Elapsed.TotalMilliseconds:F2} ms (budget < {MaxDetailNavBudgetMs} ms)");
 
-            return $"open={swOpen.Elapsed.TotalMilliseconds:F2} ms, back={swBack.Elapsed.TotalMilliseconds:F2} ms, 0 hidden animations";
+            return $"open={swOpen.Elapsed.TotalMilliseconds:F2} ms, back={swBack.Elapsed.TotalMilliseconds:F2} ms, 0 hidden animations, wheel+key scroll OK";
         }
         finally
         {
@@ -594,6 +638,9 @@ internal static class Program
 
     [System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam);
 
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern uint GetGuiResources(IntPtr hProcess, uint uiFlags);

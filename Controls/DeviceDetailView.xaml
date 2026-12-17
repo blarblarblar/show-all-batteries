@@ -234,6 +234,10 @@
     </UserControl.Resources>
 
     <ScrollViewer x:Name="DetailScrollViewer"
+                  Background="Transparent"
+                  Focusable="True"
+                  FocusVisualStyle="{x:Null}"
+                  PanningMode="VerticalOnly"
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="28,20,28,26">

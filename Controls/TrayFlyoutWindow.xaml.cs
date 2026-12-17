@@ -90,6 +90,14 @@ public partial class TrayFlyoutWindow : Window
 
         FlyoutDevicesList.ItemsSource = _devices;
         _devices.CollectionChanged += OnDevicesChanged;
+        PreviewMouseWheel += (_, e) =>
+        {
+            if (e.Handled || e.Delta == 0) return;
+            if (MainWindow.TryScrollViewerByWheelDelta(FlyoutScrollViewer, e.Delta))
+            {
+                e.Handled = true;
+            }
+        };
         SourceInitialized += (_, _) => ApplyThemeBackdrop();
         SizeChanged += (_, _) => PositionNearTray(_lastAnchorPointDip, _lastPreferredEdge);
         UpdateSummary();

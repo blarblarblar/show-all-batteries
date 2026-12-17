@@ -57,6 +57,7 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
     public bool IsAliasSubtitleVisible => AliasSubtitleRow.Visibility == Visibility.Visible;
     public bool IsProlongedNudgeMutedChecked => MuteProlongedNudgeToggle.IsChecked == true;
     public IReadOnlyList<CompanionAppAlertSource> CompanionSources => _companionSources;
+    internal ScrollViewer ContentScrollViewer => DetailScrollViewer;
 
     public DeviceDetailView()
     {

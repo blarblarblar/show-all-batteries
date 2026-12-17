@@ -235,6 +235,9 @@
 
                         <ScrollViewer x:Name="NavDevicesScrollViewer"
                                       Grid.Row="2"
+                                      Background="Transparent"
+                                      FocusVisualStyle="{x:Null}"
+                                      PanningMode="VerticalOnly"
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalScrollBarVisibility="Disabled">
                             <controls:NavDeviceItemsControl x:Name="NavDevicesItemsControl"
@@ -455,6 +458,9 @@
                                 <!-- Responsive Device Card Grid -->
                                 <ScrollViewer x:Name="AllDevicesScrollViewer"
                                               Grid.Row="2"
+                                              Background="Transparent"
+                                              FocusVisualStyle="{x:Null}"
+                                              PanningMode="VerticalOnly"
                                               VerticalScrollBarVisibility="Auto"
                                               HorizontalScrollBarVisibility="Disabled"
                                               Padding="18,14,18,18">

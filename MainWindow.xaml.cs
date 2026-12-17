@@ -22,6 +22,7 @@ public partial class MainWindow : Window
 {
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int WM_DISPLAYCHANGE = 0x007E;
+    private const int WM_MOUSEWHEEL = 0x020A;
     private const int WM_DEVICECHANGE = 0x0219;
     private const int SPI_SETWORKAREA = 0x002F;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -160,6 +161,8 @@ public partial class MainWindow : Window
     private bool _reallyExiting;
     private bool _resourcesCleanedUp;
     private bool _powerModeHooked;
+    private bool _wpfHandledWheel;
+    private long _wpfHandledWheelTicks;
     private HwndSource? _hwndSource;
     private BackgroundWin32MessageSink? _backgroundMessageSink;
     private System.Threading.Timer? _backgroundSettleTimer;
@@ -260,6 +263,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += OnWindowVisibilityOrStateChanged;
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnWindowPreviewKeyDown;
+        PreviewMouseWheel += OnWindowPreviewMouseWheel;
         MouseDown += OnWindowMouseDown;
 
         if (createTrayIcon)
@@ -558,6 +562,39 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == WM_MOUSEWHEEL)
+        {
+            bool handledByWpf = _wpfHandledWheel
+                && (System.Diagnostics.Stopwatch.GetTimestamp() - _wpfHandledWheelTicks) < System.Diagnostics.Stopwatch.Frequency / 200;
+            _wpfHandledWheel = false;
+
+            if (!handledByWpf && _uiInitialized && IsVisible && hwnd != IntPtr.Zero)
+            {
+                short wheelDelta = unchecked((short)((wParam.ToInt64() >> 16) & 0xFFFF));
+                if (wheelDelta != 0)
+                {
+                    Point? clientDip = null;
+                    try
+                    {
+                        long lp = lParam.ToInt64();
+                        int screenX = unchecked((short)(lp & 0xFFFF));
+                        int screenY = unchecked((short)((lp >> 16) & 0xFFFF));
+                        clientDip = PointFromScreen(new Point(screenX, screenY));
+                    }
+                    catch
+                    {
+                        // Visual may not be connected; fall back to active content ScrollViewer
+                    }
+
+                    if (TryScrollViewerByWheelDelta(ResolveActiveScrollViewer(clientDip), wheelDelta))
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_DEVICECHANGE)
         {
             _monitor.NotifyHardwareChanged();
@@ -983,10 +1020,72 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnWindowPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Handled || e.Delta == 0 || !_uiInitialized) return;
+
+        var sv = ResolveActiveScrollViewer(e.GetPosition(this));
+        if (TryScrollViewerByWheelDelta(sv, e.Delta))
+        {
+            e.Handled = true;
+            _wpfHandledWheel = true;
+            _wpfHandledWheelTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
+
+    private ScrollViewer? ResolveActiveScrollViewer(Point? clientPointDip)
+    {
+        if (!_uiInitialized) return null;
+
+        if (clientPointDip.HasValue
+            && _isNavPaneExpanded
+            && NavDevicesScrollViewer.IsVisible
+            && NavDevicesScrollViewer.ScrollableHeight > 0
+            && NavDevicesScrollViewer.ActualWidth > 0
+            && NavDevicesScrollViewer.ActualHeight > 0)
+        {
+            try
+            {
+                Point navPt = TranslatePoint(clientPointDip.Value, NavDevicesScrollViewer);
+                if (navPt.X >= 0 && navPt.Y >= 0
+                    && navPt.X <= NavDevicesScrollViewer.ActualWidth
+                    && navPt.Y <= NavDevicesScrollViewer.ActualHeight)
+                {
+                    return NavDevicesScrollViewer;
+                }
+            }
+            catch
+            {
+                // Ignore if nav rail is not yet in layout
+            }
+        }
+
+        if (_isSettingsOpen && _settingsView != null)
+            return _settingsView.ContentScrollViewer;
+
+        if (_selectedDevice != null && _deviceDetailView != null)
+            return _deviceDetailView.ContentScrollViewer;
+
+        return AllDevicesScrollViewer;
+    }
+
+    internal static bool TryScrollViewerByWheelDelta(ScrollViewer? scrollViewer, int wheelDelta)
+    {
+        if (scrollViewer == null || wheelDelta == 0 || scrollViewer.ScrollableHeight <= 0)
+            return false;
+
+        int lines = SystemParameters.WheelScrollLines;
+        double stepPerNotch = lines > 0
+            ? lines * 16.0
+            : Math.Max(48.0, scrollViewer.ViewportHeight * 0.85);
+        double deltaOffset = -(wheelDelta / 120.0) * stepPerNotch;
+        double target = Math.Clamp(scrollViewer.VerticalOffset + deltaOffset, 0.0, scrollViewer.ScrollableHeight);
+        scrollViewer.ScrollToVerticalOffset(target);
+        return true;
+    }
+
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_selectedDevice == null && !_isSettingsOpen) return;
-
         if (_deviceDetailView != null && _deviceDetailView.IsEditingAlias && e.Key == Key.Escape)
         {
             _deviceDetailView.CancelAliasEdit();
@@ -994,12 +1093,41 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool isAltLeft = e.Key == Key.System && e.SystemKey == Key.Left && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
-        if (e.Key == Key.Escape || e.Key == Key.BrowserBack || isAltLeft)
+        if (_selectedDevice != null || _isSettingsOpen)
         {
-            _deviceDetailView?.CancelAliasEdit();
-            NavigateBackToAllDevices();
-            e.Handled = true;
+            bool isAltLeft = e.Key == Key.System && e.SystemKey == Key.Left && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+            if (e.Key == Key.Escape || e.Key == Key.BrowserBack || isAltLeft)
+            {
+                _deviceDetailView?.CancelAliasEdit();
+                NavigateBackToAllDevices();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (Keyboard.FocusedElement is System.Windows.Controls.TextBox
+            or System.Windows.Controls.Primitives.RangeBase
+            or System.Windows.Controls.RadioButton)
+        {
+            return;
+        }
+
+        if (e.Key is Key.PageDown or Key.PageUp or Key.Down or Key.Up or Key.Home or Key.End)
+        {
+            var sv = ResolveActiveScrollViewer(clientPointDip: null);
+            if (sv != null && sv.ScrollableHeight > 0)
+            {
+                switch (e.Key)
+                {
+                    case Key.PageDown: sv.PageDown(); break;
+                    case Key.PageUp: sv.PageUp(); break;
+                    case Key.Down: sv.LineDown(); break;
+                    case Key.Up: sv.LineUp(); break;
+                    case Key.Home: sv.ScrollToTop(); break;
+                    case Key.End: sv.ScrollToBottom(); break;
+                }
+                e.Handled = true;
+            }
         }
     }
 
