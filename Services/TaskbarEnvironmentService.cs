@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using ShowAllBatteries.Models;
 using Forms = System.Windows.Forms;
 using Point = System.Windows.Point;
 using Rect = System.Windows.Rect;
@@ -20,7 +21,54 @@ public readonly record struct ScreenGeometry(
     Rect WorkAreaDip,
     double DpiScaleX,
     double DpiScaleY,
-    bool IsPrimary);
+    bool IsPrimary,
+    string DeviceId = "DISPLAY1",
+    Rect PhysicalBoundsPx = default,
+    Rect PhysicalWorkAreaPx = default)
+{
+    public double SafeScaleX => DpiScaleX is > 0.25 and <= 8.0 ? DpiScaleX : 1.0;
+    public double SafeScaleY => DpiScaleY is > 0.25 and <= 8.0 ? DpiScaleY : 1.0;
+
+    public string NormalizedDeviceId => AppSettings.NormalizeMonitorId(DeviceId) ?? "DISPLAY1";
+
+    public Rect EffectivePhysicalBoundsPx =>
+        !PhysicalBoundsPx.IsEmpty && PhysicalBoundsPx.Width > 0 && PhysicalBoundsPx.Height > 0
+            ? PhysicalBoundsPx
+            : new Rect(
+                Math.Round(MonitorBoundsDip.Left * SafeScaleX),
+                Math.Round(MonitorBoundsDip.Top * SafeScaleY),
+                Math.Max(1, Math.Round(MonitorBoundsDip.Width * SafeScaleX)),
+                Math.Max(1, Math.Round(MonitorBoundsDip.Height * SafeScaleY)));
+
+    public Rect EffectivePhysicalWorkAreaPx =>
+        !PhysicalWorkAreaPx.IsEmpty && PhysicalWorkAreaPx.Width > 0 && PhysicalWorkAreaPx.Height > 0
+            ? PhysicalWorkAreaPx
+            : new Rect(
+                Math.Round(WorkAreaDip.Left * SafeScaleX),
+                Math.Round(WorkAreaDip.Top * SafeScaleY),
+                Math.Max(1, Math.Round(WorkAreaDip.Width * SafeScaleX)),
+                Math.Max(1, Math.Round(WorkAreaDip.Height * SafeScaleY)));
+
+    public Point DipToPhysicalPx(Point dip)
+    {
+        Rect phys = EffectivePhysicalBoundsPx;
+        double dxDip = dip.X - MonitorBoundsDip.Left;
+        double dyDip = dip.Y - MonitorBoundsDip.Top;
+        return new Point(
+            Math.Round(phys.Left + (dxDip * SafeScaleX)),
+            Math.Round(phys.Top + (dyDip * SafeScaleY)));
+    }
+
+    public Point PhysicalPxToDip(Point px)
+    {
+        Rect phys = EffectivePhysicalBoundsPx;
+        double dxPx = px.X - phys.Left;
+        double dyPx = px.Y - phys.Top;
+        return new Point(
+            MonitorBoundsDip.Left + (dxPx / SafeScaleX),
+            MonitorBoundsDip.Top + (dyPx / SafeScaleY));
+    }
+}
 
 public readonly record struct TaskbarEnvironmentSnapshot(
     TaskbarEdge Edge,
@@ -46,7 +94,13 @@ public readonly record struct InlineStripPlacement(
     double Left,
     double Top,
     bool IsInsideMenuBar,
-    double EffectiveRightOffsetDip);
+    double EffectiveRightOffsetDip,
+    bool IsFloating = false,
+    string MonitorId = "DISPLAY1",
+    ScreenGeometry TargetScreen = default,
+    Point PhysicalPositionPx = default,
+    bool WasClampedOrRecovered = false,
+    bool SnappedToEdge = false);
 
 /// <summary>
 /// Detects the active taskbar / third-party menu-bar edge (Top, Left, Right, Bottom), multi-monitor
@@ -58,6 +112,8 @@ public sealed class TaskbarEnvironmentService
 {
     public const double DefaultBelowMenuBarRightOffsetDip = 14.0;
     public const double MinimumMenuBarHeightForDockDip = 24.0;
+    public const double MiniHudEdgeMarginDip = 6.0;
+    public const double MiniHudMagneticSnapDip = 12.0;
 
     private const uint TH32CS_SNAPPROCESS = 0x00000002;
     private static readonly IntPtr INVALID_HANDLE_VALUE = new(-1);
@@ -103,14 +159,18 @@ public sealed class TaskbarEnvironmentService
         public IntPtr lParam;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Auto)]
-    private struct MONITORINFO
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct MONITORINFOEXW
     {
         public uint cbSize;
         public RECT rcMonitor;
         public RECT rcWork;
         public uint dwFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)]
+        public string szDevice;
     }
+
+    private delegate bool MonitorEnumProc(IntPtr hMonitor, IntPtr hdcMonitor, ref RECT lprcMonitor, IntPtr dwData);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct PROCESSENTRY32W
@@ -155,18 +215,43 @@ public sealed class TaskbarEnvironmentService
     [DllImport("user32.dll")]
     private static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
-    [DllImport("user32.dll", CharSet = CharSet.Auto)]
-    private static extern bool GetMonitorInfo(IntPtr hMonitor, ref MONITORINFO lpmi);
+    [DllImport("user32.dll")]
+    private static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr lprcClip, MonitorEnumProc lpfnEnum, IntPtr dwData);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "GetMonitorInfoW")]
+    private static extern bool GetMonitorInfoEx(IntPtr hMonitor, ref MONITORINFOEXW lpmi);
 
     [DllImport("shcore.dll")]
     private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
 
     private readonly Func<Point?, TaskbarEnvironmentSnapshot>? _snapshotOverride;
+    private readonly Func<IReadOnlyList<ScreenGeometry>>? _screensOverride;
     private TaskbarEnvironmentSnapshot? _cachedPrimarySnapshot;
+    private IReadOnlyList<ScreenGeometry>? _cachedScreens;
 
-    public TaskbarEnvironmentService(Func<Point?, TaskbarEnvironmentSnapshot>? snapshotOverride = null)
+    public TaskbarEnvironmentService(
+        Func<Point?, TaskbarEnvironmentSnapshot>? snapshotOverride = null,
+        Func<IReadOnlyList<ScreenGeometry>>? screensOverride = null)
     {
         _snapshotOverride = snapshotOverride;
+        _screensOverride = screensOverride;
+    }
+
+    public bool HasCustomOverride => _snapshotOverride != null || _screensOverride != null;
+
+    /// <summary>
+    /// Captures the current cursor coordinates in raw Win32 physical screen pixels.
+    /// </summary>
+    public static Point? TryCaptureCursorPhysicalPoint()
+    {
+        try
+        {
+            return GetCursorPos(out var pt) ? new Point(pt.X, pt.Y) : null;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>
@@ -180,6 +265,13 @@ public sealed class TaskbarEnvironmentService
             if (!GetCursorPos(out var pt))
                 return null;
 
+            var screens = ProbeAllLiveScreens();
+            if (screens.Count > 0)
+            {
+                var containing = FindScreenForPhysicalPoint(screens, new Point(pt.X, pt.Y));
+                return containing.PhysicalPxToDip(new Point(pt.X, pt.Y));
+            }
+
             var (scaleX, scaleY) = GetWpfScaleForPhysicalPoint(pt);
             return new Point(pt.X / scaleX, pt.Y / scaleY);
         }
@@ -187,6 +279,35 @@ public sealed class TaskbarEnvironmentService
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Returns all currently connected monitor geometries (cached in steady state; refreshed on WM_DISPLAYCHANGE / SPI_SETWORKAREA).
+    /// </summary>
+    public IReadOnlyList<ScreenGeometry> GetAllScreens(bool forceRefresh = false)
+    {
+        if (_screensOverride != null)
+        {
+            var custom = _screensOverride();
+            if (custom != null && custom.Count > 0)
+            {
+                return custom;
+            }
+        }
+
+        if (_snapshotOverride != null)
+        {
+            return new[] { _snapshotOverride(null).Screen };
+        }
+
+        if (!forceRefresh && _cachedScreens is { Count: > 0 })
+        {
+            return _cachedScreens;
+        }
+
+        var screens = ProbeAllLiveScreens();
+        _cachedScreens = screens;
+        return screens;
     }
 
     /// <summary>
@@ -205,7 +326,12 @@ public sealed class TaskbarEnvironmentService
             return _cachedPrimarySnapshot.Value;
         }
 
-        var snapshot = ProbeLiveEnvironment(clickPointDip: null);
+        var screens = _cachedScreens is { Count: > 0 } && !forceRefresh
+            ? _cachedScreens
+            : ProbeAllLiveScreens();
+        _cachedScreens = screens;
+
+        var snapshot = ProbeLiveEnvironment(clickPointDip: null, screens);
         _cachedPrimarySnapshot = snapshot;
         return snapshot;
     }
@@ -217,10 +343,23 @@ public sealed class TaskbarEnvironmentService
     {
         if (_snapshotOverride != null)
         {
-            return _snapshotOverride(anchorPointDip);
+            var overridden = _snapshotOverride(anchorPointDip);
+            if (anchorPointDip.HasValue && _screensOverride != null)
+            {
+                var customScreens = _screensOverride();
+                if (customScreens is { Count: > 0 })
+                {
+                    var targetScreen = FindNearestScreenForDipRect(
+                        customScreens,
+                        new Rect(anchorPointDip.Value.X, anchorPointDip.Value.Y, 1, 1));
+                    overridden = overridden with { Screen = targetScreen };
+                }
+            }
+            return overridden;
         }
 
-        var snapshot = ProbeLiveEnvironment(anchorPointDip);
+        var screens = GetAllScreens(forceRefresh: false);
+        var snapshot = ProbeLiveEnvironment(anchorPointDip, screens);
         if (!anchorPointDip.HasValue)
         {
             _cachedPrimarySnapshot = snapshot;
@@ -228,7 +367,15 @@ public sealed class TaskbarEnvironmentService
         return snapshot;
     }
 
-    public TaskbarEnvironmentSnapshot Refresh() => GetCurrentEnvironment(forceRefresh: true);
+    public TaskbarEnvironmentSnapshot Refresh()
+    {
+        _cachedScreens = null;
+        if (_screensOverride == null && _snapshotOverride == null)
+        {
+            _cachedScreens = ProbeAllLiveScreens();
+        }
+        return GetCurrentEnvironment(forceRefresh: true);
+    }
 
     /// <summary>
     /// Pure taskbar/menu-bar edge resolver combining tray click proximity, WorkArea insets (e.g. Muelle
@@ -386,9 +533,9 @@ public sealed class TaskbarEnvironmentService
                     double desired = anchorPointDip.Value.X - (w * 0.5);
                     left = Math.Clamp(desired, work.Left, maxLeft);
 
-                    // If opened from the below-bar Inline Battery Strip (inside WorkArea below the top bar),
+                    // If opened from the below-bar Inline Strip or upper-half Floating Mini-HUD,
                     // drop the flyout neatly right beneath the strip so it never covers it.
-                    if (anchorPointDip.Value.Y > work.Top + 4.0 && anchorPointDip.Value.Y < work.Top + 96.0)
+                    if (anchorPointDip.Value.Y > work.Top + 4.0 && anchorPointDip.Value.Y <= work.Bottom)
                     {
                         top = Math.Clamp(anchorPointDip.Value.Y + 4.0, work.Top, maxTop);
                     }
@@ -445,6 +592,23 @@ public sealed class TaskbarEnvironmentService
 
             default: // Bottom
             {
+                // If opened from a Free-Floating Mini-HUD parked inside the lower half of a monitor
+                // (well above the bottom taskbar band), pop the flyout cleanly above the Mini-HUD.
+                if (anchorPointDip.HasValue && anchorPointDip.Value.Y < work.Bottom - 44.0)
+                {
+                    double popLeft = Math.Clamp(anchorPointDip.Value.X - (w * 0.5), work.Left, maxLeft);
+                    double popTop = Math.Clamp(anchorPointDip.Value.Y - h - 4.0, work.Top, maxTop);
+                    return new FlyoutPlacement(
+                        Left: popLeft,
+                        Top: popTop,
+                        AnchorEdge: TaskbarEdge.Bottom,
+                        SlideHostMargin: new Thickness(14, 16, 14, 8),
+                        SlideStartX: 0.0,
+                        SlideStartY: -FlyoutTopSlideInOffset,
+                        SlideOutX: 0.0,
+                        SlideOutY: -FlyoutTopSlideOutOffset);
+                }
+
                 double left = maxLeft;
                 if (anchorPointDip.HasValue)
                 {
@@ -470,34 +634,284 @@ public sealed class TaskbarEnvironmentService
     }
 
     /// <summary>
-    /// Computes the clamped WPF placement for the glanceable Inline Battery Percentage Strip.
-    /// Always docks cleanly inside <see cref="ScreenGeometry.WorkAreaDip"/> directly below the top
-    /// menu bar / work-area edge so third-party menu bars (Muelle Notch/Bubble/AI/Media islands &amp;
-    /// topmost Z-order refreshes) can never overlap or hide it at any resolution.
+    /// Computes the clamped WPF placement for the Docked Inline Battery Strip ("BelowMenuBar")
+    /// or Free-Floating 2D Mini-HUD ("Floating").
     /// </summary>
     public static InlineStripPlacement ComputeInlineStripPlacement(
         TaskbarEnvironmentSnapshot env,
         string placementMode,
         double stripWidth,
         double stripHeight,
-        double? persistedRightOffsetDip)
+        double? persistedRightOffsetDip) =>
+        ComputeMiniHudPlacement(
+            env,
+            new[] { env.Screen },
+            placementMode,
+            stripWidth,
+            stripHeight,
+            persistedRightOffsetDip);
+
+    /// <summary>
+    /// Unified placement calculator for both Docked ("BelowMenuBar") and Free-Floating ("Floating") Mini-HUD modes.
+    /// Guarantees multi-monitor mixed-DPI accuracy, optional magnetic work-area edge/corner snapping, and automatic
+    /// nearest-monitor WorkArea bounds clamping when a monitor is disconnected or display resolution shrinks.
+    /// </summary>
+    public static InlineStripPlacement ComputeMiniHudPlacement(
+        TaskbarEnvironmentSnapshot env,
+        IReadOnlyList<ScreenGeometry>? allScreens,
+        string placementMode,
+        double stripWidth,
+        double stripHeight,
+        double? persistedRightOffsetDip,
+        string? persistedMonitorId = null,
+        double? persistedFloatingLeftDip = null,
+        double? persistedFloatingTopDip = null,
+        bool applyMagneticSnap = false)
     {
         double w = Math.Max(48.0, stripWidth);
-        Rect work = env.Screen.WorkAreaDip;
-        double desiredRightOffset = persistedRightOffsetDip ?? DefaultBelowMenuBarRightOffsetDip;
-        double minLeft = work.Left + 8.0;
-        double maxLeft = Math.Max(minLeft, work.Right - w - 8.0);
-        double left = Math.Clamp(work.Right - w - desiredRightOffset, minLeft, maxLeft);
-        double top = work.Top + (env.Edge == TaskbarEdge.Top ? 6.0 : 8.0);
-        double effectiveRightOffset = Math.Max(8.0, work.Right - w - left);
+        double h = Math.Max(18.0, stripHeight);
+        bool isFloating = string.Equals(placementMode, AppSettings.StripPlacementFloating, StringComparison.OrdinalIgnoreCase);
 
-        return new InlineStripPlacement(left, top, IsInsideMenuBar: false, effectiveRightOffset);
+        if (!isFloating)
+        {
+            Rect work = env.Screen.WorkAreaDip;
+            double desiredRightOffset = persistedRightOffsetDip ?? DefaultBelowMenuBarRightOffsetDip;
+            double minLeft = work.Left + 8.0;
+            double maxLeft = Math.Max(minLeft, work.Right - w - 8.0);
+            if (maxLeft < work.Left)
+            {
+                minLeft = work.Left;
+                maxLeft = work.Left;
+            }
+            double left = Math.Clamp(work.Right - w - desiredRightOffset, minLeft, maxLeft);
+            double desiredTop = work.Top + (env.Edge == TaskbarEdge.Top ? 6.0 : 8.0);
+            double maxTop = Math.Max(work.Top, work.Bottom - h - 4.0);
+            double top = Math.Clamp(desiredTop, work.Top, maxTop);
+            double effectiveRightOffset = Math.Max(8.0, work.Right - w - left);
+            Point physDocked = env.Screen.DipToPhysicalPx(new Point(left, top));
+            bool dockedClamped = persistedRightOffsetDip.HasValue
+                && Math.Abs(effectiveRightOffset - desiredRightOffset) > 0.5;
+
+            return new InlineStripPlacement(
+                Left: left,
+                Top: top,
+                IsInsideMenuBar: false,
+                EffectiveRightOffsetDip: effectiveRightOffset,
+                IsFloating: false,
+                MonitorId: env.Screen.NormalizedDeviceId,
+                TargetScreen: env.Screen,
+                PhysicalPositionPx: physDocked,
+                WasClampedOrRecovered: dockedClamped,
+                SnappedToEdge: false);
+        }
+
+        IReadOnlyList<ScreenGeometry> screens = allScreens is { Count: > 0 }
+            ? allScreens
+            : new[] { env.Screen };
+
+        string? normalizedTargetId = AppSettings.NormalizeMonitorId(persistedMonitorId);
+        ScreenGeometry? matchedMonitor = null;
+        if (normalizedTargetId != null)
+        {
+            for (int i = 0; i < screens.Count; i++)
+            {
+                if (string.Equals(screens[i].NormalizedDeviceId, normalizedTargetId, StringComparison.OrdinalIgnoreCase))
+                {
+                    matchedMonitor = screens[i];
+                    break;
+                }
+            }
+        }
+
+        // Initial Free-Floating placement (or after Reset Position): start cleanly near top-right of target/active monitor
+        if (!persistedFloatingLeftDip.HasValue || !persistedFloatingTopDip.HasValue
+            || !double.IsFinite(persistedFloatingLeftDip.Value) || !double.IsFinite(persistedFloatingTopDip.Value))
+        {
+            ScreenGeometry defaultScreen = matchedMonitor ?? env.Screen;
+            if (defaultScreen.WorkAreaDip.Width <= 0)
+            {
+                defaultScreen = screens[0];
+            }
+
+            Rect work = defaultScreen.WorkAreaDip;
+            var (minL, maxL, minT, maxT) = ComputeClampedWorkBounds(work, w, h, MiniHudEdgeMarginDip);
+            double initLeft = Math.Clamp(work.Right - w - DefaultBelowMenuBarRightOffsetDip, minL, maxL);
+            double initTop = Math.Clamp(work.Top + (env.Edge == TaskbarEdge.Top ? 6.0 : 10.0), minT, maxT);
+            Point physInit = defaultScreen.DipToPhysicalPx(new Point(initLeft, initTop));
+
+            return new InlineStripPlacement(
+                Left: initLeft,
+                Top: initTop,
+                IsInsideMenuBar: false,
+                EffectiveRightOffsetDip: Math.Max(MiniHudEdgeMarginDip, work.Right - w - initLeft),
+                IsFloating: true,
+                MonitorId: defaultScreen.NormalizedDeviceId,
+                TargetScreen: defaultScreen,
+                PhysicalPositionPx: physInit,
+                WasClampedOrRecovered: normalizedTargetId != null && !matchedMonitor.HasValue,
+                SnappedToEdge: false);
+        }
+
+        double rawLeft = persistedFloatingLeftDip.Value;
+        double rawTop = persistedFloatingTopDip.Value;
+        bool monitorDisconnectedRecovery = normalizedTargetId != null && !matchedMonitor.HasValue;
+
+        ScreenGeometry targetScreen = matchedMonitor
+            ?? FindNearestScreenForDipRect(screens, new Rect(rawLeft, rawTop, w, h));
+
+        Rect targetWork = targetScreen.WorkAreaDip;
+        var (minLeftFloat, maxLeftFloat, minTopFloat, maxTopFloat) =
+            ComputeClampedWorkBounds(targetWork, w, h, MiniHudEdgeMarginDip);
+
+        double clampedLeft = Math.Clamp(rawLeft, minLeftFloat, maxLeftFloat);
+        double clampedTop = Math.Clamp(rawTop, minTopFloat, maxTopFloat);
+        bool wasClamped = Math.Abs(clampedLeft - rawLeft) > 0.5 || Math.Abs(clampedTop - rawTop) > 0.5;
+        bool snapped = false;
+
+        if (applyMagneticSnap)
+        {
+            if (Math.Abs(clampedLeft - minLeftFloat) <= MiniHudMagneticSnapDip)
+            {
+                clampedLeft = minLeftFloat;
+                snapped = true;
+            }
+            else if (Math.Abs(maxLeftFloat - clampedLeft) <= MiniHudMagneticSnapDip)
+            {
+                clampedLeft = maxLeftFloat;
+                snapped = true;
+            }
+
+            if (Math.Abs(clampedTop - minTopFloat) <= MiniHudMagneticSnapDip)
+            {
+                clampedTop = minTopFloat;
+                snapped = true;
+            }
+            else if (Math.Abs(maxTopFloat - clampedTop) <= MiniHudMagneticSnapDip)
+            {
+                clampedTop = maxTopFloat;
+                snapped = true;
+            }
+        }
+
+        Point physPos = targetScreen.DipToPhysicalPx(new Point(clampedLeft, clampedTop));
+        return new InlineStripPlacement(
+            Left: clampedLeft,
+            Top: clampedTop,
+            IsInsideMenuBar: false,
+            EffectiveRightOffsetDip: Math.Max(MiniHudEdgeMarginDip, targetWork.Right - w - clampedLeft),
+            IsFloating: true,
+            MonitorId: targetScreen.NormalizedDeviceId,
+            TargetScreen: targetScreen,
+            PhysicalPositionPx: physPos,
+            WasClampedOrRecovered: monitorDisconnectedRecovery || wasClamped,
+            SnappedToEdge: snapped);
     }
 
-    private static TaskbarEnvironmentSnapshot ProbeLiveEnvironment(Point? clickPointDip)
+    public static ScreenGeometry FindScreenForPhysicalPoint(IReadOnlyList<ScreenGeometry> screens, Point physicalPt)
     {
-        ScreenGeometry screen = GetScreenGeometryForPoint(clickPointDip);
-        ScreenGeometry primary = screen.IsPrimary ? screen : GetScreenGeometryForPoint(null);
+        if (screens.Count == 0)
+        {
+            Rect primaryWork = SystemParameters.WorkArea;
+            Rect primaryBounds = new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+            return new ScreenGeometry(primaryBounds, primaryWork, 1.0, 1.0, IsPrimary: true);
+        }
+
+        ScreenGeometry best = screens[0];
+        double bestDistSq = double.MaxValue;
+        for (int i = 0; i < screens.Count; i++)
+        {
+            Rect bounds = screens[i].EffectivePhysicalBoundsPx;
+            if (physicalPt.X >= bounds.Left && physicalPt.X < bounds.Right
+                && physicalPt.Y >= bounds.Top && physicalPt.Y < bounds.Bottom)
+            {
+                return screens[i];
+            }
+
+            double dSq = SquaredDistanceToRect(physicalPt, bounds);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                best = screens[i];
+            }
+        }
+
+        return best;
+    }
+
+    public static ScreenGeometry FindNearestScreenForDipRect(IReadOnlyList<ScreenGeometry> screens, Rect desiredDipRect)
+    {
+        if (screens.Count == 0)
+        {
+            Rect primaryWork = SystemParameters.WorkArea;
+            Rect primaryBounds = new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+            return new ScreenGeometry(primaryBounds, primaryWork, 1.0, 1.0, IsPrimary: true);
+        }
+
+        Point center = new(
+            desiredDipRect.Left + (Math.Max(1.0, desiredDipRect.Width) * 0.5),
+            desiredDipRect.Top + (Math.Max(1.0, desiredDipRect.Height) * 0.5));
+
+        ScreenGeometry best = screens[0];
+        double bestDistSq = double.MaxValue;
+        for (int i = 0; i < screens.Count; i++)
+        {
+            Rect work = screens[i].WorkAreaDip;
+            if (center.X >= work.Left && center.X <= work.Right
+                && center.Y >= work.Top && center.Y <= work.Bottom)
+            {
+                return screens[i];
+            }
+
+            double dSq = SquaredDistanceToRect(center, work);
+            if (dSq < bestDistSq)
+            {
+                bestDistSq = dSq;
+                best = screens[i];
+            }
+        }
+
+        return best;
+    }
+
+    private static (double MinLeft, double MaxLeft, double MinTop, double MaxTop) ComputeClampedWorkBounds(
+        Rect work,
+        double width,
+        double height,
+        double margin)
+    {
+        double minLeft = work.Left + margin;
+        double maxLeft = work.Right - width - margin;
+        if (maxLeft < minLeft)
+        {
+            minLeft = work.Left;
+            maxLeft = Math.Max(work.Left, work.Right - width);
+        }
+
+        double minTop = work.Top + margin;
+        double maxTop = work.Bottom - height - margin;
+        if (maxTop < minTop)
+        {
+            minTop = work.Top;
+            maxTop = Math.Max(work.Top, work.Bottom - height);
+        }
+
+        return (minLeft, maxLeft, minTop, maxTop);
+    }
+
+    private static double SquaredDistanceToRect(Point pt, Rect rect)
+    {
+        double dx = pt.X < rect.Left ? (rect.Left - pt.X) : (pt.X > rect.Right ? (pt.X - rect.Right) : 0.0);
+        double dy = pt.Y < rect.Top ? (rect.Top - pt.Y) : (pt.Y > rect.Bottom ? (pt.Y - rect.Bottom) : 0.0);
+        return (dx * dx) + (dy * dy);
+    }
+
+    private static TaskbarEnvironmentSnapshot ProbeLiveEnvironment(
+        Point? clickPointDip,
+        IReadOnlyList<ScreenGeometry>? preloadedScreens = null)
+    {
+        var screens = preloadedScreens is { Count: > 0 } ? preloadedScreens : ProbeAllLiveScreens();
+        ScreenGeometry screen = GetScreenGeometryForPoint(clickPointDip, screens);
+        ScreenGeometry primary = screen.IsPrimary ? screen : GetScreenGeometryForPoint(null, screens);
 
         IntPtr trayHwnd = FindWindowW("Shell_TrayWnd", null);
         bool isNativeVisible = trayHwnd != IntPtr.Zero && IsWindowVisible(trayHwnd);
@@ -612,47 +1026,161 @@ public sealed class TaskbarEnvironmentService
         return names;
     }
 
-    private static ScreenGeometry GetScreenGeometryForPoint(Point? pointDip)
+    private static IReadOnlyList<ScreenGeometry> ProbeAllLiveScreens()
     {
+        var list = new List<ScreenGeometry>(4);
         try
         {
             var (primaryScaleX, primaryScaleY) = GetPrimaryWpfScale();
-            POINT probePt;
-            if (pointDip.HasValue)
-            {
-                probePt = new POINT
+            var rawMonitors = new List<(IntPtr Handle, MONITORINFOEXW Info, double ScaleX, double ScaleY)>(4);
+
+            EnumDisplayMonitors(
+                IntPtr.Zero,
+                IntPtr.Zero,
+                (IntPtr hMon, IntPtr _, ref RECT _, IntPtr _) =>
                 {
-                    X = (int)Math.Round(pointDip.Value.X * primaryScaleX),
-                    Y = (int)Math.Round(pointDip.Value.Y * primaryScaleY)
-                };
-            }
-            else
-            {
-                probePt = new POINT { X = 0, Y = 0 };
-            }
+                    var mi = new MONITORINFOEXW { cbSize = (uint)Marshal.SizeOf<MONITORINFOEXW>() };
+                    if (hMon != IntPtr.Zero && GetMonitorInfoEx(hMon, ref mi))
+                    {
+                        var (sx, sy) = GetMonitorScaleOrFallback(hMon, primaryScaleX, primaryScaleY);
+                        if ((mi.dwFlags & MONITORINFOF_PRIMARY) != 0)
+                        {
+                            primaryScaleX = sx;
+                            primaryScaleY = sy;
+                        }
+                        rawMonitors.Add((hMon, mi, sx, sy));
+                    }
+                    return true;
+                },
+                IntPtr.Zero);
 
-            IntPtr hMonitor = MonitorFromPoint(probePt, MONITOR_DEFAULTTONEAREST);
-            var mi = new MONITORINFO { cbSize = (uint)Marshal.SizeOf<MONITORINFO>() };
-            if (hMonitor != IntPtr.Zero && GetMonitorInfo(hMonitor, ref mi))
+            for (int i = 0; i < rawMonitors.Count; i++)
             {
-                var (scaleX, scaleY) = GetMonitorScaleOrFallback(hMonitor, primaryScaleX, primaryScaleY);
-                var boundsDip = new Rect(
-                    mi.rcMonitor.Left / scaleX,
-                    mi.rcMonitor.Top / scaleY,
-                    Math.Max(1, (mi.rcMonitor.Right - mi.rcMonitor.Left) / scaleX),
-                    Math.Max(1, (mi.rcMonitor.Bottom - mi.rcMonitor.Top) / scaleY));
-                var workDip = new Rect(
-                    mi.rcWork.Left / scaleX,
-                    mi.rcWork.Top / scaleY,
-                    Math.Max(1, (mi.rcWork.Right - mi.rcWork.Left) / scaleX),
-                    Math.Max(1, (mi.rcWork.Bottom - mi.rcWork.Top) / scaleY));
+                var item = rawMonitors[i];
+                bool isPrimary = (item.Info.dwFlags & MONITORINFOF_PRIMARY) != 0;
+                string devId = AppSettings.NormalizeMonitorId(item.Info.szDevice) ?? $"DISPLAY{i + 1}";
+                list.Add(BuildMonitorScreenGeometry(
+                    item.Info.rcMonitor,
+                    item.Info.rcWork,
+                    item.ScaleX,
+                    item.ScaleY,
+                    isPrimary,
+                    devId,
+                    primaryScaleX,
+                    primaryScaleY));
+            }
+        }
+        catch
+        {
+            // Fall through to primary screen fallback if enumeration fails
+        }
 
-                return new ScreenGeometry(
-                    MonitorBoundsDip: boundsDip,
-                    WorkAreaDip: workDip,
-                    DpiScaleX: scaleX,
-                    DpiScaleY: scaleY,
-                    IsPrimary: (mi.dwFlags & MONITORINFOF_PRIMARY) != 0);
+        if (list.Count == 0)
+        {
+            Rect primaryWork = SystemParameters.WorkArea;
+            Rect primaryBounds = new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+            list.Add(new ScreenGeometry(primaryBounds, primaryWork, 1.0, 1.0, IsPrimary: true, DeviceId: "DISPLAY1"));
+        }
+
+        return list;
+    }
+
+    internal static ScreenGeometry BuildMonitorScreenGeometry(
+        int monLeftPx,
+        int monTopPx,
+        int monRightPx,
+        int monBottomPx,
+        int workLeftPx,
+        int workTopPx,
+        int workRightPx,
+        int workBottomPx,
+        double scaleX,
+        double scaleY,
+        bool isPrimary,
+        string deviceId,
+        double primaryScaleX,
+        double primaryScaleY)
+    {
+        double sx = scaleX is > 0.25 and <= 8.0 ? scaleX : 1.0;
+        double sy = scaleY is > 0.25 and <= 8.0 ? scaleY : 1.0;
+        double psx = primaryScaleX is > 0.25 and <= 8.0 ? primaryScaleX : sx;
+        double psy = primaryScaleY is > 0.25 and <= 8.0 ? primaryScaleY : sy;
+
+        int physW = Math.Max(1, monRightPx - monLeftPx);
+        int physH = Math.Max(1, monBottomPx - monTopPx);
+        int physWorkW = Math.Max(1, workRightPx - workLeftPx);
+        int physWorkH = Math.Max(1, workBottomPx - workTopPx);
+
+        double widthDip = physW / sx;
+        double heightDip = physH / sy;
+
+        double leftDip = monLeftPx >= 0
+            ? (monLeftPx / psx)
+            : (monRightPx <= 0 ? ((monRightPx / psx) - widthDip) : (monLeftPx / sx));
+        double topDip = monTopPx >= 0
+            ? (monTopPx / psy)
+            : (monBottomPx <= 0 ? ((monBottomPx / psy) - heightDip) : (monTopPx / sy));
+
+        double workLeftDip = leftDip + ((workLeftPx - monLeftPx) / sx);
+        double workTopDip = topDip + ((workTopPx - monTopPx) / sy);
+        double workWidthDip = physWorkW / sx;
+        double workHeightDip = physWorkH / sy;
+
+        return new ScreenGeometry(
+            MonitorBoundsDip: new Rect(leftDip, topDip, widthDip, heightDip),
+            WorkAreaDip: new Rect(workLeftDip, workTopDip, workWidthDip, workHeightDip),
+            DpiScaleX: sx,
+            DpiScaleY: sy,
+            IsPrimary: isPrimary,
+            DeviceId: AppSettings.NormalizeMonitorId(deviceId) ?? "DISPLAY1",
+            PhysicalBoundsPx: new Rect(monLeftPx, monTopPx, physW, physH),
+            PhysicalWorkAreaPx: new Rect(workLeftPx, workTopPx, physWorkW, physWorkH));
+    }
+
+    private static ScreenGeometry BuildMonitorScreenGeometry(
+        RECT rcMonitor,
+        RECT rcWork,
+        double scaleX,
+        double scaleY,
+        bool isPrimary,
+        string deviceId,
+        double primaryScaleX,
+        double primaryScaleY) =>
+        BuildMonitorScreenGeometry(
+            rcMonitor.Left,
+            rcMonitor.Top,
+            rcMonitor.Right,
+            rcMonitor.Bottom,
+            rcWork.Left,
+            rcWork.Top,
+            rcWork.Right,
+            rcWork.Bottom,
+            scaleX,
+            scaleY,
+            isPrimary,
+            deviceId,
+            primaryScaleX,
+            primaryScaleY);
+
+    private static ScreenGeometry GetScreenGeometryForPoint(
+        Point? pointDip,
+        IReadOnlyList<ScreenGeometry>? preloadedScreens = null)
+    {
+        try
+        {
+            var screens = preloadedScreens is { Count: > 0 } ? preloadedScreens : ProbeAllLiveScreens();
+            if (screens.Count > 0)
+            {
+                if (!pointDip.HasValue)
+                {
+                    for (int i = 0; i < screens.Count; i++)
+                    {
+                        if (screens[i].IsPrimary) return screens[i];
+                    }
+                    return screens[0];
+                }
+
+                return FindNearestScreenForDipRect(screens, new Rect(pointDip.Value.X, pointDip.Value.Y, 1, 1));
             }
         }
         catch
@@ -662,7 +1190,7 @@ public sealed class TaskbarEnvironmentService
 
         Rect primaryWork = SystemParameters.WorkArea;
         Rect primaryBounds = new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
-        return new ScreenGeometry(primaryBounds, primaryWork, 1.0, 1.0, IsPrimary: true);
+        return new ScreenGeometry(primaryBounds, primaryWork, 1.0, 1.0, IsPrimary: true, DeviceId: "DISPLAY1");
     }
 
     private static (double ScaleX, double ScaleY) GetPrimaryWpfScale()
@@ -705,19 +1233,12 @@ public sealed class TaskbarEnvironmentService
 
     private static (double ScaleX, double ScaleY) GetMonitorScaleOrFallback(IntPtr hMonitor, double fallbackX, double fallbackY)
     {
-        // On System-DPI-aware WPF apps, WPF maps all screen coords by primary scale unless Per-Monitor-V2 is enabled.
-        // If GetDpiForMonitor agrees with the physical/WPF ratio, use it; otherwise respect WPF's active scale.
+        // Under .NET 10 WPF Per-Monitor-V2 DPI awareness, GetDpiForMonitor returns each monitor's exact effective scale.
         try
         {
-            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0 && dpiX >= 96 && dpiY >= 96)
+            if (GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, out uint dpiX, out uint dpiY) == 0 && dpiX >= 72 && dpiY >= 72)
             {
-                double sx = dpiX / 96.0;
-                double sy = dpiY / 96.0;
-                // Only diverge from fallback when the process itself is seeing true physical pixels (fallback > 1.01 or dpi == 96)
-                if (Math.Abs(fallbackX - 1.0) > 0.01 || Math.Abs(sx - 1.0) < 0.01)
-                {
-                    return (sx, sy);
-                }
+                return (dpiX / 96.0, dpiY / 96.0);
             }
         }
         catch { }

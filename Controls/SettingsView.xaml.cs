@@ -24,6 +24,9 @@ public partial class SettingsView : System.Windows.Controls.UserControl
 
     public bool IsShowRecentlyInactiveChecked => ShowRecentlyInactiveToggle.IsChecked == true;
     public bool IsInlineBatteryStripChecked => InlineBatteryStripToggle.IsChecked == true;
+    public bool IsStripFloatingModeSelected => StripModeFloatingRadio.IsChecked == true;
+    public bool IsStripPositionLockedChecked => StripLockPositionToggle.IsChecked == true;
+    public bool IsResetStripPositionEnabled => ResetStripPositionButton.IsEnabled;
     public bool IsRetroCellsEnabled => TrayStyleRetroCellsRadio.IsEnabled;
     public bool IsFluentSpectrumEnabled => TrayStyleFluentSpectrumRadio.IsEnabled;
     public bool IsMonochromeCellsEnabled => TrayStyleMonochromeCellsRadio.IsEnabled;
@@ -36,6 +39,19 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     public void SetShowRecentlyInactiveToggle(bool enabled)
     {
         ShowRecentlyInactiveToggle.IsChecked = enabled;
+    }
+
+    public void SetInlineStripFloatingMode(bool floating)
+    {
+        if (floating)
+            StripModeFloatingRadio.IsChecked = true;
+        else
+            StripModeDockedRadio.IsChecked = true;
+    }
+
+    public void SetInlineStripLockPosition(bool locked)
+    {
+        StripLockPositionToggle.IsChecked = locked;
     }
 
     public void LoadSettings(AppSettings settings, TaskbarEnvironmentSnapshot? environment = null)
@@ -63,16 +79,24 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             ApplyTrayHostRestrictions();
 
             InlineBatteryStripToggle.IsChecked = _currentSettings.InlineBatteryStripEnabled;
-            StripClickFlyoutRadio.IsChecked = !string.Equals(
+            StripModeFloatingRadio.IsChecked = _currentSettings.IsMiniHudFloating;
+            StripModeDockedRadio.IsChecked = !_currentSettings.IsMiniHudFloating;
+            StripLockPositionToggle.IsChecked = _currentSettings.InlineStripLockPosition;
+
+            bool isOpenDash = string.Equals(
                 _currentSettings.InlineStripClickAction,
                 AppSettings.StripClickOpenDashboard,
                 StringComparison.OrdinalIgnoreCase);
-            StripClickDashboardRadio.IsChecked = string.Equals(
+            bool isToggleFlyout = string.Equals(
                 _currentSettings.InlineStripClickAction,
-                AppSettings.StripClickOpenDashboard,
+                AppSettings.StripClickToggleFlyout,
                 StringComparison.OrdinalIgnoreCase);
+            StripClickInspectRadio.IsChecked = !isOpenDash && !isToggleFlyout;
+            StripClickFlyoutRadio.IsChecked = isToggleFlyout;
+            StripClickDashboardRadio.IsChecked = isOpenDash;
+
             StripAutoHideFullscreenToggle.IsChecked = _currentSettings.InlineStripAutoHideInFullscreen;
-            ResetStripPositionButton.IsEnabled = _currentSettings.InlineStripRightOffsetDip.HasValue;
+            ResetStripPositionButton.IsEnabled = _currentSettings.HasCustomStripPosition;
 
             LowBatteryNoticesToggle.IsChecked = _currentSettings.LowBatteryNoticesEnabled;
             GentleThresholdSlider.Value = _currentSettings.GentleThresholdPercent;
@@ -180,17 +204,26 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     private void ResetStripPositionButton_Click(object sender, RoutedEventArgs e)
     {
         if (_isLoading) return;
-        _currentSettings.InlineStripRightOffsetDip = null;
+        if (_currentSettings.IsMiniHudFloating)
+        {
+            _currentSettings.MiniHudMonitorId = null;
+            _currentSettings.MiniHudFloatingLeftDip = null;
+            _currentSettings.MiniHudFloatingTopDip = null;
+        }
+        else
+        {
+            _currentSettings.InlineStripRightOffsetDip = null;
+        }
         ResetStripPositionButton.IsEnabled = false;
-        EmitSettingsChanged("Strip position reset");
+        EmitSettingsChanged("Mini-HUD position reset");
     }
 
     private void SettingControl_Changed(object sender, RoutedEventArgs e)
     {
         if (_isLoading || !IsLoaded) return;
 
-        UpdateSubSectionStates();
         ReadUiIntoSettings();
+        UpdateSubSectionStates();
         EmitSettingsChanged("Saved");
     }
 
@@ -228,10 +261,15 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         }
 
         _currentSettings.InlineBatteryStripEnabled = InlineBatteryStripToggle.IsChecked == true;
-        _currentSettings.InlineStripPlacement = AppSettings.StripPlacementBelowMenuBar;
+        _currentSettings.InlineStripPlacement = StripModeFloatingRadio.IsChecked == true
+            ? AppSettings.StripPlacementFloating
+            : AppSettings.StripPlacementBelowMenuBar;
+        _currentSettings.InlineStripLockPosition = StripLockPositionToggle.IsChecked == true;
         _currentSettings.InlineStripClickAction = StripClickDashboardRadio.IsChecked == true
             ? AppSettings.StripClickOpenDashboard
-            : AppSettings.StripClickToggleFlyout;
+            : (StripClickFlyoutRadio.IsChecked == true
+                ? AppSettings.StripClickToggleFlyout
+                : AppSettings.StripClickInspectDevice);
         _currentSettings.InlineStripAutoHideInFullscreen = StripAutoHideFullscreenToggle.IsChecked == true;
 
         _currentSettings.LowBatteryNoticesEnabled = LowBatteryNoticesToggle.IsChecked == true;
@@ -261,7 +299,14 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     {
         InlineStripOptionsPanel.IsEnabled = InlineBatteryStripToggle.IsChecked == true;
         InlineStripOptionsPanel.Opacity = InlineStripOptionsPanel.IsEnabled ? 1.0 : 0.48;
-        ResetStripPositionButton.IsEnabled = InlineStripOptionsPanel.IsEnabled && _currentSettings.InlineStripRightOffsetDip.HasValue;
+        bool floating = StripModeFloatingRadio.IsChecked == true;
+        StripModeHintText.Text = floating
+            ? "Drag freely in 2D across any connected monitor with magnetic edge snapping & off-screen recovery"
+            : "Anchored cleanly below your top menu bar / desktop edge · drag horizontally to adjust";
+        bool hasCustomPos = floating
+            ? (_currentSettings.MiniHudFloatingLeftDip.HasValue || _currentSettings.MiniHudFloatingTopDip.HasValue || !string.IsNullOrWhiteSpace(_currentSettings.MiniHudMonitorId))
+            : _currentSettings.InlineStripRightOffsetDip.HasValue;
+        ResetStripPositionButton.IsEnabled = InlineStripOptionsPanel.IsEnabled && hasCustomPos;
 
         LowBatteryOptionsPanel.IsEnabled = LowBatteryNoticesToggle.IsChecked == true;
         LowBatteryOptionsPanel.Opacity = LowBatteryOptionsPanel.IsEnabled ? 1.0 : 0.48;

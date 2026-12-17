@@ -127,6 +127,8 @@ internal static class Program
                 $"Pass --app-exe <path> (resolved '{appExePath ?? "<null>"}')"));
         }
 
+        RunTest(results, "24. Mini-HUD Free-Floating Multi-Monitor Clamping, Lock, Device Clicks & GPU Hygiene", TestMiniHudMultiMonitorClampingAndDeviceClicks);
+
         PrintReport(results);
 
         bool allPassed = results.All(r => r.Passed);
@@ -2847,6 +2849,406 @@ internal static class Program
         finally
         {
             try { if (!proc.HasExited) proc.Kill(true); } catch { }
+        }
+    }
+
+    private static string TestMiniHudMultiMonitorClampingAndDeviceClicks()
+    {
+        // 1. Verify mixed-DPI multi-monitor geometry builder & physical<->DIP bijection (200% Primary + 150% Right + 100% Left)
+        var geoPrimary200 = TaskbarEnvironmentService.BuildMonitorScreenGeometry(
+            monLeftPx: 0, monTopPx: 0, monRightPx: 3840, monBottomPx: 2160,
+            workLeftPx: 0, workTopPx: 64, workRightPx: 3840, workBottomPx: 2160,
+            scaleX: 2.0, scaleY: 2.0, isPrimary: true, deviceId: @"\\.\DISPLAY1",
+            primaryScaleX: 2.0, primaryScaleY: 2.0);
+        var geoRight150 = TaskbarEnvironmentService.BuildMonitorScreenGeometry(
+            monLeftPx: 3840, monTopPx: 0, monRightPx: 7680, monBottomPx: 2160,
+            workLeftPx: 3840, workTopPx: 0, workRightPx: 7680, workBottomPx: 2088,
+            scaleX: 1.5, scaleY: 1.5, isPrimary: false, deviceId: @"\\.\DISPLAY2",
+            primaryScaleX: 2.0, primaryScaleY: 2.0);
+        var geoLeft100 = TaskbarEnvironmentService.BuildMonitorScreenGeometry(
+            monLeftPx: -1920, monTopPx: 0, monRightPx: 0, monBottomPx: 1080,
+            workLeftPx: -1856, workTopPx: 0, workRightPx: 0, workBottomPx: 1080,
+            scaleX: 1.0, scaleY: 1.0, isPrimary: false, deviceId: @"\\.\DISPLAY3",
+            primaryScaleX: 2.0, primaryScaleY: 2.0);
+
+        Assert(geoPrimary200.NormalizedDeviceId == "DISPLAY1"
+               && geoRight150.NormalizedDeviceId == "DISPLAY2"
+               && geoLeft100.NormalizedDeviceId == "DISPLAY3",
+            "Monitor IDs must strip Win32 '\\\\.\\' device prefixes cleanly");
+        Assert(Math.Abs(geoPrimary200.MonitorBoundsDip.Width - 1920.0) < 0.01
+               && Math.Abs(geoRight150.MonitorBoundsDip.Left - 1920.0) < 0.01
+               && Math.Abs(geoRight150.MonitorBoundsDip.Width - 2560.0) < 0.01
+               && Math.Abs(geoLeft100.MonitorBoundsDip.Left - (-1920.0)) < 0.01
+               && Math.Abs(geoLeft100.MonitorBoundsDip.Right - 0.0) < 0.01,
+            $"Mixed-DPI monitors must tile without DIP overlap: L={geoLeft100.MonitorBoundsDip}, P={geoPrimary200.MonitorBoundsDip}, R={geoRight150.MonitorBoundsDip}");
+
+        foreach (var screen in new[] { geoPrimary200, geoRight150, geoLeft100 })
+        {
+            var sampleDip = new System.Windows.Point(
+                screen.WorkAreaDip.Left + (screen.WorkAreaDip.Width * 0.65),
+                screen.WorkAreaDip.Top + (screen.WorkAreaDip.Height * 0.4));
+            var px = screen.DipToPhysicalPx(sampleDip);
+            var roundTripDip = screen.PhysicalPxToDip(px);
+            Assert(Math.Abs(roundTripDip.X - sampleDip.X) <= 1.0 && Math.Abs(roundTripDip.Y - sampleDip.Y) <= 1.0,
+                $"Physical<->DIP bijection drifted on {screen.NormalizedDeviceId}: {sampleDip} -> {px} -> {roundTripDip}");
+        }
+
+        // 2. Live E2E Mini-HUD window across offscreen simulated 3-monitor topology (Muelle + Native Win11 4-edge shells)
+        string tempSettingsPath = Path.Combine(Path.GetTempPath(), $"sab_minihud_settings_{Guid.NewGuid():N}.json");
+        try
+        {
+            var settingsSvc = new SettingsService(tempSettingsPath);
+
+            // Keep offscreen test topology inside [-11000..-4500] DIPs so physical pixels stay well inside
+            // Win32's signed 16-bit WM_MOVE coordinate range [-32768..+32767] even on 200%/250%-DPI hosts.
+            ScreenGeometry screen1 = new(
+                MonitorBoundsDip: new Rect(-9000, 0, 1920, 1080),
+                WorkAreaDip: new Rect(-9000, 32, 1920, 1048),
+                DpiScaleX: 2.0,
+                DpiScaleY: 2.0,
+                IsPrimary: true,
+                DeviceId: "DISPLAY1");
+            ScreenGeometry screen2 = new(
+                MonitorBoundsDip: new Rect(-7080, 0, 2560, 1440),
+                WorkAreaDip: new Rect(-7080, 0, 2560, 1392),
+                DpiScaleX: 1.5,
+                DpiScaleY: 1.5,
+                IsPrimary: false,
+                DeviceId: "DISPLAY2");
+            ScreenGeometry screen3 = new(
+                MonitorBoundsDip: new Rect(-10920, 0, 1920, 1080),
+                WorkAreaDip: new Rect(-10856, 0, 1856, 1080),
+                DpiScaleX: 1.0,
+                DpiScaleY: 1.0,
+                IsPrimary: false,
+                DeviceId: "DISPLAY3");
+
+            TaskbarEdge activeShellEdge = TaskbarEdge.Top;
+            bool isMuelleHost = true;
+            var activeScreens = new List<ScreenGeometry> { screen1, screen2, screen3 };
+
+            var envSvc = new TaskbarEnvironmentService(
+                snapshotOverride: _ => new TaskbarEnvironmentSnapshot(
+                    Edge: activeShellEdge,
+                    Screen: screen1,
+                    IsRestrictedTrayHost: isMuelleHost,
+                    DetectedHostName: isMuelleHost ? "Muelle" : null,
+                    IsNativeTaskbarVisible: !isMuelleHost,
+                    TopBarHeightDip: activeShellEdge == TaskbarEdge.Top ? 32 : 0,
+                    NativeTaskbarRectDip: null),
+                screensOverride: () => activeScreens);
+
+            var notifSvc = new UserNotificationStateService(suppressOverride: () => false, fullscreenOverride: () => false);
+
+            var mx4 = new DeviceInfo
+            {
+                Id = "hud:mx4",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 76,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4",
+                SortPriority = 10
+            };
+            var q11 = new DeviceInfo
+            {
+                Id = "hud:q11",
+                Name = "Keychron Q11 Ultra 8K",
+                Brand = "Keychron",
+                Category = DeviceCategory.Keyboard,
+                State = DeviceConnectionState.Charging,
+                BatteryPercent = 54,
+                IsCharging = true,
+                ConnectionType = ConnectionType.KeychronUltraLink,
+                ConnectionLabel = "Keychron Ultra-Link 8K",
+                IconKey = "keychron_q11_ultra",
+                SortPriority = 20
+            };
+            var airpods = new DeviceInfo
+            {
+                Id = "hud:app3",
+                Name = "AirPods Pro 3",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 85,
+                LeftBatteryPercent = 90,
+                RightBatteryPercent = 85,
+                CaseBatteryPercent = 70,
+                IsCaseCharging = true,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_pro_3",
+                SortPriority = 30
+            };
+
+            var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { mx4, q11, airpods } };
+            using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
+
+            var initSettings = AppSettings.CreateDefaults();
+            initSettings.InlineBatteryStripEnabled = true;
+            initSettings.SetDeviceAlias(DeviceMonitorService.CanonicalDeviceKey(mx4), "Desk MX Master");
+            Assert(settingsSvc.Save(initSettings), "Failed to save initial Mini-HUD settings");
+
+            var win = new MainWindow(
+                monitor,
+                autoStartMonitor: false,
+                createTrayIcon: false,
+                initialSettings: initSettings,
+                settingsService: settingsSvc,
+                notificationStateService: notifSvc,
+                taskbarEnvironment: envSvc)
+            {
+                Left = -20000,
+                Top = -20000,
+                ShowActivated = false,
+                ShowInTaskbar = false
+            };
+
+            try
+            {
+                win.Show();
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                PumpWpfLayout(win);
+                Assert(win.InlineStrip != null, "Mini-HUD strip must be instantiated when enabled");
+                var strip = win.InlineStrip!;
+                PumpWpfLayout(strip);
+
+                // 2a. Dual-Shell Validation in Docked ("BelowMenuBar") mode:
+                //     Muelle Top Menu Bar (Top=38, zero menu-bar overlap) -> Native Win11 Bottom, Left, Right, Top taskbars
+                Assert(!strip.IsFloatingMode && !strip.IsPositionLocked, "Mini-HUD must start in unlocked Docked mode");
+                Assert(Math.Abs(strip.Top - 38.0) < 0.5, $"Muelle BelowMenuBar expected Top=38, got {strip.Top}");
+
+                var shellConfigs = new (TaskbarEdge Edge, Rect WorkArea)[]
+                {
+                    (TaskbarEdge.Bottom, new Rect(-9000, 0, 1920, 1032)),
+                    (TaskbarEdge.Left,   new Rect(-8936, 0, 1856, 1080)),
+                    (TaskbarEdge.Right,  new Rect(-9000, 0, 1856, 1080)),
+                    (TaskbarEdge.Top,    new Rect(-9000, 40, 1920, 1040))
+                };
+                isMuelleHost = false;
+                foreach (var cfg in shellConfigs)
+                {
+                    activeShellEdge = cfg.Edge;
+                    screen1 = screen1 with { WorkAreaDip = cfg.WorkArea };
+                    activeScreens[0] = screen1;
+                    win.HandleShellGeometryChanged();
+                    PumpWpfLayout(strip);
+                    Assert(strip.Left >= cfg.WorkArea.Left + 7.5
+                           && strip.Left + strip.ActualWidth <= cfg.WorkArea.Right - 7.5
+                           && strip.Top >= cfg.WorkArea.Top
+                           && strip.Top + strip.ActualHeight <= cfg.WorkArea.Bottom,
+                        $"Native Win11 {cfg.Edge} taskbar docked strip out of WorkArea: ({strip.Left}, {strip.Top}, {strip.ActualWidth}x{strip.ActualHeight}) vs {cfg.WorkArea}");
+                }
+
+                // Restore Muelle Top Bar geometry on DISPLAY1
+                isMuelleHost = true;
+                activeShellEdge = TaskbarEdge.Top;
+                screen1 = screen1 with { WorkAreaDip = new Rect(-9000, 32, 1920, 1048) };
+                activeScreens[0] = screen1;
+                win.HandleShellGeometryChanged();
+                PumpWpfLayout(strip);
+
+                // 2b. Verify Custom Alias tooltip & Multi-Component AirPods Pro 3 (L / R / Case) chip display
+                Assert(strip.RenderedDeviceCount == 3, $"Expected 3 rendered chips, got {strip.RenderedDeviceCount}");
+                string? mxTip = strip.GetRenderedChipTooltip(0);
+                Assert(mxTip != null && mxTip.Contains("Desk MX Master", StringComparison.Ordinal),
+                    $"Mini-HUD chip tooltip must reflect custom alias 'Desk MX Master', got '{mxTip}'");
+                string? airpodsChipText = strip.GetRenderedChipText(2);
+                Assert(airpodsChipText == "L 90% · R 85% · Case 70%⚡",
+                    $"Mini-HUD AirPods Pro 3 chip must display multi-component L/R/Case summary, got '{airpodsChipText}'");
+
+                // 3. Switch Docked -> Free-Floating Mini-HUD via Right-Click ContextMenu & verify live SettingsView sync
+                win.OpenSettings();
+                PumpWpfLayout(win);
+                Assert(win.SettingsPanelView != null && !win.SettingsPanelView.IsStripFloatingModeSelected,
+                    "SettingsView must initially reflect Docked mode");
+
+                static System.Windows.Controls.MenuItem FindMenuItem(System.Windows.Controls.ContextMenu cm, string tag) =>
+                    cm.Items.OfType<System.Windows.Controls.MenuItem>().First(m => string.Equals(m.Tag as string, tag, StringComparison.Ordinal));
+
+                var menu1 = strip.BuildQuickContextMenu(strip.GetRenderedChipDevice(0));
+                Assert(menu1.Items.OfType<System.Windows.Controls.MenuItem>().Any(m => (m.Header as string)?.Contains("Desk MX Master") == true),
+                    "Right-clicking a device chip should surface 'Inspect <Alias>' action");
+                FindMenuItem(menu1, "ModeFloating").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                PumpWpfLayout(win);
+                PumpWpfLayout(strip);
+
+                Assert(strip.IsFloatingMode, "Mini-HUD should enter Free-Floating mode after clicking 'Mode: Free-Floating Mini-HUD'");
+                Assert(win.SettingsPanelView!.IsStripFloatingModeSelected, "SettingsView should live-sync Free-Floating radio selection");
+
+                // 4. 2D Cross-Monitor Drag onto 150%-DPI Secondary Monitor (DISPLAY2) + Magnetic Corner Snapping
+                //    Move into middle of DISPLAY2 (-7080.. -4520, Y=0..1392)
+                double deltaToDisplay2X = (-6200.0) - strip.Left;
+                double deltaToDisplay2Y = 420.0 - strip.Top;
+                Assert(strip.TryDragByDip(deltaToDisplay2X, deltaToDisplay2Y), "2D drag onto DISPLAY2 should succeed when unlocked");
+                PumpWpfLayout(strip);
+                Assert(strip.ActiveMonitorId == "DISPLAY2"
+                       && Math.Abs(strip.Left - (-6200.0)) < 1.0
+                       && Math.Abs(strip.Top - 420.0) < 1.0,
+                    $"Expected Mini-HUD at (-6200, 420) on DISPLAY2, got ({strip.Left}, {strip.Top}) on {strip.ActiveMonitorId}");
+
+                // Drag within 8 DIP of DISPLAY2's bottom-right WorkArea corner -> must magnetically snap to exact edge margin!
+                double nearRightEdge = (screen2.WorkAreaDip.Right - strip.ActualWidth - TaskbarEnvironmentService.MiniHudEdgeMarginDip) - 7.0;
+                double nearBottomEdge = (screen2.WorkAreaDip.Bottom - strip.ActualHeight - TaskbarEnvironmentService.MiniHudEdgeMarginDip) - 8.0;
+                Assert(strip.TryDragByDip(nearRightEdge - strip.Left, nearBottomEdge - strip.Top), "Corner snap drag should succeed");
+                PumpWpfLayout(strip);
+                Assert(strip.LastPlacement.SnappedToEdge
+                       && Math.Abs(strip.Left - (screen2.WorkAreaDip.Right - strip.ActualWidth - TaskbarEnvironmentService.MiniHudEdgeMarginDip)) < 0.6
+                       && Math.Abs(strip.Top - (screen2.WorkAreaDip.Bottom - strip.ActualHeight - TaskbarEnvironmentService.MiniHudEdgeMarginDip)) < 0.6,
+                    $"Magnetic corner snap failed on DISPLAY2: placement={strip.LastPlacement}");
+
+                // Mixed-DPI & Light/Dark layout synchronization check (zero 1px clipping or collapse)
+                strip.SynchronizeDpiLayout();
+                ThemeManager.SetPreference(AppThemePreference.Light);
+                PumpWpfLayout(strip);
+                Assert(strip.ActualHeight >= 25.5 && strip.ActualWidth >= 120.0,
+                    $"Mixed-DPI / Light-theme strip layout clipped: {strip.ActualWidth}x{strip.ActualHeight}");
+                ThemeManager.SetPreference(AppThemePreference.Dark);
+                PumpWpfLayout(strip);
+
+                // 5. Lock Position toggle & persistence verification
+                double lockedLeft = strip.Left;
+                double lockedTop = strip.Top;
+                var menuLock = strip.BuildQuickContextMenu();
+                FindMenuItem(menuLock, "LockPosition").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                PumpWpfLayout(win);
+
+                Assert(strip.IsPositionLocked && win.SettingsPanelView.IsStripPositionLockedChecked,
+                    "Lock Position should activate on strip and sync to SettingsView");
+                Assert(!strip.TryDragByDip(-500.0, -300.0), "Dragging MUST be blocked while Lock Position is enabled");
+                Assert(Math.Abs(strip.Left - lockedLeft) < 0.05 && Math.Abs(strip.Top - lockedTop) < 0.05,
+                    "Locked Mini-HUD coordinates must not move on attempted drag");
+
+                settingsSvc.Flush();
+                var persistedFloating = settingsSvc.Load();
+                Assert(persistedFloating.IsMiniHudFloating
+                       && persistedFloating.InlineStripLockPosition
+                       && persistedFloating.MiniHudMonitorId == "DISPLAY2"
+                       && persistedFloating.MiniHudFloatingLeftDip.HasValue
+                       && persistedFloating.MiniHudFloatingTopDip.HasValue,
+                    "settings.json must persist Floating mode, LockPosition, MonitorId=DISPLAY2, and logical X/Y");
+
+                // 6. Disconnected-Monitor & Shrunk-Resolution Bounds Clamping (zero off-screen stranding!)
+                // 6a. Unplug DISPLAY2 (right monitor vanishes on WM_DISPLAYCHANGE) -> must recover inside DISPLAY1 WorkArea!
+                activeScreens = new List<ScreenGeometry> { screen1, screen3 };
+                win.HandleShellGeometryChanged();
+                PumpWpfLayout(strip);
+                Assert(strip.ActiveMonitorId == "DISPLAY1"
+                       && strip.LastPlacement.WasClampedOrRecovered
+                       && strip.Left >= screen1.WorkAreaDip.Left
+                       && strip.Left + strip.ActualWidth <= screen1.WorkAreaDip.Right
+                       && strip.Top >= screen1.WorkAreaDip.Top
+                       && strip.Top + strip.ActualHeight <= screen1.WorkAreaDip.Bottom,
+                    $"Disconnected DISPLAY2 failed to clamp inside DISPLAY1 WorkArea: ({strip.Left}, {strip.Top}) on {strip.ActiveMonitorId}");
+
+                // 6b. Reconnect DISPLAY2 -> automatically restores back to saved desk spot on DISPLAY2!
+                activeScreens = new List<ScreenGeometry> { screen1, screen2, screen3 };
+                win.HandleShellGeometryChanged();
+                PumpWpfLayout(strip);
+                Assert(strip.ActiveMonitorId == "DISPLAY2" && Math.Abs(strip.Left - lockedLeft) < 1.0,
+                    $"Reconnected DISPLAY2 should restore saved monitor placement, got ({strip.Left}, {strip.Top}) on {strip.ActiveMonitorId}");
+
+                // 6c. Unlock, drag onto negative-coordinate Left Monitor (DISPLAY3), then unplug DISPLAY3 -> clamps onto left edge of DISPLAY1
+                win.SettingsPanelView.SetInlineStripLockPosition(false);
+                PumpWpfLayout(win);
+                Assert(!strip.IsPositionLocked, "Unlocking from SettingsView must unlock strip");
+                Assert(strip.TryDragByDip((-10400.0) - strip.Left, 240.0 - strip.Top), "Drag onto left monitor DISPLAY3 failed");
+                Assert(strip.ActiveMonitorId == "DISPLAY3", $"Expected DISPLAY3, got {strip.ActiveMonitorId}");
+
+                activeScreens = new List<ScreenGeometry> { screen1 };
+                win.HandleShellGeometryChanged();
+                PumpWpfLayout(strip);
+                Assert(strip.ActiveMonitorId == "DISPLAY1"
+                       && strip.LastPlacement.WasClampedOrRecovered
+                       && Math.Abs(strip.Left - (screen1.WorkAreaDip.Left + TaskbarEnvironmentService.MiniHudEdgeMarginDip)) < 1.0,
+                    $"Disconnected left monitor DISPLAY3 failed to clamp onto left edge of DISPLAY1: Left={strip.Left}");
+
+                // 6d. Park near bottom-right of DISPLAY1, then shrink DISPLAY1 resolution from 1920x1080 to 1024x600 -> clamps cleanly!
+                Assert(strip.TryDragByDip((-7350.0) - strip.Left, 960.0 - strip.Top), "Drag to bottom-right of DISPLAY1 failed");
+                screen1 = screen1 with
+                {
+                    MonitorBoundsDip = new Rect(-9000, 0, 1024, 600),
+                    WorkAreaDip = new Rect(-9000, 32, 1024, 568)
+                };
+                activeScreens = new List<ScreenGeometry> { screen1 };
+                win.HandleShellGeometryChanged();
+                PumpWpfLayout(strip);
+                Assert(strip.Left >= screen1.WorkAreaDip.Left
+                       && strip.Left + strip.ActualWidth <= screen1.WorkAreaDip.Right
+                       && strip.Top >= screen1.WorkAreaDip.Top
+                       && strip.Top + strip.ActualHeight <= screen1.WorkAreaDip.Bottom,
+                    $"Shrunk 1024x600 resolution failed to clamp Mini-HUD inside WorkArea: ({strip.Left}, {strip.Top}, {strip.ActualWidth}x{strip.ActualHeight})");
+
+                // 7. Interactive Per-Device Chip Click -> DeviceDetailView & Lower-Half Background Click -> Upward Flyout
+                Assert(strip.ClickDeviceChip(0), "ClickDeviceChip(0) failed");
+                PumpWpfLayout(win);
+                Assert(win.SelectedDevice != null && win.SelectedDevice.Id == "hud:mx4"
+                       && win.DetailView != null && win.DetailView.IsVisible
+                       && win.DetailView.DisplayedTitleText == "Desk MX Master",
+                    $"Clicking chip 0 must open Desk MX Master in DeviceDetailView, got '{win.SelectedDevice?.DisplayName}'");
+
+                Assert(strip.ClickDeviceChip(2), "ClickDeviceChip(2) for AirPods Pro 3 failed");
+                PumpWpfLayout(win);
+                Assert(win.SelectedDevice != null && win.SelectedDevice.Id == "hud:app3",
+                    $"Clicking chip 2 must switch DeviceDetailView to AirPods Pro 3, got '{win.SelectedDevice?.Id}'");
+
+                // Background click while strip sits near the bottom of 1024x600 screen -> pops TrayFlyoutWindow cleanly ABOVE strip
+                strip.ClickStripBackground();
+                Assert(win.TrayFlyout != null && win.TrayFlyout.IsVisible, "Background click in InspectDevice mode must toggle Quick-Glance Flyout");
+                PumpWpfLayout(win.TrayFlyout!);
+                Assert(win.TrayFlyout!.Top <= strip.Top,
+                    $"Lower-half floating Mini-HUD flyout must open above strip (flyout.Top={win.TrayFlyout.Top}, strip.Top={strip.Top})");
+                win.TrayFlyout.HideFlyout(animate: false);
+
+                // Reset Position via right-click menu
+                var menuReset = strip.BuildQuickContextMenu();
+                var resetItem = FindMenuItem(menuReset, "ResetPosition");
+                Assert(resetItem.IsEnabled, "Reset Position menu item should be enabled after custom drag");
+                resetItem.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                PumpWpfLayout(strip);
+                settingsSvc.Flush();
+                Assert(!settingsSvc.Load().HasCustomStripPosition, "Reset Position must clear persisted floating coordinates");
+
+                // 8. < 50 ms update latency & Gate 5 GPU Hygiene (0 DropShadowEffects, 0 steady-state animations) in Floating mode
+                double totalTickMs = 0;
+                for (int iter = 0; iter < 5; iter++)
+                {
+                    q11.BatteryPercent = 55 + iter;
+                    airpods.CaseBatteryPercent = 71 + iter;
+                    var sw = Stopwatch.StartNew();
+                    monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                    PumpWpfLayout(strip);
+                    sw.Stop();
+                    totalTickMs += sw.Elapsed.TotalMilliseconds;
+                }
+                double avgFloatingTickMs = totalTickMs / 5.0;
+                Assert(avgFloatingTickMs < MaxOpenAndScanBudgetMs,
+                    $"Floating Mini-HUD update avg {avgFloatingTickMs:F2} ms exceeded < {MaxOpenAndScanBudgetMs} ms budget");
+
+                var stripBorders = FindVisualChildren<System.Windows.Controls.Border>(strip);
+                Assert(stripBorders.All(b => b.Effect == null), "Floating Mini-HUD must maintain 0 GPU DropShadowEffects (Gate 5)");
+
+                // Hide Mini-HUD via right-click menu
+                var menuHide = strip.BuildQuickContextMenu();
+                FindMenuItem(menuHide, "HideStrip").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                Assert(win.InlineStrip == null && !win.CurrentSettings.InlineBatteryStripEnabled,
+                    "Hide Mini-HUD Strip must close window and persist disabled state");
+
+                return $"3-mon mixed-DPI (200/150/100%) OK, Muelle+4-edge Win11 OK, Float/Snap/Lock/Reset OK, disconnected+shrunk clamp OK, chip->DetailView & L/R/Case OK, tick-avg={avgFloatingTickMs:F2}ms (<50ms), 0 effects";
+            }
+            finally
+            {
+                win.CloseForTest();
+            }
+        }
+        finally
+        {
+            ThemeManager.SetPreference(AppThemePreference.System);
+            try { if (File.Exists(tempSettingsPath)) File.Delete(tempSettingsPath); } catch { }
         }
     }
 

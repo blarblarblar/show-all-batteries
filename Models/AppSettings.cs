@@ -20,9 +20,12 @@ public sealed class AppSettings
 
     public const string StripPlacementInsideMenuBar = "InsideMenuBar";
     public const string StripPlacementBelowMenuBar = "BelowMenuBar";
+    public const string StripPlacementFloating = "Floating";
 
+    public const string StripClickInspectDevice = "InspectDevice";
     public const string StripClickToggleFlyout = "ToggleFlyout";
     public const string StripClickOpenDashboard = "OpenDashboard";
+    public const int MaxMonitorIdLength = 64;
 
     public bool StartWithWindows { get; set; }
     public bool DynamicTrayIconEnabled { get; set; } = true;
@@ -42,15 +45,18 @@ public sealed class AppSettings
     public bool InlineBatteryStripEnabled { get; set; } = false;
 
     /// <summary>
-    /// Inline battery strip vertical placement: "BelowMenuBar" (default — compact frosted Acrylic pill
-    /// docked cleanly below the top menu bar / work-area edge with zero Z-order or Notch/Bubble collisions).
+    /// Mini-HUD / Inline battery strip placement mode:
+    /// "BelowMenuBar" (default — docked cleanly below top menu bar / desktop edge with zero widget collisions)
+    /// or "Floating" (free-floating 2D Mini-HUD draggable across any connected monitor).
     /// </summary>
     public string InlineStripPlacement { get; set; } = StripPlacementBelowMenuBar;
 
     /// <summary>
-    /// Left-click action for the inline battery percentage strip: "ToggleFlyout" (default) or "OpenDashboard".
+    /// Left-click action for the Mini-HUD / Inline battery strip:
+    /// "InspectDevice" (default — clicking a device chip opens its Device Detail View; empty/background area toggles Flyout),
+    /// "ToggleFlyout", or "OpenDashboard".
     /// </summary>
-    public string InlineStripClickAction { get; set; } = StripClickToggleFlyout;
+    public string InlineStripClickAction { get; set; } = StripClickInspectDevice;
 
     /// <summary>
     /// Automatically hide the inline battery percentage strip while a fullscreen game, video, or presentation is active.
@@ -58,10 +64,40 @@ public sealed class AppSettings
     public bool InlineStripAutoHideInFullscreen { get; set; } = true;
 
     /// <summary>
-    /// Optional user-dragged horizontal distance (in WPF DIPs) from the right edge of the target screen.
+    /// Optional user-dragged horizontal distance (in WPF DIPs) from the right edge of the target screen in Docked mode.
     /// Null uses the automatic default offset for the active placement mode.
     /// </summary>
     public double? InlineStripRightOffsetDip { get; set; }
+
+    /// <summary>
+    /// Locks the Mini-HUD / Inline strip position so accidental mouse drags do not move it when clicking device chips.
+    /// </summary>
+    public bool InlineStripLockPosition { get; set; } = false;
+
+    /// <summary>
+    /// Normalized display identifier (e.g., "DISPLAY1", "DISPLAY2") where the Free-Floating Mini-HUD was placed.
+    /// </summary>
+    public string? MiniHudMonitorId { get; set; }
+
+    /// <summary>
+    /// Persisted logical X coordinate (in WPF DIPs) of the Free-Floating Mini-HUD.
+    /// </summary>
+    public double? MiniHudFloatingLeftDip { get; set; }
+
+    /// <summary>
+    /// Persisted logical Y coordinate (in WPF DIPs) of the Free-Floating Mini-HUD.
+    /// </summary>
+    public double? MiniHudFloatingTopDip { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsMiniHudFloating =>
+        string.Equals(InlineStripPlacement, StripPlacementFloating, StringComparison.OrdinalIgnoreCase);
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool HasCustomStripPosition =>
+        IsMiniHudFloating
+            ? (MiniHudFloatingLeftDip.HasValue || MiniHudFloatingTopDip.HasValue || !string.IsNullOrWhiteSpace(MiniHudMonitorId))
+            : InlineStripRightOffsetDip.HasValue;
 
     public bool LowBatteryNoticesEnabled { get; set; } = true;
     public int GentleThresholdPercent { get; set; } = DefaultGentleThresholdPercent;
@@ -218,6 +254,39 @@ public sealed class AppSettings
         CustomDeviceAliases = normalized;
     }
 
+    /// <summary>
+    /// Normalizes a Win32 GDI monitor device string (such as "\\.\DISPLAY2") into a clean,
+    /// portable identifier ("DISPLAY2") suitable for settings.json persistence.
+    /// </summary>
+    public static string? NormalizeMonitorId(string? rawMonitorId)
+    {
+        if (string.IsNullOrWhiteSpace(rawMonitorId))
+            return null;
+
+        ReadOnlySpan<char> span = rawMonitorId.AsSpan().Trim();
+        if (span.StartsWith(@"\\.\", StringComparison.Ordinal))
+            span = span[4..];
+        else if (span.StartsWith(@"\\?\", StringComparison.Ordinal))
+            span = span[4..];
+
+        while (span.Length > 0 && (span[0] == '\\' || span[0] == '/' || char.IsWhiteSpace(span[0]) || char.IsControl(span[0])))
+        {
+            span = span[1..];
+        }
+        while (span.Length > 0 && (char.IsWhiteSpace(span[^1]) || char.IsControl(span[^1])))
+        {
+            span = span[..^1];
+        }
+
+        if (span.IsEmpty)
+            return null;
+
+        if (span.Length > MaxMonitorIdLength)
+            span = span[..MaxMonitorIdLength];
+
+        return span.ToString();
+    }
+
     public AppSettings Normalize()
     {
         GentleThresholdPercent = Math.Clamp(GentleThresholdPercent, 10, 50);
@@ -247,13 +316,22 @@ public sealed class AppSettings
         else
             TrayIconStyle = TrayStyleRetroCells;
 
-        // Always normalize to BelowMenuBar so the strip sits cleanly in WorkArea without fighting Muelle's
-        // HWND_TOPMOST ticks or colliding with Notch/Bubble/Media/AI Usage islands.
-        InlineStripPlacement = StripPlacementBelowMenuBar;
+        // Normalize Mini-HUD mode: "Floating" for 2D multi-monitor free-floating HUD; all other/legacy values
+        // (including "InsideMenuBar" and "BelowMenuBar") normalize to "BelowMenuBar" so docked mode sits cleanly
+        // in WorkArea without fighting Muelle's HWND_TOPMOST ticks or Notch/Bubble/Media/AI islands.
+        InlineStripPlacement =
+            string.Equals(InlineStripPlacement, StripPlacementFloating, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(InlineStripPlacement, "FreeFloating", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(InlineStripPlacement, "MiniHud", StringComparison.OrdinalIgnoreCase)
+                ? StripPlacementFloating
+                : StripPlacementBelowMenuBar;
 
-        InlineStripClickAction = string.Equals(InlineStripClickAction, StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase)
-            ? StripClickOpenDashboard
-            : StripClickToggleFlyout;
+        if (string.Equals(InlineStripClickAction, StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase))
+            InlineStripClickAction = StripClickOpenDashboard;
+        else if (string.Equals(InlineStripClickAction, StripClickToggleFlyout, StringComparison.OrdinalIgnoreCase))
+            InlineStripClickAction = StripClickToggleFlyout;
+        else
+            InlineStripClickAction = StripClickInspectDevice;
 
         if (InlineStripRightOffsetDip.HasValue)
         {
@@ -261,6 +339,19 @@ public sealed class AppSettings
             InlineStripRightOffsetDip = double.IsFinite(offset)
                 ? Math.Clamp(offset, 0.0, 10000.0)
                 : null;
+        }
+
+        MiniHudMonitorId = NormalizeMonitorId(MiniHudMonitorId);
+        if (MiniHudFloatingLeftDip.HasValue && MiniHudFloatingTopDip.HasValue
+            && double.IsFinite(MiniHudFloatingLeftDip.Value) && double.IsFinite(MiniHudFloatingTopDip.Value))
+        {
+            MiniHudFloatingLeftDip = Math.Clamp(MiniHudFloatingLeftDip.Value, -32768.0, 32768.0);
+            MiniHudFloatingTopDip = Math.Clamp(MiniHudFloatingTopDip.Value, -32768.0, 32768.0);
+        }
+        else
+        {
+            MiniHudFloatingLeftDip = null;
+            MiniHudFloatingTopDip = null;
         }
 
         if (!string.Equals(ThemeMode, "Dark", StringComparison.OrdinalIgnoreCase) &&
@@ -300,6 +391,10 @@ public sealed class AppSettings
             InlineStripClickAction = InlineStripClickAction,
             InlineStripAutoHideInFullscreen = InlineStripAutoHideInFullscreen,
             InlineStripRightOffsetDip = InlineStripRightOffsetDip,
+            InlineStripLockPosition = InlineStripLockPosition,
+            MiniHudMonitorId = MiniHudMonitorId,
+            MiniHudFloatingLeftDip = MiniHudFloatingLeftDip,
+            MiniHudFloatingTopDip = MiniHudFloatingTopDip,
             LowBatteryNoticesEnabled = LowBatteryNoticesEnabled,
             GentleThresholdPercent = GentleThresholdPercent,
             CriticalThresholdPercent = CriticalThresholdPercent,
