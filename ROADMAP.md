@@ -16,8 +16,8 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M–L | None | Implemented |
 | **5** | `v2.0.1` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Recovery Fix** | M | On-hand devices | Implemented |
 | **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak)** | S–M | None | Implemented |
-| **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | Planned |
-| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Planned |
+| **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | In Progress |
+| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | In Progress |
 | **9** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
 | **10** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
