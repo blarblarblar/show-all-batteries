@@ -123,10 +123,11 @@
             CornerRadius="6"
             BorderThickness="1"
             Padding="7,0"
-            Cursor="Hand"
-            ToolTip="Click a device to inspect · Drag to reposition · Right-click for Mini-HUD options">
+            ClipToBounds="True"
+            Cursor="Hand">
         <StackPanel x:Name="ItemsPanel"
                     Orientation="Horizontal"
-                    VerticalAlignment="Center" />
+                    VerticalAlignment="Center"
+                    ClipToBounds="True" />
     </Border>
 </Window>

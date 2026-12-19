@@ -102,6 +102,13 @@ public readonly record struct InlineStripPlacement(
     bool WasClampedOrRecovered = false,
     bool SnappedToEdge = false);
 
+public readonly record struct RadialIslandPlacement(
+    double Left,
+    double Top,
+    bool OpensUpward,
+    ScreenGeometry TargetScreen,
+    Point PhysicalPositionPx);
+
 /// <summary>
 /// Detects the active taskbar / third-party menu-bar edge (Top, Left, Right, Bottom), multi-monitor
 /// work-area bounds, and restricted/proxy tray hosts (such as Muelle) where dynamic HICON updates
@@ -805,6 +812,65 @@ public sealed class TaskbarEnvironmentService
             PhysicalPositionPx: physPos,
             WasClampedOrRecovered: monitorDisconnectedRecovery || wasClamped,
             SnappedToEdge: snapped);
+    }
+
+    /// <summary>
+    /// Computes the clamped multi-monitor placement for the expanded Concentric Activity-Ring Island
+    /// anchored directly below (or above, when near the bottom edge) the resting 26px Mini Pill.
+    /// </summary>
+    public static RadialIslandPlacement ComputeRadialIslandPlacement(
+        InlineStripPlacement pillPlacement,
+        double pillWidthDip,
+        double pillHeightDip,
+        double islandWidthDip,
+        double islandHeightDip)
+    {
+        ScreenGeometry screen = pillPlacement.TargetScreen;
+        if (screen.WorkAreaDip.Width <= 0 || screen.WorkAreaDip.Height <= 0)
+        {
+            Rect primaryWork = SystemParameters.WorkArea;
+            Rect primaryBounds = new(0, 0, SystemParameters.PrimaryScreenWidth, SystemParameters.PrimaryScreenHeight);
+            screen = new ScreenGeometry(primaryBounds, primaryWork, 1.0, 1.0, IsPrimary: true, DeviceId: "DISPLAY1");
+        }
+
+        Rect work = screen.WorkAreaDip;
+        double pw = Math.Max(48.0, pillWidthDip);
+        double ph = Math.Max(18.0, pillHeightDip);
+        double iw = Math.Max(160.0, islandWidthDip);
+        double ih = Math.Max(70.0, islandHeightDip);
+
+        var (minLeft, maxLeft, minTop, maxTop) = ComputeClampedWorkBounds(work, iw, ih, MiniHudEdgeMarginDip);
+
+        double distToRight = work.Right - (pillPlacement.Left + pw);
+        double distToLeft = pillPlacement.Left - work.Left;
+        double desiredLeft;
+        if (distToRight <= 56.0 && distToRight <= distToLeft)
+        {
+            desiredLeft = (pillPlacement.Left + pw) - iw;
+        }
+        else if (distToLeft <= 56.0)
+        {
+            desiredLeft = pillPlacement.Left;
+        }
+        else
+        {
+            desiredLeft = (pillPlacement.Left + (pw * 0.5)) - (iw * 0.5);
+        }
+
+        double left = Math.Clamp(desiredLeft, minLeft, maxLeft);
+
+        const double gapDip = 5.0;
+        double spaceBelow = work.Bottom - (pillPlacement.Top + ph + gapDip);
+        double spaceAbove = (pillPlacement.Top - gapDip) - work.Top;
+        bool opensUpward = spaceBelow < ih && spaceAbove > spaceBelow;
+
+        double desiredTop = opensUpward
+            ? (pillPlacement.Top - ih - gapDip)
+            : (pillPlacement.Top + ph + gapDip);
+        double top = Math.Clamp(desiredTop, minTop, maxTop);
+
+        Point physPos = screen.DipToPhysicalPx(new Point(left, top));
+        return new RadialIslandPlacement(left, top, opensUpward, screen, physPos);
     }
 
     public static ScreenGeometry FindScreenForPhysicalPoint(IReadOnlyList<ScreenGeometry> screens, Point physicalPt)

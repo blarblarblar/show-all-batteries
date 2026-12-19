@@ -166,12 +166,19 @@ public partial class InlineBatteryStripWindow : Window
 
     private string _placementMode = AppSettings.StripPlacementBelowMenuBar;
     private string _clickAction = AppSettings.StripClickInspectDevice;
+    private bool _expandOnHover = true;
     private bool _lockPosition;
     private bool _autoHideInFullscreen = true;
     private double? _persistedRightOffsetDip;
     private string? _persistedMonitorId;
     private double? _persistedFloatingLeftDip;
     private double? _persistedFloatingTopDip;
+
+    private MiniHudRadialIslandWindow? _radialIsland;
+    private System.Windows.Threading.DispatcherTimer? _hoverOpenTimer;
+    private System.Windows.Threading.DispatcherTimer? _hoverCloseTimer;
+    private bool _isPointerInsideIsland;
+    private bool _isContextMenuOpen;
 
     private bool _isHiddenByFullscreen;
     private bool _isHovered;
@@ -200,9 +207,12 @@ public partial class InlineBatteryStripWindow : Window
     public bool IsHiddenByFullscreen => _isHiddenByFullscreen;
     public bool IsInsideMenuBar => _isInsideMenuBar;
     public bool IsFloatingMode => string.Equals(_placementMode, AppSettings.StripPlacementFloating, StringComparison.OrdinalIgnoreCase);
+    public bool IsExpandOnHoverEnabled => _expandOnHover;
     public bool IsPositionLocked => _lockPosition;
     public string ActiveMonitorId => string.IsNullOrWhiteSpace(_lastPlacement.MonitorId) ? "DISPLAY1" : _lastPlacement.MonitorId;
     public InlineStripPlacement LastPlacement => _lastPlacement;
+    public MiniHudRadialIslandWindow? RadialIsland => _radialIsland;
+    public bool IsRadialIslandVisible => _radialIsland is { IsVisible: true };
 
     public InlineBatteryStripWindow(
         ObservableCollection<DeviceInfo> devices,
@@ -248,16 +258,23 @@ public partial class InlineBatteryStripWindow : Window
             ? AppSettings.StripPlacementFloating
             : AppSettings.StripPlacementBelowMenuBar;
         bool visualConfigChanged = !string.Equals(_placementMode, nextMode, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(_clickAction, settings.InlineStripClickAction, StringComparison.OrdinalIgnoreCase);
+            || !string.Equals(_clickAction, settings.InlineStripClickAction, StringComparison.OrdinalIgnoreCase)
+            || _expandOnHover != settings.InlineStripExpandOnHover;
 
         _placementMode = nextMode;
         _clickAction = settings.InlineStripClickAction;
+        _expandOnHover = settings.InlineStripExpandOnHover;
         _lockPosition = settings.InlineStripLockPosition;
         _autoHideInFullscreen = settings.InlineStripAutoHideInFullscreen;
         _persistedRightOffsetDip = settings.InlineStripRightOffsetDip;
         _persistedMonitorId = settings.MiniHudMonitorId;
         _persistedFloatingLeftDip = settings.MiniHudFloatingLeftDip;
         _persistedFloatingTopDip = settings.MiniHudFloatingTopDip;
+
+        if (_expandOnHover && IsRadialIslandVisible && !_isHovered && !_isPointerInsideIsland)
+        {
+            HideRadialIsland();
+        }
 
         UpdateChromeAffordances();
         if (wasFloating != IsFloatingMode)
@@ -279,6 +296,119 @@ public partial class InlineBatteryStripWindow : Window
     {
         ApplyChromePalette();
         RefreshDevices(forceRebuild: true);
+        _radialIsland?.RefreshTheme();
+    }
+
+    public MiniHudRadialIslandWindow ShowRadialIsland()
+    {
+        CancelHoverTimers();
+        EnsureRadialIslandCreated();
+        _radialIsland!.ShowAnchoredToPill(
+            _lastPlacement,
+            GetEffectiveStripWidthDip(),
+            GetEffectiveStripHeightDip(),
+            IsFloatingMode);
+        return _radialIsland;
+    }
+
+    public void HideRadialIsland()
+    {
+        CancelHoverTimers();
+        _isPointerInsideIsland = false;
+        _radialIsland?.HideIsland();
+    }
+
+    public void ToggleRadialIsland()
+    {
+        if (IsRadialIslandVisible)
+            HideRadialIsland();
+        else
+            ShowRadialIsland();
+    }
+
+    private void EnsureRadialIslandCreated()
+    {
+        if (_radialIsland != null) return;
+
+        _radialIsland = new MiniHudRadialIslandWindow(
+            _devices,
+            _taskbarEnvironment,
+            onSelectDevice: dev =>
+            {
+                _isPointerInsideIsland = false;
+                _onDeviceChipClicked(dev);
+            },
+            onRefresh: _onRefresh);
+
+        _radialIsland.PointerEnteredIsland += () =>
+        {
+            _isPointerInsideIsland = true;
+            _hoverCloseTimer?.Stop();
+        };
+        _radialIsland.PointerLeftIsland += () =>
+        {
+            _isPointerInsideIsland = false;
+            if (_expandOnHover && !_isHovered)
+            {
+                ScheduleHoverClose();
+            }
+        };
+    }
+
+    private void ScheduleHoverOpen()
+    {
+        _hoverCloseTimer?.Stop();
+        if (IsRadialIslandVisible || _isDetached || _isContextMenuOpen || (_isPointerPressed && _dragMoved))
+            return;
+
+        if (_hoverOpenTimer == null)
+        {
+            _hoverOpenTimer = new System.Windows.Threading.DispatcherTimer(
+                TimeSpan.FromMilliseconds(85),
+                System.Windows.Threading.DispatcherPriority.Normal,
+                (_, _) =>
+                {
+                    _hoverOpenTimer?.Stop();
+                    if (!_isDetached && _expandOnHover && _isHovered && !_isContextMenuOpen && !(_isPointerPressed && _dragMoved))
+                    {
+                        ShowRadialIsland();
+                    }
+                },
+                Dispatcher);
+        }
+        _hoverOpenTimer.Stop();
+        _hoverOpenTimer.Start();
+    }
+
+    private void ScheduleHoverClose()
+    {
+        _hoverOpenTimer?.Stop();
+        if (!IsRadialIslandVisible)
+            return;
+
+        if (_hoverCloseTimer == null)
+        {
+            _hoverCloseTimer = new System.Windows.Threading.DispatcherTimer(
+                TimeSpan.FromMilliseconds(180),
+                System.Windows.Threading.DispatcherPriority.Normal,
+                (_, _) =>
+                {
+                    _hoverCloseTimer?.Stop();
+                    if (!_isHovered && !_isPointerInsideIsland)
+                    {
+                        _radialIsland?.HideIsland();
+                    }
+                },
+                Dispatcher);
+        }
+        _hoverCloseTimer.Stop();
+        _hoverCloseTimer.Start();
+    }
+
+    private void CancelHoverTimers()
+    {
+        _hoverOpenTimer?.Stop();
+        _hoverCloseTimer?.Stop();
     }
 
     public void RefreshDevices(bool forceRebuild = false)
@@ -287,22 +417,21 @@ public partial class InlineBatteryStripWindow : Window
             return;
 
         bool isLight = UseLightStripPalette();
-        var active = new List<DeviceInfo>(_devices.Count);
+        // Group common device categories together deterministically (Mice -> Keyboards -> Headphones -> Gamepads -> Generic)
+        var active = MiniHudRingTelemetryEngine.OrderActiveDevicesByCategory(_devices);
         var sig = new StringBuilder(192);
-        sig.Append(isLight ? 'L' : 'D').Append('|').Append(_clickAction).Append('|');
+        sig.Append(isLight ? 'L' : 'D').Append('|')
+           .Append(_clickAction).Append('|')
+           .Append(_expandOnHover ? 'H' : 'C').Append('|');
 
-        for (int i = 0; i < _devices.Count; i++)
+        for (int i = 0; i < active.Count; i++)
         {
-            var d = _devices[i];
-            if (!d.IsConnectedOrCharging || !d.HasBatteryReading || !d.BatteryPercent.HasValue)
-                continue;
-
-            active.Add(d);
-            if (active.Count <= MaxDisplayedDevices)
+            var d = active[i];
+            if (i < MaxDisplayedDevices)
             {
                 sig.Append(d.Id).Append(':')
                    .Append((int)d.Category).Append(':')
-                   .Append(d.BatteryPercent.Value).Append(':')
+                   .Append(d.BatteryPercent!.Value).Append(':')
                    .Append(d.IsChargingState ? 'C' : d.IsCriticalBattery ? 'X' : d.IsLowBattery ? 'W' : 'N').Append(':')
                    .Append(d.DisplayName).Append(':')
                    .Append(d.SubBatteryCompactSummary).Append(':')
@@ -387,7 +516,7 @@ public partial class InlineBatteryStripWindow : Window
             }
 
             string pctText = FormatChipBatteryText(d);
-            double targetMinWidth = d.HasSubBatteries ? 0.0 : (d.IsChargingState ? 40.0 : 25.0);
+            double targetMinWidth = d.IsChargingState ? 38.0 : 25.0;
             if (Math.Abs(slot.PercentText.MinWidth - targetMinWidth) > 0.1)
             {
                 slot.PercentText.MinWidth = targetMinWidth;
@@ -397,7 +526,8 @@ public partial class InlineBatteryStripWindow : Window
                 slot.PercentText.Text = pctText;
             }
 
-            string tip = BuildDeviceTooltip(d);
+            // Suppress per-chip WPF tooltips when Expand-on-Hover is enabled so they never fight the expanding Island
+            string? tip = _expandOnHover ? null : BuildDeviceTooltip(d);
             if (!string.Equals(slot.HitBox.ToolTip as string, tip, StringComparison.Ordinal))
             {
                 slot.HitBox.ToolTip = tip;
@@ -446,6 +576,11 @@ public partial class InlineBatteryStripWindow : Window
         {
             _overflowText.Visibility = Visibility.Collapsed;
         }
+
+        if (_radialIsland is { IsVisible: true })
+        {
+            _radialIsland.RefreshIsland(forceRebuild: false);
+        }
     }
 
     public DeviceInfo? GetRenderedChipDevice(int slotIndex) =>
@@ -460,7 +595,8 @@ public partial class InlineBatteryStripWindow : Window
 
     public string? GetRenderedChipTooltip(int slotIndex) =>
         slotIndex >= 0 && slotIndex < _chipSlots.Count && _chipSlots[slotIndex].HitBox.Visibility == Visibility.Visible
-            ? _chipSlots[slotIndex].HitBox.ToolTip as string
+            ? ((_chipSlots[slotIndex].HitBox.ToolTip as string)
+                ?? (_chipSlots[slotIndex].BoundDevice != null ? BuildDeviceTooltip(_chipSlots[slotIndex].BoundDevice!) : null))
             : null;
 
     /// <summary>
@@ -497,6 +633,8 @@ public partial class InlineBatteryStripWindow : Window
             : Math.Abs(deltaXDip);
         if (distance < DragThresholdDip)
             return false;
+
+        HideRadialIsland();
 
         var env = _taskbarEnvironment.GetCurrentEnvironment();
         var screens = _taskbarEnvironment.GetAllScreens();
@@ -602,6 +740,7 @@ public partial class InlineBatteryStripWindow : Window
         if (!_isPointerPressed || !_dragMoved)
         {
             ApplyPlacementToWindow(placement);
+            _radialIsland?.UpdatePillAnchor(placement, w, h, IsFloatingMode);
         }
 
         if (insideChanged || StripChrome.Background == null)
@@ -622,6 +761,7 @@ public partial class InlineBatteryStripWindow : Window
 
         if (shouldHide)
         {
+            HideRadialIsland();
             if (IsVisible)
             {
                 Hide();
@@ -672,6 +812,14 @@ public partial class InlineBatteryStripWindow : Window
     {
         if (_isDetached) return;
         _isDetached = true;
+
+        CancelHoverTimers();
+        if (_radialIsland != null)
+        {
+            _radialIsland.Detach();
+            try { _radialIsland.Close(); } catch { }
+            _radialIsland = null;
+        }
 
         _devices.CollectionChanged -= OnDevicesChanged;
         if (_foregroundEventHook != IntPtr.Zero)
@@ -734,6 +882,14 @@ public partial class InlineBatteryStripWindow : Window
                 () => _onDeviceChipClicked(targetDevice)));
             menu.Items.Add(MakeSeparator());
         }
+
+        bool expandHoverNow = _expandOnHover;
+        menu.Items.Add(MakeItem(
+            "Expand on Hover",
+            "ExpandOnHover",
+            () => _onMutateSettings(s => s.InlineStripExpandOnHover = !expandHoverNow),
+            checkable: true,
+            isChecked: expandHoverNow));
 
         bool lockedNow = _lockPosition;
         menu.Items.Add(MakeItem(
@@ -943,19 +1099,17 @@ public partial class InlineBatteryStripWindow : Window
     private void UpdateChromeAffordances()
     {
         StripChrome.Cursor = Cursors.Hand;
-
-        string clickHint = _clickAction switch
+        if (_expandOnHover)
         {
-            AppSettings.StripClickToggleFlyout => "Click to toggle battery flyout",
-            AppSettings.StripClickOpenDashboard => "Click to open dashboard",
-            _ => "Click a device to inspect"
-        };
+            StripChrome.ToolTip = null;
+            return;
+        }
 
         string dragHint = _lockPosition
             ? "Position locked"
             : (IsFloatingMode ? "Drag freely across monitors" : "Drag horizontally to reposition");
 
-        StripChrome.ToolTip = $"{clickHint} · {dragHint} · Right-click for Mini-HUD options";
+        StripChrome.ToolTip = $"Click to expand Activity-Ring Island · {dragHint} · Right-click for Mini-HUD options";
     }
 
     private bool UseLightStripPalette() =>
@@ -1018,7 +1172,7 @@ public partial class InlineBatteryStripWindow : Window
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_isDetached || (!_autoHideInFullscreen && !_isHiddenByFullscreen))
+        if (_isDetached || (!_autoHideInFullscreen && !_isHiddenByFullscreen && !IsRadialIslandVisible))
             return;
         if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
             return;
@@ -1030,6 +1184,10 @@ public partial class InlineBatteryStripWindow : Window
         Dispatcher.BeginInvoke(() =>
         {
             Interlocked.Exchange(ref _fullscreenEvalQueued, 0);
+            if (!_expandOnHover && IsRadialIslandVisible)
+            {
+                HideRadialIsland();
+            }
             EvaluateFullscreenVisibility();
         });
     }
@@ -1112,12 +1270,20 @@ public partial class InlineBatteryStripWindow : Window
     {
         _isHovered = true;
         ApplyChromePalette();
+        if (_expandOnHover)
+        {
+            ScheduleHoverOpen();
+        }
     }
 
     private void Window_MouseLeave(object sender, MouseEventArgs e)
     {
         _isHovered = false;
         ApplyChromePalette();
+        if (_expandOnHover)
+        {
+            ScheduleHoverClose();
+        }
     }
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -1171,6 +1337,7 @@ public partial class InlineBatteryStripWindow : Window
             if (!_dragMoved && Math.Abs(dx) >= DragThresholdDip)
             {
                 _dragMoved = true;
+                HideRadialIsland();
             }
 
             if (_dragMoved)
@@ -1227,6 +1394,7 @@ public partial class InlineBatteryStripWindow : Window
         if (!_dragMoved && moveDistDip >= DragThresholdDip)
         {
             _dragMoved = true;
+            HideRadialIsland();
         }
 
         if (_dragMoved)
@@ -1296,15 +1464,24 @@ public partial class InlineBatteryStripWindow : Window
 
     private void DispatchClick(DeviceInfo? clickedDevice)
     {
+        // Flow 1: When Expand-on-Hover is OFF, clicking the resting 26px Mini Pill toggles the
+        // Concentric Activity-Ring Island open/closed (matching Muelle's Island toggle behavior).
+        if (!_expandOnHover)
+        {
+            ToggleRadialIsland();
+            return;
+        }
+
         if (clickedDevice != null
             && !string.Equals(_clickAction, AppSettings.StripClickToggleFlyout, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(_clickAction, AppSettings.StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase))
         {
+            HideRadialIsland();
             _onDeviceChipClicked(clickedDevice);
             return;
         }
 
-        _onStripBackgroundClicked(ComputeFlyoutAnchorPoint(), _lastPlacement);
+        ToggleRadialIsland();
     }
 
     private Point ComputeFlyoutAnchorPoint()
@@ -1329,8 +1506,11 @@ public partial class InlineBatteryStripWindow : Window
     private void Window_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
+        HideRadialIsland();
         DeviceInfo? chipDevice = FindChipDeviceFromElement(e.OriginalSource as DependencyObject);
         var menu = BuildQuickContextMenu(chipDevice);
+        menu.Opened += (_, _) => _isContextMenuOpen = true;
+        menu.Closed += (_, _) => _isContextMenuOpen = false;
         menu.PlacementTarget = StripChrome;
         menu.IsOpen = true;
     }
@@ -1351,15 +1531,10 @@ public partial class InlineBatteryStripWindow : Window
         return null;
     }
 
-    private static string FormatChipBatteryText(DeviceInfo d)
-    {
-        if (d.HasSubBatteries && !string.IsNullOrWhiteSpace(d.SubBatteryCompactSummary))
-        {
-            return d.SubBatteryCompactSummary!;
-        }
-
-        return d.IsChargingState ? $"{d.BatteryPercent!.Value}%⚡" : $"{d.BatteryPercent!.Value}%";
-    }
+    private static string FormatChipBatteryText(DeviceInfo d) =>
+        // Keep every resting 26px Mini Pill chip strictly single-value and compact so multiple
+        // multi-component devices (L/R/Case) never stretch or overflow the resting pill border.
+        d.IsChargingState ? $"{d.BatteryPercent!.Value}%⚡" : $"{d.BatteryPercent!.Value}%";
 
     private static Geometry GetCategoryGeometry(DeviceCategory category) => category switch
     {

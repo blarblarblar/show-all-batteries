@@ -2940,33 +2940,8 @@ internal static class Program
 
             var notifSvc = new UserNotificationStateService(suppressOverride: () => false, fullscreenOverride: () => false);
 
-            var mx4 = new DeviceInfo
-            {
-                Id = "hud:mx4",
-                Name = "MX Master 4",
-                Brand = "Logitech",
-                Category = DeviceCategory.Mouse,
-                State = DeviceConnectionState.Connected,
-                BatteryPercent = 76,
-                ConnectionType = ConnectionType.LogiBolt,
-                ConnectionLabel = "Logi Bolt Receiver",
-                IconKey = "mx_master_4",
-                SortPriority = 10
-            };
-            var q11 = new DeviceInfo
-            {
-                Id = "hud:q11",
-                Name = "Keychron Q11 Ultra 8K",
-                Brand = "Keychron",
-                Category = DeviceCategory.Keyboard,
-                State = DeviceConnectionState.Charging,
-                BatteryPercent = 54,
-                IsCharging = true,
-                ConnectionType = ConnectionType.KeychronUltraLink,
-                ConnectionLabel = "Keychron Ultra-Link 8K",
-                IconKey = "keychron_q11_ultra",
-                SortPriority = 20
-            };
+            // Deliberately interleave categories & SortPriorities to verify deterministic category grouping
+            // (Mouse -> Keyboard -> Headphones -> Gamepad -> Generic) in both the 26px Mini Pill and Activity-Ring Island!
             var airpods = new DeviceInfo
             {
                 Id = "hud:app3",
@@ -2982,10 +2957,64 @@ internal static class Program
                 ConnectionType = ConnectionType.Bluetooth,
                 ConnectionLabel = "Bluetooth",
                 IconKey = "airpods_pro_3",
+                SortPriority = 5
+            };
+            var q11 = new DeviceInfo
+            {
+                Id = "hud:q11",
+                Name = "Keychron Q11 Ultra 8K",
+                Brand = "Keychron",
+                Category = DeviceCategory.Keyboard,
+                State = DeviceConnectionState.Charging,
+                BatteryPercent = 54,
+                IsCharging = true,
+                ConnectionType = ConnectionType.KeychronUltraLink,
+                ConnectionLabel = "Keychron Ultra-Link 8K",
+                IconKey = "keychron_q11_ultra",
+                SortPriority = 8
+            };
+            var airpodsMaxFull = new DeviceInfo
+            {
+                Id = "hud:apmax",
+                Name = "AirPods Max",
+                Brand = "Apple",
+                Category = DeviceCategory.Headphones,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 100,
+                RelativeMaxCapacityPercent = 98,
+                ConnectionType = ConnectionType.Bluetooth,
+                ConnectionLabel = "Bluetooth",
+                IconKey = "airpods_max",
+                SortPriority = 12
+            };
+            var mx4 = new DeviceInfo
+            {
+                Id = "hud:mx4",
+                Name = "MX Master 4",
+                Brand = "Logitech",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 76,
+                ConnectionType = ConnectionType.LogiBolt,
+                ConnectionLabel = "Logi Bolt Receiver",
+                IconKey = "mx_master_4",
+                SortPriority = 25
+            };
+            var dav4 = new DeviceInfo
+            {
+                Id = "hud:dav4",
+                Name = "DeathAdder V4 Pro",
+                Brand = "Razer",
+                Category = DeviceCategory.Mouse,
+                State = DeviceConnectionState.Connected,
+                BatteryPercent = 18,
+                ConnectionType = ConnectionType.RazerHyperPolling,
+                ConnectionLabel = "Razer HyperPolling Dongle",
+                IconKey = "deathadder_v4_pro",
                 SortPriority = 30
             };
 
-            var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { mx4, q11, airpods } };
+            var provider = new SimulatedDeviceProvider { NextDevices = new List<DeviceInfo> { airpods, q11, airpodsMaxFull, mx4, dav4 } };
             using var monitor = new DeviceMonitorService(new[] { provider }, hideInactiveDevices: true);
 
             var initSettings = AppSettings.CreateDefaults();
@@ -3019,7 +3048,9 @@ internal static class Program
 
                 // 2a. Dual-Shell Validation in Docked ("BelowMenuBar") mode:
                 //     Muelle Top Menu Bar (Top=38, zero menu-bar overlap) -> Native Win11 Bottom, Left, Right, Top taskbars
-                Assert(!strip.IsFloatingMode && !strip.IsPositionLocked, "Mini-HUD must start in unlocked Docked mode");
+                Assert(!strip.IsFloatingMode && !strip.IsPositionLocked && strip.IsExpandOnHoverEnabled,
+                    "Mini-HUD must start in unlocked Docked mode with Expand on Hover enabled");
+                Assert(strip.RadialIsland == null, "Concentric Activity-Ring Island must be strictly lazy until first hover/expand");
                 Assert(Math.Abs(strip.Top - 38.0) < 0.5, $"Muelle BelowMenuBar expected Top=38, got {strip.Top}");
 
                 var shellConfigs = new (TaskbarEdge Edge, Rect WorkArea)[]
@@ -3052,20 +3083,72 @@ internal static class Program
                 win.HandleShellGeometryChanged();
                 PumpWpfLayout(strip);
 
-                // 2b. Verify Custom Alias tooltip & Multi-Component AirPods Pro 3 (L / R / Case) chip display
-                Assert(strip.RenderedDeviceCount == 3, $"Expected 3 rendered chips, got {strip.RenderedDeviceCount}");
+                // 2b. Verify Deterministic Category Grouping (Mice -> Keyboards -> Headphones) & Self-Contained 26px Resting Pill
+                Assert(strip.RenderedDeviceCount == 5, $"Expected 5 rendered chips, got {strip.RenderedDeviceCount}");
+                Assert(strip.GetRenderedChipDevice(0)?.Category == DeviceCategory.Mouse
+                       && strip.GetRenderedChipDevice(1)?.Category == DeviceCategory.Mouse
+                       && strip.GetRenderedChipDevice(2)?.Category == DeviceCategory.Keyboard
+                       && strip.GetRenderedChipDevice(3)?.Category == DeviceCategory.Headphones
+                       && strip.GetRenderedChipDevice(4)?.Category == DeviceCategory.Headphones,
+                    $"Resting Mini Pill must group common categories together (Mouse,Mouse,Keyboard,Headphones,Headphones), got: " +
+                    $"{strip.GetRenderedChipDevice(0)?.Category},{strip.GetRenderedChipDevice(1)?.Category},{strip.GetRenderedChipDevice(2)?.Category}," +
+                    $"{strip.GetRenderedChipDevice(3)?.Category},{strip.GetRenderedChipDevice(4)?.Category}");
+
                 string? mxTip = strip.GetRenderedChipTooltip(0);
                 Assert(mxTip != null && mxTip.Contains("Desk MX Master", StringComparison.Ordinal),
                     $"Mini-HUD chip tooltip must reflect custom alias 'Desk MX Master', got '{mxTip}'");
-                string? airpodsChipText = strip.GetRenderedChipText(2);
-                Assert(airpodsChipText == "L 90% · R 85% · Case 70%⚡",
-                    $"Mini-HUD AirPods Pro 3 chip must display multi-component L/R/Case summary, got '{airpodsChipText}'");
+                string? airpodsChipText = strip.GetRenderedChipText(3);
+                string? airpodsTip = strip.GetRenderedChipTooltip(3);
+                Assert(airpodsChipText == "85%" && strip.ActualHeight <= 27.5,
+                    $"Resting 26px Mini Pill must keep AirPods Pro chip strictly compact ('85%', height<=27.5) with zero overflow, got '{airpodsChipText}' (H={strip.ActualHeight})");
+                Assert(airpodsTip != null && airpodsTip.Contains("Case 70%", StringComparison.Ordinal),
+                    $"AirPods Pro resting chip tooltip must still expose L/R/Case breakdown, got '{airpodsTip}'");
 
-                // 3. Switch Docked -> Free-Floating Mini-HUD via Right-Click ContextMenu & verify live SettingsView sync
+                // 2c. Flow 1 Concentric Activity-Ring Island: Clean Unbroken Canvas, Hover-Only Pill, Closed 100% AirPods Max Rings
+                var swIslandOpen = Stopwatch.StartNew();
+                var island = strip.ShowRadialIsland();
+                PumpWpfLayout(island);
+                swIslandOpen.Stop();
+                Assert(island.IsVisible && island.RenderedTileCount == 5,
+                    $"Activity-Ring Island must display all 5 active devices, got vis={island.IsVisible}, count={island.RenderedTileCount}");
+                Assert(swIslandOpen.Elapsed.TotalMilliseconds < 120.0,
+                    $"Initial Activity-Ring Island creation + render took {swIslandOpen.Elapsed.TotalMilliseconds:F1} ms (budget < 120 ms)");
+
+                // Verify 100% healthy AirPods Max closes BOTH Inner (Charge %) and Outer (Projected Days Left) concentric rings!
+                int apMaxIdx = -1;
+                for (int i = 0; i < island.RenderedTileCount; i++)
+                {
+                    var surf = island.GetTileSurface(i);
+                    Assert(ReferenceEquals(surf.Background, System.Windows.Media.Brushes.Transparent)
+                           && ReferenceEquals(surf.BorderBrush, System.Windows.Media.Brushes.Transparent),
+                        $"Resting Island tile {i} must sit on a clean unbroken transparent canvas (no inner card border/fill)");
+                    if (island.GetTileDevice(i)?.Id == "hud:apmax")
+                    {
+                        apMaxIdx = i;
+                    }
+                }
+                Assert(apMaxIdx >= 0, "AirPods Max tile not found in Activity-Ring Island");
+                var apMaxRings = island.GetTileRingRatios(apMaxIdx);
+                Assert(apMaxRings.Count == 2 && apMaxRings[0] >= 0.999 && apMaxRings[1] >= 0.999,
+                    $"100% AirPods Max must have both Inner Charge and Outer Days-Left rings closed (1.0, 1.0), got ({string.Join(", ", apMaxRings)})");
+
+                // Hovering tile 0 illuminates ONLY tile 0's subtle selection pill; unhovering restores clean transparent canvas
+                island.SetTileHoverForTest(0, true);
+                Assert(!ReferenceEquals(island.GetTileSurface(0).Background, System.Windows.Media.Brushes.Transparent)
+                       && ReferenceEquals(island.GetTileSurface(1).Background, System.Windows.Media.Brushes.Transparent),
+                    "Hovering an Island device tile must illuminate strictly that tile's selection pill");
+                island.SetTileHoverForTest(0, false);
+                Assert(ReferenceEquals(island.GetTileSurface(0).Background, System.Windows.Media.Brushes.Transparent),
+                    "Unhovering an Island device tile must return it to clean transparent canvas");
+                strip.HideRadialIsland();
+
+                // 3. Switch Docked -> Free-Floating Mini-HUD & Expand-on-Hover -> Click-to-Expand via Right-Click Menu & SettingsView
                 win.OpenSettings();
                 PumpWpfLayout(win);
-                Assert(win.SettingsPanelView != null && !win.SettingsPanelView.IsStripFloatingModeSelected,
-                    "SettingsView must initially reflect Docked mode");
+                Assert(win.SettingsPanelView != null
+                       && !win.SettingsPanelView.IsStripFloatingModeSelected
+                       && win.SettingsPanelView.IsStripExpandOnHoverChecked,
+                    "SettingsView must initially reflect Docked mode + Expand on Hover = true");
 
                 static System.Windows.Controls.MenuItem FindMenuItem(System.Windows.Controls.ContextMenu cm, string tag) =>
                     cm.Items.OfType<System.Windows.Controls.MenuItem>().First(m => string.Equals(m.Tag as string, tag, StringComparison.Ordinal));
@@ -3073,15 +3156,32 @@ internal static class Program
                 var menu1 = strip.BuildQuickContextMenu(strip.GetRenderedChipDevice(0));
                 Assert(menu1.Items.OfType<System.Windows.Controls.MenuItem>().Any(m => (m.Header as string)?.Contains("Desk MX Master") == true),
                     "Right-clicking a device chip should surface 'Inspect <Alias>' action");
-                FindMenuItem(menu1, "ModeFloating").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+
+                // Toggle Expand on Hover OFF -> verify click-to-expand toggles Activity-Ring Island open/closed!
+                FindMenuItem(menu1, "ExpandOnHover").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
+                PumpWpfLayout(win);
+                Assert(!strip.IsExpandOnHoverEnabled && !win.SettingsPanelView!.IsStripExpandOnHoverChecked,
+                    "Disabling Expand on Hover from context menu must sync to SettingsView");
+                strip.ClickStripBackground();
+                PumpWpfLayout(island);
+                Assert(strip.IsRadialIslandVisible, "When Expand on Hover is OFF, clicking the Mini Pill must open the Activity-Ring Island");
+                strip.ClickDeviceChip(0);
+                Assert(!strip.IsRadialIslandVisible, "When Expand on Hover is OFF, clicking the Mini Pill again must collapse the Activity-Ring Island");
+
+                // Re-enable Expand on Hover from SettingsView
+                win.SettingsPanelView!.SetInlineStripExpandOnHover(true);
+                PumpWpfLayout(win);
+                Assert(strip.IsExpandOnHoverEnabled, "Re-enabling Expand on Hover from SettingsView must live-sync to strip");
+
+                var menuFloat = strip.BuildQuickContextMenu();
+                FindMenuItem(menuFloat, "ModeFloating").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
                 PumpWpfLayout(win);
                 PumpWpfLayout(strip);
 
                 Assert(strip.IsFloatingMode, "Mini-HUD should enter Free-Floating mode after clicking 'Mode: Free-Floating Mini-HUD'");
-                Assert(win.SettingsPanelView!.IsStripFloatingModeSelected, "SettingsView should live-sync Free-Floating radio selection");
+                Assert(win.SettingsPanelView.IsStripFloatingModeSelected, "SettingsView should live-sync Free-Floating radio selection");
 
                 // 4. 2D Cross-Monitor Drag onto 150%-DPI Secondary Monitor (DISPLAY2) + Magnetic Corner Snapping
-                //    Move into middle of DISPLAY2 (-7080.. -4520, Y=0..1392)
                 double deltaToDisplay2X = (-6200.0) - strip.Left;
                 double deltaToDisplay2Y = 420.0 - strip.Top;
                 Assert(strip.TryDragByDip(deltaToDisplay2X, deltaToDisplay2Y), "2D drag onto DISPLAY2 should succeed when unlocked");
@@ -3104,9 +3204,12 @@ internal static class Program
                 // Mixed-DPI & Light/Dark layout synchronization check (zero 1px clipping or collapse)
                 strip.SynchronizeDpiLayout();
                 ThemeManager.SetPreference(AppThemePreference.Light);
+                strip.ShowRadialIsland();
                 PumpWpfLayout(strip);
-                Assert(strip.ActualHeight >= 25.5 && strip.ActualWidth >= 120.0,
+                PumpWpfLayout(island);
+                Assert(strip.ActualHeight is >= 25.5 and <= 27.5 && strip.ActualWidth >= 120.0,
                     $"Mixed-DPI / Light-theme strip layout clipped: {strip.ActualWidth}x{strip.ActualHeight}");
+                strip.HideRadialIsland();
                 ThemeManager.SetPreference(AppThemePreference.Dark);
                 PumpWpfLayout(strip);
 
@@ -3127,13 +3230,14 @@ internal static class Program
                 var persistedFloating = settingsSvc.Load();
                 Assert(persistedFloating.IsMiniHudFloating
                        && persistedFloating.InlineStripLockPosition
+                       && persistedFloating.InlineStripExpandOnHover
                        && persistedFloating.MiniHudMonitorId == "DISPLAY2"
                        && persistedFloating.MiniHudFloatingLeftDip.HasValue
                        && persistedFloating.MiniHudFloatingTopDip.HasValue,
-                    "settings.json must persist Floating mode, LockPosition, MonitorId=DISPLAY2, and logical X/Y");
+                    "settings.json must persist Floating mode, LockPosition, ExpandOnHover, MonitorId=DISPLAY2, and logical X/Y");
 
                 // 6. Disconnected-Monitor & Shrunk-Resolution Bounds Clamping (zero off-screen stranding!)
-                // 6a. Unplug DISPLAY2 (right monitor vanishes on WM_DISPLAYCHANGE) -> must recover inside DISPLAY1 WorkArea!
+                // 6a. Unplug DISPLAY2 -> must recover inside DISPLAY1 WorkArea!
                 activeScreens = new List<ScreenGeometry> { screen1, screen3 };
                 win.HandleShellGeometryChanged();
                 PumpWpfLayout(strip);
@@ -3167,7 +3271,103 @@ internal static class Program
                        && Math.Abs(strip.Left - (screen1.WorkAreaDip.Left + TaskbarEnvironmentService.MiniHudEdgeMarginDip)) < 1.0,
                     $"Disconnected left monitor DISPLAY3 failed to clamp onto left edge of DISPLAY1: Left={strip.Left}");
 
-                // 6d. Park near bottom-right of DISPLAY1, then shrink DISPLAY1 resolution from 1920x1080 to 1024x600 -> clamps cleanly!
+                // 7. 10-Device + 3 AirPods Pro Production-Scale Bento Stress Test & Extensible 3rd Ring Plug-In
+                //    (5 charging / 5 discharging across interleaved categories on 1920px wide DISPLAY1, then shrunk to 1024x600!)
+                var scaleFleet = new List<DeviceInfo>
+                {
+                    airpods, // Headphones #1 (AirPods Pro 3 - L/R/Case)
+                    q11,     // Keyboard #1 (Charging)
+                    mx4,     // Mouse #1 (Aliased "Desk MX Master")
+                    new DeviceInfo
+                    {
+                        Id = "hud:app_travel", Name = "Travel AirPods Pro", Brand = "Apple", Category = DeviceCategory.Headphones,
+                        State = DeviceConnectionState.Charging, BatteryPercent = 42, IsCharging = true,
+                        LeftBatteryPercent = 42, IsLeftCharging = true, RightBatteryPercent = 45, IsRightCharging = true, CaseBatteryPercent = 88,
+                        ConnectionType = ConnectionType.Bluetooth, ConnectionLabel = "Bluetooth", IconKey = "airpods_pro_3", SortPriority = 14
+                    },
+                    new DeviceInfo
+                    {
+                        Id = "hud:xbox", Name = "Xbox Elite Series 2", Brand = "Microsoft", Category = DeviceCategory.Gamepad,
+                        State = DeviceConnectionState.Charging, BatteryPercent = 64, IsCharging = true,
+                        ConnectionType = ConnectionType.Bluetooth, ConnectionLabel = "Bluetooth", IconKey = "gamepad_generic", SortPriority = 9
+                    },
+                    dav4,    // Mouse #2 (18% Low)
+                    new DeviceInfo
+                    {
+                        Id = "hud:app_gym", Name = "Gym AirPods Pro", Brand = "Apple", Category = DeviceCategory.Headphones,
+                        State = DeviceConnectionState.Connected, BatteryPercent = 9,
+                        LeftBatteryPercent = 9, RightBatteryPercent = 12, CaseBatteryPercent = 5,
+                        ConnectionType = ConnectionType.Bluetooth, ConnectionLabel = "Bluetooth", IconKey = "airpods_pro_3", SortPriority = 40
+                    },
+                    new DeviceInfo
+                    {
+                        Id = "hud:k2", Name = "Keychron K2 HE", Brand = "Keychron", Category = DeviceCategory.Keyboard,
+                        State = DeviceConnectionState.Connected, BatteryPercent = 91,
+                        ConnectionType = ConnectionType.Bluetooth, ConnectionLabel = "Bluetooth", IconKey = "keychron_q11_ultra", SortPriority = 22
+                    },
+                    new DeviceInfo
+                    {
+                        Id = "hud:mx3s", Name = "MX Master 3S", Brand = "Logitech", Category = DeviceCategory.Mouse,
+                        State = DeviceConnectionState.Charging, BatteryPercent = 100, IsCharging = true,
+                        ConnectionType = ConnectionType.Bluetooth, ConnectionLabel = "Bluetooth", IconKey = "mx_master_3", SortPriority = 35
+                    },
+                    new DeviceInfo
+                    {
+                        Id = "hud:apmax_chg", Name = "AirPods Max Studio", Brand = "Apple", Category = DeviceCategory.Headphones,
+                        State = DeviceConnectionState.Charging, BatteryPercent = 80, IsCharging = true,
+                        ConnectionType = ConnectionType.Bluetooth, ConnectionLabel = "Bluetooth", IconKey = "airpods_max", SortPriority = 18
+                    }
+                };
+                provider.NextDevices = scaleFleet;
+                monitor.RefreshNowAsync().GetAwaiter().GetResult();
+                strip.ShowRadialIsland();
+                PumpWpfLayout(strip);
+                PumpWpfLayout(island);
+
+                // Resting pill stays razor-thin (6 grouped chips + "+4" overflow, <= 27.5 DIP high) while Island shows all 10 in 5x2 grid!
+                Assert(strip.RenderedDeviceCount == 10
+                       && strip.GetRenderedChipDevice(5) != null
+                       && strip.GetRenderedChipDevice(6) == null
+                       && strip.ActualHeight <= 27.5,
+                    $"10-device resting Mini Pill must cap at 6 visible chips and stay <=27.5px tall, got count={strip.RenderedDeviceCount}, H={strip.ActualHeight}");
+                Assert(island.RenderedTileCount == 10 && island.ActiveGridColumns == 5,
+                    $"10-device Island on 1920px monitor must arrange into 5x2 Bento Grid, got count={island.RenderedTileCount}, cols={island.ActiveGridColumns}");
+
+                // Every single tile (single-battery Mice AND 3 multi-component L/R/C AirPods Pros) must have identical rendered width!
+                double minTileW = double.MaxValue;
+                double maxTileW = double.MinValue;
+                DeviceCategory prevCat = DeviceCategory.Mouse;
+                int prevRank = 0;
+                for (int i = 0; i < island.RenderedTileCount; i++)
+                {
+                    double tw = island.GetTileRenderedWidth(i);
+                    minTileW = Math.Min(minTileW, tw);
+                    maxTileW = Math.Max(maxTileW, tw);
+                    var td = island.GetTileDevice(i)!;
+                    int rank = MiniHudRingTelemetryEngine.GetCategoryGroupRank(td.Category);
+                    Assert(rank >= prevRank, $"Island category grouping out of order at index {i}: {prevCat} -> {td.Category}");
+                    prevCat = td.Category;
+                    prevRank = rank;
+                }
+                Assert(minTileW >= 180.0 && (maxTileW - minTileW) < 0.5,
+                    $"All 10 Bento tiles (including 3 AirPods Pros) must share equal width (~182 DIP), got min={minTileW:F1}, max={maxTileW:F1}");
+
+                // Extensible 3rd Concentric Ring Plug-In Verification (BatteryHealthRingProvider)
+                try
+                {
+                    MiniHudRingTelemetryEngine.Shared.RegisterProvider(new BatteryHealthRingProvider());
+                    PumpWpfLayout(island);
+                    Assert(island.ActiveRingsPerDevice == 3 && island.GetTileRingRatios(0).Count == 3,
+                        $"Registering 3rd ring provider must render 3 concentric rings per device, got ActiveRings={island.ActiveRingsPerDevice}");
+                }
+                finally
+                {
+                    MiniHudRingTelemetryEngine.Shared.UnregisterProvider("battery_health");
+                    PumpWpfLayout(island);
+                }
+                Assert(island.ActiveRingsPerDevice == 2, "Unregistering 3rd ring provider must restore 2-ring baseline");
+
+                // 7b. Park near bottom-right of DISPLAY1, shrink resolution from 1920x1080 to 1024x600 -> both Pill AND 10-device Island clamp inside WorkArea & Island opens ABOVE pill!
                 Assert(strip.TryDragByDip((-7350.0) - strip.Left, 960.0 - strip.Top), "Drag to bottom-right of DISPLAY1 failed");
                 screen1 = screen1 with
                 {
@@ -3176,33 +3376,34 @@ internal static class Program
                 };
                 activeScreens = new List<ScreenGeometry> { screen1 };
                 win.HandleShellGeometryChanged();
+                strip.ShowRadialIsland();
                 PumpWpfLayout(strip);
+                PumpWpfLayout(island);
+
                 Assert(strip.Left >= screen1.WorkAreaDip.Left
                        && strip.Left + strip.ActualWidth <= screen1.WorkAreaDip.Right
                        && strip.Top >= screen1.WorkAreaDip.Top
                        && strip.Top + strip.ActualHeight <= screen1.WorkAreaDip.Bottom,
                     $"Shrunk 1024x600 resolution failed to clamp Mini-HUD inside WorkArea: ({strip.Left}, {strip.Top}, {strip.ActualWidth}x{strip.ActualHeight})");
+                Assert(island.LastPlacement.OpensUpward && island.Top + island.ActualHeight <= strip.Top + 0.5
+                       && island.Left >= screen1.WorkAreaDip.Left
+                       && island.Left + island.ActualWidth <= screen1.WorkAreaDip.Right,
+                    $"10-device Island on shrunk 1024x600 lower-half pill must open upward & stay strictly inside WorkArea: island=({island.Left},{island.Top},{island.ActualWidth}x{island.ActualHeight}), strip.Top={strip.Top}, work={screen1.WorkAreaDip}");
 
-                // 7. Interactive Per-Device Chip Click -> DeviceDetailView & Lower-Half Background Click -> Upward Flyout
-                Assert(strip.ClickDeviceChip(0), "ClickDeviceChip(0) failed");
+                // 8. Interactive Island Tile & Resting Chip Click -> DeviceDetailView
+                Assert(island.ClickDeviceTile(0), "ClickDeviceTile(0) failed");
                 PumpWpfLayout(win);
-                Assert(win.SelectedDevice != null && win.SelectedDevice.Id == "hud:mx4"
+                Assert(!strip.IsRadialIslandVisible
+                       && win.SelectedDevice != null && win.SelectedDevice.Id == "hud:mx4"
                        && win.DetailView != null && win.DetailView.IsVisible
                        && win.DetailView.DisplayedTitleText == "Desk MX Master",
-                    $"Clicking chip 0 must open Desk MX Master in DeviceDetailView, got '{win.SelectedDevice?.DisplayName}'");
+                    $"Clicking Island tile 0 must close Island and open Desk MX Master in DeviceDetailView, got '{win.SelectedDevice?.DisplayName}'");
 
-                Assert(strip.ClickDeviceChip(2), "ClickDeviceChip(2) for AirPods Pro 3 failed");
+                // Direct chip click on resting pill (while Expand on Hover is ON) also inspects device
+                Assert(strip.ClickDeviceChip(3), "ClickDeviceChip(3) failed");
                 PumpWpfLayout(win);
-                Assert(win.SelectedDevice != null && win.SelectedDevice.Id == "hud:app3",
-                    $"Clicking chip 2 must switch DeviceDetailView to AirPods Pro 3, got '{win.SelectedDevice?.Id}'");
-
-                // Background click while strip sits near the bottom of 1024x600 screen -> pops TrayFlyoutWindow cleanly ABOVE strip
-                strip.ClickStripBackground();
-                Assert(win.TrayFlyout != null && win.TrayFlyout.IsVisible, "Background click in InspectDevice mode must toggle Quick-Glance Flyout");
-                PumpWpfLayout(win.TrayFlyout!);
-                Assert(win.TrayFlyout!.Top <= strip.Top,
-                    $"Lower-half floating Mini-HUD flyout must open above strip (flyout.Top={win.TrayFlyout.Top}, strip.Top={strip.Top})");
-                win.TrayFlyout.HideFlyout(animate: false);
+                Assert(win.SelectedDevice != null && win.SelectedDevice.Id == "hud:q11",
+                    $"Clicking resting chip 3 (first Keyboard after 3 Mice) must switch DeviceDetailView to Keychron Q11, got '{win.SelectedDevice?.Id}'");
 
                 // Reset Position via right-click menu
                 var menuReset = strip.BuildQuickContextMenu();
@@ -3213,7 +3414,9 @@ internal static class Program
                 settingsSvc.Flush();
                 Assert(!settingsSvc.Load().HasCustomStripPosition, "Reset Position must clear persisted floating coordinates");
 
-                // 8. < 50 ms update latency & Gate 5 GPU Hygiene (0 DropShadowEffects, 0 steady-state animations) in Floating mode
+                // 9. < 50 ms update latency (with 10-device Pill + Island BOTH live!) & Gate 5 GPU Hygiene (0 DropShadowEffects on Pill + Island)
+                strip.ShowRadialIsland();
+                PumpWpfLayout(island);
                 double totalTickMs = 0;
                 for (int iter = 0; iter < 5; iter++)
                 {
@@ -3222,23 +3425,26 @@ internal static class Program
                     var sw = Stopwatch.StartNew();
                     monitor.RefreshNowAsync().GetAwaiter().GetResult();
                     PumpWpfLayout(strip);
+                    PumpWpfLayout(island);
                     sw.Stop();
                     totalTickMs += sw.Elapsed.TotalMilliseconds;
                 }
                 double avgFloatingTickMs = totalTickMs / 5.0;
                 Assert(avgFloatingTickMs < MaxOpenAndScanBudgetMs,
-                    $"Floating Mini-HUD update avg {avgFloatingTickMs:F2} ms exceeded < {MaxOpenAndScanBudgetMs} ms budget");
+                    $"10-device Mini-HUD + Activity-Ring Island update avg {avgFloatingTickMs:F2} ms exceeded < {MaxOpenAndScanBudgetMs} ms budget");
 
                 var stripBorders = FindVisualChildren<System.Windows.Controls.Border>(strip);
-                Assert(stripBorders.All(b => b.Effect == null), "Floating Mini-HUD must maintain 0 GPU DropShadowEffects (Gate 5)");
+                var islandBorders = FindVisualChildren<System.Windows.Controls.Border>(island);
+                Assert(stripBorders.All(b => b.Effect == null) && islandBorders.All(b => b.Effect == null),
+                    "Both Mini-HUD pill and Activity-Ring Island must maintain 0 GPU DropShadowEffects (Gate 5)");
 
-                // Hide Mini-HUD via right-click menu
+                // Hide Mini-HUD via right-click menu -> closes both Pill and Island cleanly
                 var menuHide = strip.BuildQuickContextMenu();
                 FindMenuItem(menuHide, "HideStrip").RaiseEvent(new RoutedEventArgs(System.Windows.Controls.MenuItem.ClickEvent));
-                Assert(win.InlineStrip == null && !win.CurrentSettings.InlineBatteryStripEnabled,
-                    "Hide Mini-HUD Strip must close window and persist disabled state");
+                Assert(win.InlineStrip == null && !win.CurrentSettings.InlineBatteryStripEnabled && !island.IsVisible,
+                    "Hide Mini-HUD Strip must close both Pill and Island and persist disabled state");
 
-                return $"3-mon mixed-DPI (200/150/100%) OK, Muelle+4-edge Win11 OK, Float/Snap/Lock/Reset OK, disconnected+shrunk clamp OK, chip->DetailView & L/R/Case OK, tick-avg={avgFloatingTickMs:F2}ms (<50ms), 0 effects";
+                return $"3-mon mixed-DPI OK, category-grouped 26px pill + 10-dev (3xAirPods) clean-canvas 2/3-ring Island OK, 100%-Max dual-closed OK, tick={avgFloatingTickMs:F2}ms (<50ms), 0 effects";
             }
             finally
             {

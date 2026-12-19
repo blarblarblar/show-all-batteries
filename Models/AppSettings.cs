@@ -70,6 +70,12 @@ public sealed class AppSettings
     public double? InlineStripRightOffsetDip { get; set; }
 
     /// <summary>
+    /// Expands the Muelle-style Concentric Activity-Ring Island automatically when hovering the resting Mini Pill
+    /// (Flow 1). When false, clicking the resting Mini Pill toggles the expanded Island open/closed.
+    /// </summary>
+    public bool InlineStripExpandOnHover { get; set; } = true;
+
+    /// <summary>
     /// Locks the Mini-HUD / Inline strip position so accidental mouse drags do not move it when clicking device chips.
     /// </summary>
     public bool InlineStripLockPosition { get; set; } = false;
@@ -391,6 +397,7 @@ public sealed class AppSettings
             InlineStripClickAction = InlineStripClickAction,
             InlineStripAutoHideInFullscreen = InlineStripAutoHideInFullscreen,
             InlineStripRightOffsetDip = InlineStripRightOffsetDip,
+            InlineStripExpandOnHover = InlineStripExpandOnHover,
             InlineStripLockPosition = InlineStripLockPosition,
             MiniHudMonitorId = MiniHudMonitorId,
             MiniHudFloatingLeftDip = MiniHudFloatingLeftDip,

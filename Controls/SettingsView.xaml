@@ -580,7 +580,7 @@
                                            FontSize="13.5"
                                            FontWeight="Medium"
                                            Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock Text="Display a razor-thin, zero-animation Fluent Acrylic battery strip — dock cleanly below your top menu bar or float freely across any connected monitor"
+                                <TextBlock Text="Display a category-grouped, zero-animation Fluent battery pill that expands into a concentric Activity-Ring Island — dock below your top menu bar or float across any connected monitor"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="12"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
@@ -664,23 +664,31 @@
                                 </StackPanel>
                             </Grid>
 
-                            <!-- Strip Click Action -->
+                            <!-- Expand on Hover (Muelle-Style Concentric Activity-Ring Island) -->
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0"
-                                           Text="Left-Click Action"
-                                           FontFamily="Segoe UI Variable Text, Segoe UI"
-                                           FontSize="12.5"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"
-                                           VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                    <RadioButton x:Name="StripClickInspectRadio" GroupName="InlineStripClickAction" Content="Device Detail" Tag="InspectDevice" Style="{StaticResource PillChoiceRadio}" Checked="SettingControl_Changed" />
-                                    <RadioButton x:Name="StripClickFlyoutRadio" GroupName="InlineStripClickAction" Content="Toggle Flyout" Tag="ToggleFlyout" Style="{StaticResource PillChoiceRadio}" Checked="SettingControl_Changed" />
-                                    <RadioButton x:Name="StripClickDashboardRadio" GroupName="InlineStripClickAction" Content="Open Dashboard" Tag="OpenDashboard" Style="{StaticResource PillChoiceRadio}" Margin="0" Checked="SettingControl_Changed" />
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Expand on Hover"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <TextBlock x:Name="StripExpandHintText"
+                                               Text="Open the concentric Activity-Ring Island when resting the pointer on the mini pill · click any device to inspect"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,1,0,0" />
                                 </StackPanel>
+                                <CheckBox x:Name="StripExpandOnHoverToggle"
+                                          Grid.Column="1"
+                                          Style="{StaticResource FluentToggleSwitch}"
+                                          VerticalAlignment="Center"
+                                          Checked="SettingControl_Changed"
+                                          Unchecked="SettingControl_Changed" />
                             </Grid>
 
                             <!-- Fullscreen Auto-Hide -->

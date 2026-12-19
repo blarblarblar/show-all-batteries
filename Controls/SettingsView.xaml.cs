@@ -25,6 +25,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     public bool IsShowRecentlyInactiveChecked => ShowRecentlyInactiveToggle.IsChecked == true;
     public bool IsInlineBatteryStripChecked => InlineBatteryStripToggle.IsChecked == true;
     public bool IsStripFloatingModeSelected => StripModeFloatingRadio.IsChecked == true;
+    public bool IsStripExpandOnHoverChecked => StripExpandOnHoverToggle.IsChecked == true;
     public bool IsStripPositionLockedChecked => StripLockPositionToggle.IsChecked == true;
     public bool IsResetStripPositionEnabled => ResetStripPositionButton.IsEnabled;
     public bool IsRetroCellsEnabled => TrayStyleRetroCellsRadio.IsEnabled;
@@ -52,6 +53,11 @@ public partial class SettingsView : System.Windows.Controls.UserControl
     public void SetInlineStripLockPosition(bool locked)
     {
         StripLockPositionToggle.IsChecked = locked;
+    }
+
+    public void SetInlineStripExpandOnHover(bool expandOnHover)
+    {
+        StripExpandOnHoverToggle.IsChecked = expandOnHover;
     }
 
     public void LoadSettings(AppSettings settings, TaskbarEnvironmentSnapshot? environment = null)
@@ -82,18 +88,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             StripModeFloatingRadio.IsChecked = _currentSettings.IsMiniHudFloating;
             StripModeDockedRadio.IsChecked = !_currentSettings.IsMiniHudFloating;
             StripLockPositionToggle.IsChecked = _currentSettings.InlineStripLockPosition;
-
-            bool isOpenDash = string.Equals(
-                _currentSettings.InlineStripClickAction,
-                AppSettings.StripClickOpenDashboard,
-                StringComparison.OrdinalIgnoreCase);
-            bool isToggleFlyout = string.Equals(
-                _currentSettings.InlineStripClickAction,
-                AppSettings.StripClickToggleFlyout,
-                StringComparison.OrdinalIgnoreCase);
-            StripClickInspectRadio.IsChecked = !isOpenDash && !isToggleFlyout;
-            StripClickFlyoutRadio.IsChecked = isToggleFlyout;
-            StripClickDashboardRadio.IsChecked = isOpenDash;
+            StripExpandOnHoverToggle.IsChecked = _currentSettings.InlineStripExpandOnHover;
 
             StripAutoHideFullscreenToggle.IsChecked = _currentSettings.InlineStripAutoHideInFullscreen;
             ResetStripPositionButton.IsEnabled = _currentSettings.HasCustomStripPosition;
@@ -265,11 +260,7 @@ public partial class SettingsView : System.Windows.Controls.UserControl
             ? AppSettings.StripPlacementFloating
             : AppSettings.StripPlacementBelowMenuBar;
         _currentSettings.InlineStripLockPosition = StripLockPositionToggle.IsChecked == true;
-        _currentSettings.InlineStripClickAction = StripClickDashboardRadio.IsChecked == true
-            ? AppSettings.StripClickOpenDashboard
-            : (StripClickFlyoutRadio.IsChecked == true
-                ? AppSettings.StripClickToggleFlyout
-                : AppSettings.StripClickInspectDevice);
+        _currentSettings.InlineStripExpandOnHover = StripExpandOnHoverToggle.IsChecked == true;
         _currentSettings.InlineStripAutoHideInFullscreen = StripAutoHideFullscreenToggle.IsChecked == true;
 
         _currentSettings.LowBatteryNoticesEnabled = LowBatteryNoticesToggle.IsChecked == true;
@@ -303,6 +294,10 @@ public partial class SettingsView : System.Windows.Controls.UserControl
         StripModeHintText.Text = floating
             ? "Drag freely in 2D across any connected monitor with magnetic edge snapping & off-screen recovery"
             : "Anchored cleanly below your top menu bar / desktop edge · drag horizontally to adjust";
+        bool expandOnHover = StripExpandOnHoverToggle.IsChecked == true;
+        StripExpandHintText.Text = expandOnHover
+            ? "Open the concentric Activity-Ring Island when resting the pointer on the mini pill · click any device to inspect"
+            : "Click the mini pill to toggle the concentric Activity-Ring Island · click any device ring inside to inspect";
         bool hasCustomPos = floating
             ? (_currentSettings.MiniHudFloatingLeftDip.HasValue || _currentSettings.MiniHudFloatingTopDip.HasValue || !string.IsNullOrWhiteSpace(_currentSettings.MiniHudMonitorId))
             : _currentSettings.InlineStripRightOffsetDip.HasValue;
