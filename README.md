@@ -22,9 +22,9 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 - **Quick-Glance System Tray Flyout, Adaptive 4-Edge Taskbar & Live/Monochrome Tray Icons**
   - Minimalist, icon-first tray flyout that automatically detects all 4 taskbar edges (**Top, Left, Right, Bottom**) and third-party macOS-style top menu bars (such as **Muelle** and **MyDockFinder**), adjusting both anchor geometry and directional slide animations (`TaskbarEnvironmentService`).
   - High-DPI tray icon with 4 selectable styles in Settings (**Retro Cells**, **Fluent Spectrum**, **Monochrome Cells**, and **Classic Rainbow**) plus live battery level / charging indicators and automatic Windows Light/Dark taskbar contrast adaptation (`SystemUsesLightTheme`, tracked independently of App Theme). On proxy tray hosts like Muelle, non-blocking `NotifyIconSnapshotSync` keeps all 4 styles and Light/Dark transitions live inside the top menu bar.
-- **Glanceable Inline Battery Percentage Strip**
-  - Optional, razor-thin, hardware-composited Windows 11 Fluent Acrylic battery strip docked cleanly below your top menu bar (or top-right of the desktop) so it never overlaps menu bar widgets (such as Muelle's Notch, Bubble, Media Player, or AI Usage islands).
-  - Supports horizontal drag-to-reposition with persisted bounds-clamped offset, click-to-flyout or click-to-dashboard actions, automatic Light/Dark theme sync, right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
+- **Compact Always-on-Top Mini-HUD & Inline Battery Percentage Strip**
+  - Unified, razor-thin, hardware-composited Windows 11 Fluent Acrylic battery strip supporting both **Dock Below Bar** mode (anchored cleanly below your top menu bar or desktop edge with zero overlap with Muelle's Notch, Bubble, Media Player, or AI Usage islands) and **Free-Floating Mini-HUD** mode (draggable freely in 2D across any connected monitor with magnetic work-area edge/corner snapping).
+  - Supports **Lock Position**, mixed-DPI resize hygiene, automatic disconnected-monitor & shrunk-resolution `WorkArea` bounds clamping (`WM_DISPLAYCHANGE` / `SPI_SETWORKAREA`), click-chip-to-inspect (`DeviceDetailView`), multi-component AirPods `L / R / Case` readouts, custom device alias tooltips, Fluent 2 right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
 - **30-Day Battery History, Discharge Insights & Health Detail View**
   - Automatically records rolling 30-day battery snapshots to `%LocalAppData%\ShowAllBatteries\battery_history.json` (debounced persistence).
   - Interactive battery history chart with selectable time ranges plus observed discharge ETA, average drain rate, last-charged timestamp, and charge cadence.
@@ -110,7 +110,7 @@ Every hardware provider routes active USB/HID/BLE probes through the centralized
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 23 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 24 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -134,6 +134,7 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 21. Real-process single-instance enforcement
 22. Logitech Bolt instant wake recovery (without `WM_DEVICECHANGE`), dual-slot + Bluetooth deduplication & 10-minute contention resilience
 23. Real-process steady-state tray/strip soak CPU (`< 1%`), settled Working Set, `100%` charge pulse auto-stop & 1,000-frame BLE burst hygiene
+24. Free-floating Mini-HUD multi-monitor mixed-DPI placement, magnetic edge snapping, Lock Position, disconnected-monitor/shrunk-resolution bounds clamping, per-device chip click-to-Detail & GPU hygiene
 
 ## Project Structure
 
@@ -145,7 +146,7 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 - `Services/` — `DeviceMonitorService`, `DeviceTelemetryPolicy`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `NotifyIconSnapshotSync`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 23-gate E2E WPF performance, hardware I/O budget, and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 24-gate E2E WPF performance, hardware I/O budget, and stability test suite
 - `ROADMAP.md` — Prioritized feature roadmap, milestone schedule, and hardware-gated backlog
 
 ## Community & Companion Ports

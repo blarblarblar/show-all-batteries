@@ -572,7 +572,7 @@
 
                     <Border Style="{StaticResource RowDivider}" />
 
-                    <!-- Glanceable Inline Battery Percentage Strip (Menu-Bar Mode) -->
+                    <!-- Compact Always-on-Top Mini-HUD & Inline Battery Strip -->
                     <StackPanel>
                         <Grid>
                             <Grid.ColumnDefinitions>
@@ -580,12 +580,12 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0" Margin="0,0,20,0">
-                                <TextBlock Text="Glanceable Inline Battery Strip"
+                                <TextBlock Text="Compact Always-on-Top Mini-HUD Strip"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="13.5"
                                            FontWeight="Medium"
                                            Foreground="{DynamicResource TextPrimaryBrush}" />
-                                <TextBlock Text="Display a compact Fluent Acrylic battery strip directly below your top menu bar (or top-right of the desktop) — zero overlap with menu bar widgets; drag horizontally to reposition and click to open the flyout"
+                                <TextBlock Text="Display a category-grouped, zero-animation Fluent battery pill that expands into a concentric Activity-Ring Island — dock below your top menu bar or float across any connected monitor"
                                            FontFamily="Segoe UI Variable Text, Segoe UI"
                                            FontSize="12"
                                            Foreground="{DynamicResource TextSecondaryBrush}"
@@ -600,45 +600,100 @@
                         </Grid>
 
                         <StackPanel x:Name="InlineStripOptionsPanel" Margin="0,14,0,0">
-                            <!-- Strip Position -->
+                            <!-- Placement Mode: Dock Below Bar vs. Free-Floating Mini-HUD -->
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0"
-                                           Text="Strip Position (docked below top menu bar · drag horizontally to adjust)"
-                                           FontFamily="Segoe UI Variable Text, Segoe UI"
-                                           FontSize="12.5"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"
-                                           TextWrapping="Wrap"
-                                           Margin="0,0,16,0"
-                                           VerticalAlignment="Center" />
-                                <Button x:Name="ResetStripPositionButton"
-                                        Grid.Column="1"
-                                        Content="Reset Position"
-                                        Style="{StaticResource HeaderActionButton}"
-                                        Padding="10,4"
-                                        FontSize="11.5"
-                                        Click="ResetStripPositionButton_Click" />
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Placement Mode"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <TextBlock x:Name="StripModeHintText"
+                                               Text="Anchored cleanly below your top menu bar / desktop edge · drag horizontally to adjust"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,1,0,0" />
+                                </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <RadioButton x:Name="StripModeDockedRadio"
+                                                 GroupName="InlineStripPlacementMode"
+                                                 Content="Dock Below Bar"
+                                                 Tag="BelowMenuBar"
+                                                 Style="{StaticResource PillChoiceRadio}"
+                                                 Checked="SettingControl_Changed" />
+                                    <RadioButton x:Name="StripModeFloatingRadio"
+                                                 GroupName="InlineStripPlacementMode"
+                                                 Content="Free-Floating Mini-HUD"
+                                                 Tag="Floating"
+                                                 Style="{StaticResource PillChoiceRadio}"
+                                                 Margin="0"
+                                                 Checked="SettingControl_Changed" />
+                                </StackPanel>
                             </Grid>
 
-                            <!-- Strip Click Action -->
+                            <!-- Lock Position & Reset Position -->
                             <Grid Margin="0,0,0,10">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Grid.Column="0"
-                                           Text="Left-Click Action"
-                                           FontFamily="Segoe UI Variable Text, Segoe UI"
-                                           FontSize="12.5"
-                                           Foreground="{DynamicResource TextSecondaryBrush}"
-                                           VerticalAlignment="Center" />
-                                <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                    <RadioButton x:Name="StripClickFlyoutRadio" GroupName="InlineStripClickAction" Content="Toggle Flyout" Tag="ToggleFlyout" Style="{StaticResource PillChoiceRadio}" Checked="SettingControl_Changed" />
-                                    <RadioButton x:Name="StripClickDashboardRadio" GroupName="InlineStripClickAction" Content="Open Dashboard" Tag="OpenDashboard" Style="{StaticResource PillChoiceRadio}" Margin="0" Checked="SettingControl_Changed" />
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Lock Position"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <TextBlock Text="Prevent accidental dragging when clicking device chips"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,1,0,0" />
                                 </StackPanel>
+                                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                    <Button x:Name="ResetStripPositionButton"
+                                            Content="Reset Position"
+                                            Style="{StaticResource HeaderActionButton}"
+                                            Padding="10,4"
+                                            FontSize="11.5"
+                                            Margin="0,0,12,0"
+                                            Click="ResetStripPositionButton_Click" />
+                                    <CheckBox x:Name="StripLockPositionToggle"
+                                              Style="{StaticResource FluentToggleSwitch}"
+                                              Checked="SettingControl_Changed"
+                                              Unchecked="SettingControl_Changed" />
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Expand on Hover (Muelle-Style Concentric Activity-Ring Island) -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <StackPanel Grid.Column="0" Margin="0,0,16,0" VerticalAlignment="Center">
+                                    <TextBlock Text="Expand on Hover"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="12.5"
+                                               Foreground="{DynamicResource TextSecondaryBrush}" />
+                                    <TextBlock x:Name="StripExpandHintText"
+                                               Text="Open the concentric Activity-Ring Island when resting the pointer on the mini pill · click any device to inspect"
+                                               FontFamily="Segoe UI Variable Text, Segoe UI"
+                                               FontSize="11.5"
+                                               Foreground="{DynamicResource TextTertiaryBrush}"
+                                               TextWrapping="Wrap"
+                                               Margin="0,1,0,0" />
+                                </StackPanel>
+                                <CheckBox x:Name="StripExpandOnHoverToggle"
+                                          Grid.Column="1"
+                                          Style="{StaticResource FluentToggleSwitch}"
+                                          VerticalAlignment="Center"
+                                          Checked="SettingControl_Changed"
+                                          Unchecked="SettingControl_Changed" />
                             </Grid>
 
                             <!-- Fullscreen Auto-Hide -->

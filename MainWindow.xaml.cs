@@ -137,6 +137,7 @@ public partial class MainWindow : Window
     private DeviceInfo? _bannerDevice;
     private IReadOnlyList<CompanionAppAlertSource> _bannerUnmutedSources = Array.Empty<CompanionAppAlertSource>();
     private bool _isSettingsOpen;
+    private bool _applyingFromSettingsView;
     private bool _isNavPaneExpanded = true;
     private bool _syncingHeaderToggles;
     private int _navTransitionGeneration;
@@ -621,7 +622,7 @@ public partial class MainWindow : Window
         return IntPtr.Zero;
     }
 
-    private void HandleShellGeometryChanged()
+    internal void HandleShellGeometryChanged()
     {
         if (_resourcesCleanedUp) return;
         var env = _taskbarEnvironment.Refresh();
@@ -798,12 +799,7 @@ public partial class MainWindow : Window
             _monitor.SetShowRecentlyInactiveDevices(_settings.ShowRecentlyInactiveDevices);
         }
 
-        if (_isSettingsOpen && _settingsView != null &&
-            (_settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices
-             || _settingsView.IsInlineBatteryStripChecked != _settings.InlineBatteryStripEnabled
-             || _settingsView.IsProlongedChargeNudgeChecked != _settings.ProlongedChargeNudgeEnabled
-             || _settingsView.SelectedProlongedChargeDwellMinutes != _settings.ProlongedChargeDwellMinutes
-             || _settingsView.ProlongedExcludedDeviceCount != _settings.ProlongedChargeExcludedDeviceKeys.Count))
+        if (_isSettingsOpen && _settingsView != null && !_applyingFromSettingsView)
         {
             _settingsView.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
         }
@@ -911,6 +907,7 @@ public partial class MainWindow : Window
         {
             RefreshThemeDependentControls(_trayFlyout);
         }
+        _inlineStrip?.RefreshDevices();
     }
 
     private static void RefreshThemeDependentControls(DependencyObject root)
@@ -1261,7 +1258,18 @@ public partial class MainWindow : Window
 
         if (_settingsView == null)
         {
-            _settingsView = new SettingsView(_startupService, updated => ApplySettings(updated, persist: true));
+            _settingsView = new SettingsView(_startupService, updated =>
+            {
+                _applyingFromSettingsView = true;
+                try
+                {
+                    ApplySettings(updated, persist: true);
+                }
+                finally
+                {
+                    _applyingFromSettingsView = false;
+                }
+            });
             SettingsHost.Content = _settingsView;
         }
 
@@ -2012,7 +2020,7 @@ public partial class MainWindow : Window
         menu.Items.Add("Refresh Now", null, (_, _) => _ = _monitor.RefreshNowAsync());
         menu.Items.Add(new Forms.ToolStripSeparator());
 
-        _inlineStripMenuItem = new Forms.ToolStripMenuItem("Inline Battery Strip")
+        _inlineStripMenuItem = new Forms.ToolStripMenuItem("Mini-HUD Battery Strip")
         {
             Checked = _settings.InlineBatteryStripEnabled,
             CheckOnClick = true
@@ -2166,7 +2174,8 @@ public partial class MainWindow : Window
                 _monitor.Devices,
                 _taskbarEnvironment,
                 _notificationStateService,
-                onStripClicked: OnInlineStripClicked,
+                onDeviceChipClicked: OnInlineStripDeviceClicked,
+                onStripBackgroundClicked: OnInlineStripBackgroundClicked,
                 onOpenDashboard: RestoreFromTray,
                 onOpenSettings: () =>
                 {
@@ -2180,10 +2189,10 @@ public partial class MainWindow : Window
                     updated.InlineBatteryStripEnabled = false;
                     ApplySettings(updated, persist: true);
                 },
-                onRightOffsetCommitted: newOffset =>
+                onMutateSettings: mutator =>
                 {
                     var updated = _settings.Clone();
-                    updated.InlineStripRightOffsetDip = newOffset;
+                    mutator(updated);
                     ApplySettings(updated, persist: true);
                 });
         }
@@ -2191,7 +2200,13 @@ public partial class MainWindow : Window
         _inlineStrip.Configure(_settings);
     }
 
-    private void OnInlineStripClicked(Point anchorPointDip)
+    private void OnInlineStripDeviceClicked(DeviceInfo device)
+    {
+        _trayFlyout?.HideFlyout();
+        OnNoticeInspectDevice(device);
+    }
+
+    private void OnInlineStripBackgroundClicked(Point anchorPointDip, InlineStripPlacement placement)
     {
         if (string.Equals(_settings.InlineStripClickAction, AppSettings.StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase))
         {
@@ -2200,7 +2215,18 @@ public partial class MainWindow : Window
             return;
         }
 
-        ToggleTrayFlyout(anchorPointDip, preferredEdge: TaskbarEdge.Top);
+        TaskbarEdge preferredEdge = TaskbarEdge.Top;
+        if (placement.IsFloating)
+        {
+            Rect work = placement.TargetScreen.WorkAreaDip;
+            if (work.Height > 0 && anchorPointDip.Y <= placement.Top + 1.0)
+            {
+                // Lower-half floating Mini-HUD -> pop flyout cleanly above the strip
+                preferredEdge = TaskbarEdge.Bottom;
+            }
+        }
+
+        ToggleTrayFlyout(anchorPointDip, preferredEdge: preferredEdge);
     }
 
     internal string CurrentTrayTooltip => FormatTrayTooltip(_monitor.Devices);

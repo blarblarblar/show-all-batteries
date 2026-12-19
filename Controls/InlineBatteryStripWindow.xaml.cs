@@ -14,6 +14,7 @@ using Brush = System.Windows.Media.Brush;
 using Brushes = System.Windows.Media.Brushes;
 using Color = System.Windows.Media.Color;
 using ContextMenu = System.Windows.Controls.ContextMenu;
+using Cursors = System.Windows.Input.Cursors;
 using MenuItem = System.Windows.Controls.MenuItem;
 using MouseEventArgs = System.Windows.Input.MouseEventArgs;
 using Path = System.Windows.Shapes.Path;
@@ -23,10 +24,11 @@ using SolidColorBrush = System.Windows.Media.SolidColorBrush;
 namespace ShowAllBatteries.Controls;
 
 /// <summary>
-/// Razor-thin, zero-animation, non-focus-stealing inline battery percentage strip engineered for
-/// top menu bars (such as Muelle) and standard Windows desktops. Displays active connected-device
-/// silhouettes + live tabular percentages, supports horizontal drag repositioning with persisted
-/// bounds-clamped offsets, fullscreen auto-hide, and click-to-flyout / dashboard actions.
+/// Razor-thin, zero-animation, non-focus-stealing Compact Always-on-Top Mini-HUD &amp; Inline Battery Strip
+/// engineered for both top menu bars (such as Muelle) and multi-monitor Windows 11 desktops.
+/// Supports Docked ("BelowMenuBar") horizontal offset placement and Free-Floating ("Floating") 2D multi-monitor
+/// positioning with magnetic work-area edge/corner snapping, mixed-DPI resize hygiene, disconnected-monitor
+/// bounds clamping, Lock Position, per-device chip click-to-Detail navigation, and passive fullscreen auto-hide.
 /// </summary>
 public partial class InlineBatteryStripWindow : Window
 {
@@ -40,6 +42,10 @@ public partial class InlineBatteryStripWindow : Window
     private const int WS_EX_NOACTIVATE = 0x08000000;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
 
+    private const uint SWP_NOSIZE = 0x0001;
+    private const uint SWP_NOZORDER = 0x0004;
+    private const uint SWP_NOACTIVATE = 0x0010;
+
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
@@ -49,6 +55,15 @@ public partial class InlineBatteryStripWindow : Window
     private const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
     private const uint WINEVENT_OUTOFCONTEXT = 0x0000;
     private const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct RECT
+    {
+        public int Left;
+        public int Top;
+        public int Right;
+        public int Bottom;
+    }
 
     private delegate void WinEventDelegate(
         IntPtr hWinEventHook,
@@ -67,6 +82,12 @@ public partial class InlineBatteryStripWindow : Window
 
     [DllImport("user32.dll")]
     private static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SetWinEventHook(
@@ -87,6 +108,7 @@ public partial class InlineBatteryStripWindow : Window
     private static readonly SolidColorBrush LightPillBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0xF6, 0xFF, 0xFF, 0xFF)));
     private static readonly SolidColorBrush LightPillSolidBg = Freeze(new SolidColorBrush(Color.FromArgb(0xF8, 0xF5, 0xF7, 0xFA)));
     private static readonly SolidColorBrush LightPillBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x2A, 0x00, 0x00, 0x00)));
+    private static readonly SolidColorBrush LightChipHoverBg = Freeze(new SolidColorBrush(Color.FromArgb(0x14, 0x00, 0x00, 0x00)));
     private static readonly SolidColorBrush LightInk = Freeze(new SolidColorBrush(Color.FromRgb(0x18, 0x1A, 0x1F)));
     private static readonly SolidColorBrush LightMutedInk = Freeze(new SolidColorBrush(Color.FromRgb(0x57, 0x60, 0x71)));
     private static readonly SolidColorBrush LightChargingInk = Freeze(new SolidColorBrush(Color.FromRgb(0x0B, 0x87, 0x62)));
@@ -97,6 +119,7 @@ public partial class InlineBatteryStripWindow : Window
     private static readonly SolidColorBrush DarkPillBgHover = Freeze(new SolidColorBrush(Color.FromArgb(0xF4, 0x26, 0x2A, 0x35)));
     private static readonly SolidColorBrush DarkPillSolidBg = Freeze(new SolidColorBrush(Color.FromArgb(0xF8, 0x1E, 0x21, 0x2A)));
     private static readonly SolidColorBrush DarkPillBorder = Freeze(new SolidColorBrush(Color.FromArgb(0x2E, 0xFF, 0xFF, 0xFF)));
+    private static readonly SolidColorBrush DarkChipHoverBg = Freeze(new SolidColorBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF)));
     private static readonly SolidColorBrush DarkInk = Freeze(new SolidColorBrush(Color.FromRgb(0xF3, 0xF6, 0xFC)));
     private static readonly SolidColorBrush DarkMutedInk = Freeze(new SolidColorBrush(Color.FromRgb(0xA0, 0xAA, 0xBF)));
     private static readonly SolidColorBrush DarkChargingInk = Freeze(new SolidColorBrush(Color.FromRgb(0x5E, 0xEA, 0xD4)));
@@ -115,21 +138,25 @@ public partial class InlineBatteryStripWindow : Window
 
     private sealed class ChipSlot
     {
-        public required StackPanel Root { get; init; }
+        public required Border HitBox { get; init; }
+        public required StackPanel Content { get; init; }
         public required Path IconPath { get; init; }
         public required TextBlock PercentText { get; init; }
         public DeviceCategory LastCategory { get; set; }
+        public DeviceInfo? BoundDevice { get; set; }
+        public bool IsHovered { get; set; }
     }
 
     private readonly ObservableCollection<DeviceInfo> _devices;
     private readonly TaskbarEnvironmentService _taskbarEnvironment;
     private readonly UserNotificationStateService _notificationStateService;
-    private readonly Action<Point> _onStripClicked;
+    private readonly Action<DeviceInfo> _onDeviceChipClicked;
+    private readonly Action<Point, InlineStripPlacement> _onStripBackgroundClicked;
     private readonly Action _onOpenDashboard;
     private readonly Action _onOpenSettings;
     private readonly Func<Task> _onRefresh;
     private readonly Action _onHideStrip;
-    private readonly Action<double?> _onRightOffsetCommitted;
+    private readonly Action<Action<AppSettings>> _onMutateSettings;
     private readonly List<ChipSlot> _chipSlots = new(MaxDisplayedDevices);
 
     private StackPanel? _emptyChip;
@@ -138,15 +165,35 @@ public partial class InlineBatteryStripWindow : Window
     private TextBlock? _overflowText;
 
     private string _placementMode = AppSettings.StripPlacementBelowMenuBar;
+    private string _clickAction = AppSettings.StripClickInspectDevice;
+    private bool _expandOnHover = true;
+    private bool _lockPosition;
     private bool _autoHideInFullscreen = true;
     private double? _persistedRightOffsetDip;
+    private string? _persistedMonitorId;
+    private double? _persistedFloatingLeftDip;
+    private double? _persistedFloatingTopDip;
+
+    private MiniHudRadialIslandWindow? _radialIsland;
+    private System.Windows.Threading.DispatcherTimer? _hoverOpenTimer;
+    private System.Windows.Threading.DispatcherTimer? _hoverCloseTimer;
+    private bool _isPointerInsideIsland;
+    private bool _isContextMenuOpen;
+
     private bool _isHiddenByFullscreen;
     private bool _isHovered;
-    private bool _isDragging;
+    private bool _isPointerPressed;
     private bool _dragMoved;
-    private double _dragStartScreenX;
-    private double _dragStartWindowLeft;
+    private DeviceInfo? _pressedDevice;
+    private Point _dragStartCursorPx;
+    private Point _dragStartCursorDip;
+    private double _dragStartWindowLeftDip;
+    private double _dragStartWindowTopDip;
+    private double _dragGrabRatioX = 0.5;
+    private double _dragGrabRatioY = 0.5;
+
     private bool _isInsideMenuBar;
+    private bool _isCommittingDrag;
     private InlineStripPlacement _lastPlacement;
     private string _lastRenderSignature = string.Empty;
     private int _renderedDeviceCount;
@@ -159,30 +206,38 @@ public partial class InlineBatteryStripWindow : Window
     public int RenderedDeviceCount => _renderedDeviceCount;
     public bool IsHiddenByFullscreen => _isHiddenByFullscreen;
     public bool IsInsideMenuBar => _isInsideMenuBar;
+    public bool IsFloatingMode => string.Equals(_placementMode, AppSettings.StripPlacementFloating, StringComparison.OrdinalIgnoreCase);
+    public bool IsExpandOnHoverEnabled => _expandOnHover;
+    public bool IsPositionLocked => _lockPosition;
+    public string ActiveMonitorId => string.IsNullOrWhiteSpace(_lastPlacement.MonitorId) ? "DISPLAY1" : _lastPlacement.MonitorId;
     public InlineStripPlacement LastPlacement => _lastPlacement;
+    public MiniHudRadialIslandWindow? RadialIsland => _radialIsland;
+    public bool IsRadialIslandVisible => _radialIsland is { IsVisible: true };
 
     public InlineBatteryStripWindow(
         ObservableCollection<DeviceInfo> devices,
         TaskbarEnvironmentService taskbarEnvironment,
         UserNotificationStateService notificationStateService,
-        Action<Point> onStripClicked,
+        Action<DeviceInfo> onDeviceChipClicked,
+        Action<Point, InlineStripPlacement> onStripBackgroundClicked,
         Action onOpenDashboard,
         Action onOpenSettings,
         Func<Task> onRefresh,
         Action onHideStrip,
-        Action<double?> onRightOffsetCommitted)
+        Action<Action<AppSettings>> onMutateSettings)
     {
         InitializeComponent();
 
         _devices = devices;
         _taskbarEnvironment = taskbarEnvironment;
         _notificationStateService = notificationStateService;
-        _onStripClicked = onStripClicked;
+        _onDeviceChipClicked = onDeviceChipClicked;
+        _onStripBackgroundClicked = onStripBackgroundClicked;
         _onOpenDashboard = onOpenDashboard;
         _onOpenSettings = onOpenSettings;
         _onRefresh = onRefresh;
         _onHideStrip = onHideStrip;
-        _onRightOffsetCommitted = onRightOffsetCommitted;
+        _onMutateSettings = onMutateSettings;
 
         _devices.CollectionChanged += OnDevicesChanged;
         SourceInitialized += OnSourceInitialized;
@@ -198,11 +253,41 @@ public partial class InlineBatteryStripWindow : Window
 
     public void Configure(AppSettings settings)
     {
-        _placementMode = settings.InlineStripPlacement;
+        bool wasFloating = IsFloatingMode;
+        string nextMode = string.Equals(settings.InlineStripPlacement, AppSettings.StripPlacementFloating, StringComparison.OrdinalIgnoreCase)
+            ? AppSettings.StripPlacementFloating
+            : AppSettings.StripPlacementBelowMenuBar;
+        bool visualConfigChanged = !string.Equals(_placementMode, nextMode, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_clickAction, settings.InlineStripClickAction, StringComparison.OrdinalIgnoreCase)
+            || _expandOnHover != settings.InlineStripExpandOnHover;
+
+        _placementMode = nextMode;
+        _clickAction = settings.InlineStripClickAction;
+        _expandOnHover = settings.InlineStripExpandOnHover;
+        _lockPosition = settings.InlineStripLockPosition;
         _autoHideInFullscreen = settings.InlineStripAutoHideInFullscreen;
         _persistedRightOffsetDip = settings.InlineStripRightOffsetDip;
+        _persistedMonitorId = settings.MiniHudMonitorId;
+        _persistedFloatingLeftDip = settings.MiniHudFloatingLeftDip;
+        _persistedFloatingTopDip = settings.MiniHudFloatingTopDip;
 
-        RefreshDevices(forceRebuild: true);
+        if (_expandOnHover && IsRadialIslandVisible && !_isHovered && !_isPointerInsideIsland)
+        {
+            HideRadialIsland();
+        }
+
+        UpdateChromeAffordances();
+        if (wasFloating != IsFloatingMode)
+        {
+            ApplyChromePalette();
+        }
+
+        if (_isCommittingDrag)
+        {
+            return;
+        }
+
+        RefreshDevices(forceRebuild: visualConfigChanged);
         RepositionStrip();
         EvaluateFullscreenVisibility();
     }
@@ -211,6 +296,119 @@ public partial class InlineBatteryStripWindow : Window
     {
         ApplyChromePalette();
         RefreshDevices(forceRebuild: true);
+        _radialIsland?.RefreshTheme();
+    }
+
+    public MiniHudRadialIslandWindow ShowRadialIsland()
+    {
+        CancelHoverTimers();
+        EnsureRadialIslandCreated();
+        _radialIsland!.ShowAnchoredToPill(
+            _lastPlacement,
+            GetEffectiveStripWidthDip(),
+            GetEffectiveStripHeightDip(),
+            IsFloatingMode);
+        return _radialIsland;
+    }
+
+    public void HideRadialIsland()
+    {
+        CancelHoverTimers();
+        _isPointerInsideIsland = false;
+        _radialIsland?.HideIsland();
+    }
+
+    public void ToggleRadialIsland()
+    {
+        if (IsRadialIslandVisible)
+            HideRadialIsland();
+        else
+            ShowRadialIsland();
+    }
+
+    private void EnsureRadialIslandCreated()
+    {
+        if (_radialIsland != null) return;
+
+        _radialIsland = new MiniHudRadialIslandWindow(
+            _devices,
+            _taskbarEnvironment,
+            onSelectDevice: dev =>
+            {
+                _isPointerInsideIsland = false;
+                _onDeviceChipClicked(dev);
+            },
+            onRefresh: _onRefresh);
+
+        _radialIsland.PointerEnteredIsland += () =>
+        {
+            _isPointerInsideIsland = true;
+            _hoverCloseTimer?.Stop();
+        };
+        _radialIsland.PointerLeftIsland += () =>
+        {
+            _isPointerInsideIsland = false;
+            if (_expandOnHover && !_isHovered)
+            {
+                ScheduleHoverClose();
+            }
+        };
+    }
+
+    private void ScheduleHoverOpen()
+    {
+        _hoverCloseTimer?.Stop();
+        if (IsRadialIslandVisible || _isDetached || _isContextMenuOpen || (_isPointerPressed && _dragMoved))
+            return;
+
+        if (_hoverOpenTimer == null)
+        {
+            _hoverOpenTimer = new System.Windows.Threading.DispatcherTimer(
+                TimeSpan.FromMilliseconds(85),
+                System.Windows.Threading.DispatcherPriority.Normal,
+                (_, _) =>
+                {
+                    _hoverOpenTimer?.Stop();
+                    if (!_isDetached && _expandOnHover && _isHovered && !_isContextMenuOpen && !(_isPointerPressed && _dragMoved))
+                    {
+                        ShowRadialIsland();
+                    }
+                },
+                Dispatcher);
+        }
+        _hoverOpenTimer.Stop();
+        _hoverOpenTimer.Start();
+    }
+
+    private void ScheduleHoverClose()
+    {
+        _hoverOpenTimer?.Stop();
+        if (!IsRadialIslandVisible)
+            return;
+
+        if (_hoverCloseTimer == null)
+        {
+            _hoverCloseTimer = new System.Windows.Threading.DispatcherTimer(
+                TimeSpan.FromMilliseconds(180),
+                System.Windows.Threading.DispatcherPriority.Normal,
+                (_, _) =>
+                {
+                    _hoverCloseTimer?.Stop();
+                    if (!_isHovered && !_isPointerInsideIsland)
+                    {
+                        _radialIsland?.HideIsland();
+                    }
+                },
+                Dispatcher);
+        }
+        _hoverCloseTimer.Stop();
+        _hoverCloseTimer.Start();
+    }
+
+    private void CancelHoverTimers()
+    {
+        _hoverOpenTimer?.Stop();
+        _hoverCloseTimer?.Stop();
     }
 
     public void RefreshDevices(bool forceRebuild = false)
@@ -218,24 +416,26 @@ public partial class InlineBatteryStripWindow : Window
         if (_isDetached || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
             return;
 
-        bool isLightBar = ThemeManager.IsSystemTaskbarLightTheme;
-        var active = new List<DeviceInfo>(_devices.Count);
-        var sig = new StringBuilder(128);
-        sig.Append(isLightBar ? 'L' : 'D').Append('|');
+        bool isLight = UseLightStripPalette();
+        // Group common device categories together deterministically (Mice -> Keyboards -> Headphones -> Gamepads -> Generic)
+        var active = MiniHudRingTelemetryEngine.OrderActiveDevicesByCategory(_devices);
+        var sig = new StringBuilder(192);
+        sig.Append(isLight ? 'L' : 'D').Append('|')
+           .Append(_clickAction).Append('|')
+           .Append(_expandOnHover ? 'H' : 'C').Append('|');
 
-        for (int i = 0; i < _devices.Count; i++)
+        for (int i = 0; i < active.Count; i++)
         {
-            var d = _devices[i];
-            if (!d.IsConnectedOrCharging || !d.HasBatteryReading || !d.BatteryPercent.HasValue)
-                continue;
-
-            active.Add(d);
-            if (active.Count <= MaxDisplayedDevices)
+            var d = active[i];
+            if (i < MaxDisplayedDevices)
             {
                 sig.Append(d.Id).Append(':')
                    .Append((int)d.Category).Append(':')
-                   .Append(d.BatteryPercent.Value).Append(':')
-                   .Append(d.IsChargingState ? 'C' : d.IsCriticalBattery ? 'X' : d.IsLowBattery ? 'W' : 'N')
+                   .Append(d.BatteryPercent!.Value).Append(':')
+                   .Append(d.IsChargingState ? 'C' : d.IsCriticalBattery ? 'X' : d.IsLowBattery ? 'W' : 'N').Append(':')
+                   .Append(d.DisplayName).Append(':')
+                   .Append(d.SubBatteryCompactSummary).Append(':')
+                   .Append(d.EffectiveBatteryTooltip)
                    .Append(';');
             }
         }
@@ -244,22 +444,29 @@ public partial class InlineBatteryStripWindow : Window
         string nextSig = sig.ToString();
         if (!forceRebuild && string.Equals(nextSig, _lastRenderSignature, StringComparison.Ordinal))
         {
+            // Keep BoundDevice references fresh even when rendered values are identical
+            int boundCount = Math.Min(active.Count, _chipSlots.Count);
+            for (int i = 0; i < boundCount; i++)
+            {
+                _chipSlots[i].BoundDevice = active[i];
+            }
             return;
         }
         _lastRenderSignature = nextSig;
         _renderedDeviceCount = active.Count;
 
-        Brush defaultInk = isLightBar ? LightInk : DarkInk;
-        Brush mutedInk = isLightBar ? LightMutedInk : DarkMutedInk;
-        Brush chargingInk = isLightBar ? LightChargingInk : DarkChargingInk;
-        Brush lowInk = isLightBar ? LightLowInk : DarkLowInk;
-        Brush criticalInk = isLightBar ? LightCriticalInk : DarkCriticalInk;
+        Brush defaultInk = isLight ? LightInk : DarkInk;
+        Brush mutedInk = isLight ? LightMutedInk : DarkMutedInk;
+        Brush chargingInk = isLight ? LightChargingInk : DarkChargingInk;
+        Brush lowInk = isLight ? LightLowInk : DarkLowInk;
+        Brush criticalInk = isLight ? LightCriticalInk : DarkCriticalInk;
 
         if (active.Count == 0)
         {
             for (int i = 0; i < _chipSlots.Count; i++)
             {
-                _chipSlots[i].Root.Visibility = Visibility.Collapsed;
+                _chipSlots[i].BoundDevice = null;
+                _chipSlots[i].HitBox.Visibility = Visibility.Collapsed;
             }
             if (_overflowText != null)
             {
@@ -291,6 +498,8 @@ public partial class InlineBatteryStripWindow : Window
                         : defaultInk;
 
             var slot = EnsureChipSlot(i);
+            slot.BoundDevice = d;
+
             if (slot.LastCategory != d.Category)
             {
                 slot.IconPath.Data = GetCategoryGeometry(d.Category);
@@ -306,8 +515,8 @@ public partial class InlineBatteryStripWindow : Window
                 slot.PercentText.Foreground = itemBrush;
             }
 
-            string pctText = d.IsChargingState ? $"{d.BatteryPercent!.Value}%⚡" : $"{d.BatteryPercent!.Value}%";
-            double targetMinWidth = d.IsChargingState ? 40.0 : 25.0;
+            string pctText = FormatChipBatteryText(d);
+            double targetMinWidth = d.IsChargingState ? 38.0 : 25.0;
             if (Math.Abs(slot.PercentText.MinWidth - targetMinWidth) > 0.1)
             {
                 slot.PercentText.MinWidth = targetMinWidth;
@@ -317,23 +526,30 @@ public partial class InlineBatteryStripWindow : Window
                 slot.PercentText.Text = pctText;
             }
 
-            string tip = BuildDeviceTooltip(d);
-            if (!string.Equals(slot.Root.ToolTip as string, tip, StringComparison.Ordinal))
+            // Suppress per-chip WPF tooltips when Expand-on-Hover is enabled so they never fight the expanding Island
+            string? tip = _expandOnHover ? null : BuildDeviceTooltip(d);
+            if (!string.Equals(slot.HitBox.ToolTip as string, tip, StringComparison.Ordinal))
             {
-                slot.Root.ToolTip = tip;
+                slot.HitBox.ToolTip = tip;
             }
 
-            if (slot.Root.Visibility != Visibility.Visible)
+            if (slot.IsHovered)
             {
-                slot.Root.Visibility = Visibility.Visible;
+                slot.HitBox.Background = isLight ? LightChipHoverBg : DarkChipHoverBg;
+            }
+
+            if (slot.HitBox.Visibility != Visibility.Visible)
+            {
+                slot.HitBox.Visibility = Visibility.Visible;
             }
         }
 
         for (int i = count; i < _chipSlots.Count; i++)
         {
-            if (_chipSlots[i].Root.Visibility != Visibility.Collapsed)
+            _chipSlots[i].BoundDevice = null;
+            if (_chipSlots[i].HitBox.Visibility != Visibility.Collapsed)
             {
-                _chipSlots[i].Root.Visibility = Visibility.Collapsed;
+                _chipSlots[i].HitBox.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -347,7 +563,7 @@ public partial class InlineBatteryStripWindow : Window
                     FontSize = 11,
                     FontWeight = FontWeights.SemiBold,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(7, 0, 0, 0.75)
+                    Margin = new Thickness(5, 0, 2, 0.75)
                 };
                 ItemsPanel.Children.Add(_overflowText);
             }
@@ -360,6 +576,395 @@ public partial class InlineBatteryStripWindow : Window
         {
             _overflowText.Visibility = Visibility.Collapsed;
         }
+
+        if (_radialIsland is { IsVisible: true })
+        {
+            _radialIsland.RefreshIsland(forceRebuild: false);
+        }
+    }
+
+    public DeviceInfo? GetRenderedChipDevice(int slotIndex) =>
+        slotIndex >= 0 && slotIndex < _chipSlots.Count && _chipSlots[slotIndex].HitBox.Visibility == Visibility.Visible
+            ? _chipSlots[slotIndex].BoundDevice
+            : null;
+
+    public string? GetRenderedChipText(int slotIndex) =>
+        slotIndex >= 0 && slotIndex < _chipSlots.Count && _chipSlots[slotIndex].HitBox.Visibility == Visibility.Visible
+            ? _chipSlots[slotIndex].PercentText.Text
+            : null;
+
+    public string? GetRenderedChipTooltip(int slotIndex) =>
+        slotIndex >= 0 && slotIndex < _chipSlots.Count && _chipSlots[slotIndex].HitBox.Visibility == Visibility.Visible
+            ? ((_chipSlots[slotIndex].HitBox.ToolTip as string)
+                ?? (_chipSlots[slotIndex].BoundDevice != null ? BuildDeviceTooltip(_chipSlots[slotIndex].BoundDevice!) : null))
+            : null;
+
+    /// <summary>
+    /// Dispatches a direct click on the specified device chip slot (callable by live mouse handler and E2E tests).
+    /// </summary>
+    public bool ClickDeviceChip(int slotIndex)
+    {
+        var dev = GetRenderedChipDevice(slotIndex);
+        if (dev == null) return false;
+        DispatchClick(dev);
+        return true;
+    }
+
+    /// <summary>
+    /// Dispatches a click on the strip background / overflow area (callable by live mouse handler and E2E tests).
+    /// </summary>
+    public void ClickStripBackground()
+    {
+        DispatchClick(clickedDevice: null);
+    }
+
+    /// <summary>
+    /// Programmatically performs a drag gesture by <paramref name="deltaXDip"/> / <paramref name="deltaYDip"/>,
+    /// enforcing Lock Position, DragThresholdDip, 1D Docked vs. 2D Free-Floating multi-monitor rules, magnetic
+    /// edge snapping, and persisting the committed coordinates. Returns false if dragging is locked or sub-threshold.
+    /// </summary>
+    public bool TryDragByDip(double deltaXDip, double deltaYDip)
+    {
+        if (_isDetached || _lockPosition)
+            return false;
+
+        double distance = IsFloatingMode
+            ? Math.Sqrt((deltaXDip * deltaXDip) + (deltaYDip * deltaYDip))
+            : Math.Abs(deltaXDip);
+        if (distance < DragThresholdDip)
+            return false;
+
+        HideRadialIsland();
+
+        var env = _taskbarEnvironment.GetCurrentEnvironment();
+        var screens = _taskbarEnvironment.GetAllScreens();
+        double w = GetEffectiveStripWidthDip();
+        double h = GetEffectiveStripHeightDip();
+
+        if (!IsFloatingMode)
+        {
+            Rect bounds = env.Screen.WorkAreaDip;
+            double minLeft = bounds.Left + 8.0;
+            double maxLeft = Math.Max(minLeft, bounds.Right - w - 8.0);
+            double clampedLeft = Math.Clamp(_lastPlacement.Left + deltaXDip, minLeft, maxLeft);
+            double rightOffset = Math.Max(8.0, Math.Round(bounds.Right - w - clampedLeft));
+            _persistedRightOffsetDip = rightOffset;
+
+            var nextDocked = TaskbarEnvironmentService.ComputeMiniHudPlacement(
+                env,
+                screens,
+                _placementMode,
+                w,
+                h,
+                rightOffset);
+            _lastPlacement = nextDocked;
+            ApplyPlacementToWindow(nextDocked);
+            CommitDragSettings(s => s.InlineStripRightOffsetDip = rightOffset);
+            return true;
+        }
+
+        double rawTargetLeft = _lastPlacement.Left + deltaXDip;
+        double rawTargetTop = _lastPlacement.Top + deltaYDip;
+        ScreenGeometry targetScreen = TaskbarEnvironmentService.FindNearestScreenForDipRect(
+            screens,
+            new Rect(rawTargetLeft, rawTargetTop, w, h));
+
+        var placement = TaskbarEnvironmentService.ComputeMiniHudPlacement(
+            env,
+            screens,
+            AppSettings.StripPlacementFloating,
+            w,
+            h,
+            _persistedRightOffsetDip,
+            persistedMonitorId: targetScreen.NormalizedDeviceId,
+            persistedFloatingLeftDip: rawTargetLeft,
+            persistedFloatingTopDip: rawTargetTop,
+            applyMagneticSnap: true);
+
+        _lastPlacement = placement;
+        _persistedMonitorId = placement.MonitorId;
+        _persistedFloatingLeftDip = Math.Round(placement.Left, 1);
+        _persistedFloatingTopDip = Math.Round(placement.Top, 1);
+        ApplyPlacementToWindow(placement);
+
+        string committedMon = placement.MonitorId;
+        double committedLeft = Math.Round(placement.Left, 1);
+        double committedTop = Math.Round(placement.Top, 1);
+        CommitDragSettings(s =>
+        {
+            s.MiniHudMonitorId = committedMon;
+            s.MiniHudFloatingLeftDip = committedLeft;
+            s.MiniHudFloatingTopDip = committedTop;
+        });
+        return true;
+    }
+
+    private void CommitDragSettings(Action<AppSettings> mutator)
+    {
+        _isCommittingDrag = true;
+        try
+        {
+            _onMutateSettings(mutator);
+        }
+        finally
+        {
+            _isCommittingDrag = false;
+        }
+    }
+
+    public void RepositionStrip()
+    {
+        if (_isDetached) return;
+
+        var env = _taskbarEnvironment.GetCurrentEnvironment();
+        var screens = _taskbarEnvironment.GetAllScreens();
+        double w = GetEffectiveStripWidthDip();
+        double h = GetEffectiveStripHeightDip();
+
+        var placement = TaskbarEnvironmentService.ComputeMiniHudPlacement(
+            env,
+            screens,
+            _placementMode,
+            w,
+            h,
+            _persistedRightOffsetDip,
+            _persistedMonitorId,
+            _persistedFloatingLeftDip,
+            _persistedFloatingTopDip,
+            applyMagneticSnap: false);
+
+        _lastPlacement = placement;
+        bool insideChanged = _isInsideMenuBar != placement.IsInsideMenuBar;
+        _isInsideMenuBar = placement.IsInsideMenuBar;
+
+        if (!_isPointerPressed || !_dragMoved)
+        {
+            ApplyPlacementToWindow(placement);
+            _radialIsland?.UpdatePillAnchor(placement, w, h, IsFloatingMode);
+        }
+
+        if (insideChanged || StripChrome.Background == null)
+        {
+            ApplyChromePalette();
+        }
+    }
+
+    /// <summary>
+    /// Evaluates fullscreen auto-hide state immediately (event-driven; also directly callable in E2E tests).
+    /// </summary>
+    public void EvaluateFullscreenVisibility()
+    {
+        if (_isDetached) return;
+
+        bool shouldHide = _autoHideInFullscreen && _notificationStateService.IsFullscreenActive();
+        _isHiddenByFullscreen = shouldHide;
+
+        if (shouldHide)
+        {
+            HideRadialIsland();
+            if (IsVisible)
+            {
+                Hide();
+            }
+            return;
+        }
+
+        if (!IsVisible)
+        {
+            Show();
+            RepositionStrip();
+        }
+    }
+
+    /// <summary>
+    /// Forces a clean Per-Monitor-V2 layout &amp; SizeToContent pass across mixed-DPI transitions
+    /// so fractional 125%/150%/175% DPI scales never cause 1px resize stalls or border clipping.
+    /// </summary>
+    public void SynchronizeDpiLayout()
+    {
+        if (_isDetached) return;
+
+        ItemsPanel.InvalidateMeasure();
+        StripChrome.InvalidateMeasure();
+        InvalidateMeasure();
+
+        if (IsLoaded)
+        {
+            if (SizeToContent != SizeToContent.WidthAndHeight)
+            {
+                SizeToContent = SizeToContent.WidthAndHeight;
+            }
+            UpdateLayout();
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        SynchronizeDpiLayout();
+        if (!_isPointerPressed || !_dragMoved)
+        {
+            RepositionStrip();
+        }
+    }
+
+    public void Detach()
+    {
+        if (_isDetached) return;
+        _isDetached = true;
+
+        CancelHoverTimers();
+        if (_radialIsland != null)
+        {
+            _radialIsland.Detach();
+            try { _radialIsland.Close(); } catch { }
+            _radialIsland = null;
+        }
+
+        _devices.CollectionChanged -= OnDevicesChanged;
+        if (_foregroundEventHook != IntPtr.Zero)
+        {
+            UnhookWinEvent(_foregroundEventHook);
+            _foregroundEventHook = IntPtr.Zero;
+            _foregroundEventProc = null;
+        }
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        Detach();
+        base.OnClosed(e);
+    }
+
+    public ContextMenu BuildQuickContextMenu(DeviceInfo? targetDevice = null)
+    {
+        var menu = new ContextMenu();
+        if (TryFindResource("MiniHudContextMenuStyle") is Style menuStyle)
+        {
+            menu.Style = menuStyle;
+        }
+        var itemStyle = TryFindResource("MiniHudMenuItemStyle") as Style;
+        var sepStyle = TryFindResource("MiniHudMenuSeparatorStyle") as Style;
+
+        MenuItem MakeItem(string header, string tag, Action onClick, bool checkable = false, bool isChecked = false, bool isEnabled = true)
+        {
+            var mi = new MenuItem
+            {
+                Header = header,
+                Tag = tag,
+                IsCheckable = checkable,
+                IsChecked = isChecked,
+                IsEnabled = isEnabled
+            };
+            if (itemStyle != null)
+            {
+                mi.Style = itemStyle;
+            }
+            mi.Click += (_, _) => onClick();
+            return mi;
+        }
+
+        Separator MakeSeparator()
+        {
+            var sep = new Separator();
+            if (sepStyle != null)
+            {
+                sep.Style = sepStyle;
+            }
+            return sep;
+        }
+
+        if (targetDevice != null)
+        {
+            menu.Items.Add(MakeItem(
+                $"Inspect {targetDevice.DisplayName}",
+                "InspectDevice",
+                () => _onDeviceChipClicked(targetDevice)));
+            menu.Items.Add(MakeSeparator());
+        }
+
+        bool expandHoverNow = _expandOnHover;
+        menu.Items.Add(MakeItem(
+            "Expand on Hover",
+            "ExpandOnHover",
+            () => _onMutateSettings(s => s.InlineStripExpandOnHover = !expandHoverNow),
+            checkable: true,
+            isChecked: expandHoverNow));
+
+        bool lockedNow = _lockPosition;
+        menu.Items.Add(MakeItem(
+            "Lock Position",
+            "LockPosition",
+            () => _onMutateSettings(s => s.InlineStripLockPosition = !lockedNow),
+            checkable: true,
+            isChecked: lockedNow));
+
+        menu.Items.Add(MakeItem(
+            "Mode: Dock Below Bar",
+            "ModeDocked",
+            () =>
+            {
+                if (IsFloatingMode)
+                {
+                    _onMutateSettings(s => s.InlineStripPlacement = AppSettings.StripPlacementBelowMenuBar);
+                }
+            },
+            checkable: true,
+            isChecked: !IsFloatingMode));
+
+        menu.Items.Add(MakeItem(
+            "Mode: Free-Floating Mini-HUD",
+            "ModeFloating",
+            () =>
+            {
+                if (!IsFloatingMode)
+                {
+                    _onMutateSettings(s => s.InlineStripPlacement = AppSettings.StripPlacementFloating);
+                }
+            },
+            checkable: true,
+            isChecked: IsFloatingMode));
+
+        bool canReset = IsFloatingMode
+            ? (_persistedFloatingLeftDip.HasValue || _persistedFloatingTopDip.HasValue || !string.IsNullOrWhiteSpace(_persistedMonitorId))
+            : _persistedRightOffsetDip.HasValue;
+
+        menu.Items.Add(MakeItem(
+            "Reset Position",
+            "ResetPosition",
+            () =>
+            {
+                if (IsFloatingMode)
+                {
+                    _persistedMonitorId = null;
+                    _persistedFloatingLeftDip = null;
+                    _persistedFloatingTopDip = null;
+                    _onMutateSettings(s =>
+                    {
+                        s.MiniHudMonitorId = null;
+                        s.MiniHudFloatingLeftDip = null;
+                        s.MiniHudFloatingTopDip = null;
+                    });
+                }
+                else
+                {
+                    _persistedRightOffsetDip = null;
+                    _onMutateSettings(s => s.InlineStripRightOffsetDip = null);
+                }
+                RepositionStrip();
+            },
+            isEnabled: canReset));
+
+        menu.Items.Add(MakeSeparator());
+
+        menu.Items.Add(MakeItem("Open Dashboard", "OpenDashboard", () => _onOpenDashboard()));
+        menu.Items.Add(MakeItem("Refresh Now", "RefreshNow", () => _ = _onRefresh()));
+        menu.Items.Add(MakeItem("Settings...", "OpenSettings", () => _onOpenSettings()));
+
+        menu.Items.Add(MakeSeparator());
+        menu.Items.Add(MakeItem("Hide Mini-HUD Strip", "HideStrip", () => _onHideStrip()));
+
+        return menu;
     }
 
     private void EnsureEmptyChipCreated(Brush mutedInk)
@@ -381,7 +986,8 @@ public partial class InlineBatteryStripWindow : Window
         _emptyChip = new StackPanel
         {
             Orientation = System.Windows.Controls.Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(3, 0, 3, 0)
         };
         _emptyChip.Children.Add(viewbox);
         _emptyChip.Children.Add(_emptyChipText);
@@ -404,22 +1010,45 @@ public partial class InlineBatteryStripWindow : Window
                 Margin = new Thickness(4, 0, 0, 0.75)
             };
             System.Windows.Documents.Typography.SetNumeralAlignment(percentText, FontNumeralAlignment.Tabular);
-            var root = new StackPanel
+            var content = new StackPanel
             {
                 Orientation = System.Windows.Controls.Orientation.Horizontal,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = slotIdx == 0 ? new Thickness(0) : new Thickness(11, 0, 0, 0)
+                VerticalAlignment = VerticalAlignment.Center
             };
-            root.Children.Add(viewbox);
-            root.Children.Add(percentText);
+            content.Children.Add(viewbox);
+            content.Children.Add(percentText);
+
+            var hitBox = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(4, 2, 4, 2),
+                Margin = slotIdx == 0 ? new Thickness(0) : new Thickness(4, 0, 0, 0),
+                Background = Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                Child = content
+            };
 
             var slot = new ChipSlot
             {
-                Root = root,
+                HitBox = hitBox,
+                Content = content,
                 IconPath = iconPath,
                 PercentText = percentText,
                 LastCategory = DeviceCategory.Generic
             };
+            hitBox.Tag = slot;
+            hitBox.MouseEnter += (_, _) =>
+            {
+                slot.IsHovered = true;
+                slot.HitBox.Background = UseLightStripPalette() ? LightChipHoverBg : DarkChipHoverBg;
+            };
+            hitBox.MouseLeave += (_, _) =>
+            {
+                slot.IsHovered = false;
+                slot.HitBox.Background = Brushes.Transparent;
+            };
+
             _chipSlots.Add(slot);
 
             if (_overflowText != null)
@@ -427,92 +1056,69 @@ public partial class InlineBatteryStripWindow : Window
                 int overflowIdx = ItemsPanel.Children.IndexOf(_overflowText);
                 if (overflowIdx >= 0)
                 {
-                    ItemsPanel.Children.Insert(overflowIdx, root);
+                    ItemsPanel.Children.Insert(overflowIdx, hitBox);
                     continue;
                 }
             }
-            ItemsPanel.Children.Add(root);
+            ItemsPanel.Children.Add(hitBox);
         }
 
         return _chipSlots[index];
     }
 
-    public void RepositionStrip()
+    private double GetEffectiveStripWidthDip() =>
+        ActualWidth > 0 ? ActualWidth : (DesiredSize.Width > 0 ? DesiredSize.Width : 120.0);
+
+    private double GetEffectiveStripHeightDip() =>
+        ActualHeight > 0 ? ActualHeight : StripHeightDip;
+
+    private void ApplyPlacementToWindow(InlineStripPlacement placement)
     {
-        if (_isDetached) return;
-
-        var env = _taskbarEnvironment.GetCurrentEnvironment();
-        double w = ActualWidth > 0 ? ActualWidth : (DesiredSize.Width > 0 ? DesiredSize.Width : 120);
-        double h = ActualHeight > 0 ? ActualHeight : StripHeightDip;
-
-        var placement = TaskbarEnvironmentService.ComputeInlineStripPlacement(
-            env,
-            _placementMode,
-            w,
-            h,
-            _persistedRightOffsetDip);
-
-        _lastPlacement = placement;
-        bool insideChanged = _isInsideMenuBar != placement.IsInsideMenuBar;
-        _isInsideMenuBar = placement.IsInsideMenuBar;
-
-        if (!_isDragging)
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && !_taskbarEnvironment.HasCustomOverride
+            && (Math.Abs(placement.PhysicalPositionPx.X) > 0.01 || Math.Abs(placement.PhysicalPositionPx.Y) > 0.01
+                || (Math.Abs(placement.Left) < 0.01 && Math.Abs(placement.Top) < 0.01)))
         {
-            Left = placement.Left;
-            Top = placement.Top;
-        }
-
-        if (insideChanged || StripChrome.Background == null)
-        {
-            ApplyChromePalette();
-        }
-    }
-
-    /// <summary>
-    /// Evaluates fullscreen auto-hide state immediately (event-driven; also directly callable in E2E tests).
-    /// </summary>
-    public void EvaluateFullscreenVisibility()
-    {
-        if (_isDetached) return;
-
-        bool shouldHide = _autoHideInFullscreen && _notificationStateService.IsFullscreenActive();
-        _isHiddenByFullscreen = shouldHide;
-
-        if (shouldHide)
-        {
-            if (IsVisible)
-            {
-                Hide();
-            }
+            // Move atomically in physical screen pixels so crossing mixed-DPI monitor boundaries
+            // never splits X/Y across two different monitor DPI scales.
+            SetWindowPos(
+                hwnd,
+                IntPtr.Zero,
+                (int)Math.Round(placement.PhysicalPositionPx.X),
+                (int)Math.Round(placement.PhysicalPositionPx.Y),
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
             return;
         }
 
-        if (!IsVisible)
-        {
-            Show();
-            RepositionStrip();
-        }
+        Left = placement.Left;
+        Top = placement.Top;
     }
 
-    public void Detach()
+    private void UpdateChromeAffordances()
     {
-        if (_isDetached) return;
-        _isDetached = true;
-
-        _devices.CollectionChanged -= OnDevicesChanged;
-        if (_foregroundEventHook != IntPtr.Zero)
+        StripChrome.Cursor = Cursors.Hand;
+        if (_expandOnHover)
         {
-            UnhookWinEvent(_foregroundEventHook);
-            _foregroundEventHook = IntPtr.Zero;
-            _foregroundEventProc = null;
+            StripChrome.ToolTip = null;
+            return;
         }
+
+        string dragHint = _lockPosition
+            ? "Position locked"
+            : (IsFloatingMode ? "Drag freely across monitors" : "Drag horizontally to reposition");
+
+        StripChrome.ToolTip = $"Click to expand Activity-Ring Island · {dragHint} · Right-click for Mini-HUD options";
     }
 
-    protected override void OnClosed(EventArgs e)
-    {
-        Detach();
-        base.OnClosed(e);
-    }
+    private bool UseLightStripPalette() =>
+        ThemeManager.Preference switch
+        {
+            AppThemePreference.Light => true,
+            AppThemePreference.Dark => false,
+            _ => IsFloatingMode ? ThemeManager.IsLightTheme : ThemeManager.IsSystemTaskbarLightTheme
+        };
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
@@ -566,7 +1172,7 @@ public partial class InlineBatteryStripWindow : Window
         uint dwEventThread,
         uint dwmsEventTime)
     {
-        if (_isDetached || (!_autoHideInFullscreen && !_isHiddenByFullscreen))
+        if (_isDetached || (!_autoHideInFullscreen && !_isHiddenByFullscreen && !IsRadialIslandVisible))
             return;
         if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
             return;
@@ -578,15 +1184,19 @@ public partial class InlineBatteryStripWindow : Window
         Dispatcher.BeginInvoke(() =>
         {
             Interlocked.Exchange(ref _fullscreenEvalQueued, 0);
+            if (!_expandOnHover && IsRadialIslandVisible)
+            {
+                HideRadialIsland();
+            }
             EvaluateFullscreenVisibility();
         });
     }
 
     private void ApplyChromePalette()
     {
-        bool isLightBar = ThemeManager.IsSystemTaskbarLightTheme;
+        bool isLight = UseLightStripPalette();
         bool useTranslucent = ThemeManager.IsTransparencyEnabled;
-        if (isLightBar)
+        if (isLight)
         {
             StripChrome.Background = useTranslucent
                 ? (_isHovered ? LightPillBgHover : LightPillBg)
@@ -601,10 +1211,18 @@ public partial class InlineBatteryStripWindow : Window
             StripChrome.BorderBrush = DarkPillBorder;
         }
 
-        ApplyDwmBackdrop(isLightBar);
+        for (int i = 0; i < _chipSlots.Count; i++)
+        {
+            if (_chipSlots[i].IsHovered)
+            {
+                _chipSlots[i].HitBox.Background = isLight ? LightChipHoverBg : DarkChipHoverBg;
+            }
+        }
+
+        ApplyDwmBackdrop(isLight);
     }
 
-    private void ApplyDwmBackdrop(bool isLightBar)
+    private void ApplyDwmBackdrop(bool isLight)
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) return;
@@ -617,7 +1235,7 @@ public partial class InlineBatteryStripWindow : Window
                 hwndSource.CompositionTarget.BackgroundColor = Colors.Transparent;
             }
 
-            int darkMode = isLightBar ? 0 : 1;
+            int darkMode = isLight ? 0 : 1;
             DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref darkMode, sizeof(int));
 
             int cornerPref = DWMWCP_ROUND;
@@ -652,22 +1270,51 @@ public partial class InlineBatteryStripWindow : Window
     {
         _isHovered = true;
         ApplyChromePalette();
+        if (_expandOnHover)
+        {
+            ScheduleHoverOpen();
+        }
     }
 
     private void Window_MouseLeave(object sender, MouseEventArgs e)
     {
         _isHovered = false;
         ApplyChromePalette();
+        if (_expandOnHover)
+        {
+            ScheduleHoverClose();
+        }
     }
 
     private void Window_MouseLeftButtonDown(object sender, MouseButtonEventArgs e)
     {
-        _isDragging = true;
+        _isPointerPressed = true;
         _dragMoved = false;
-        _dragStartWindowLeft = Left;
+        _pressedDevice = FindChipDeviceFromElement(e.OriginalSource as DependencyObject);
 
-        var cursor = TaskbarEnvironmentService.TryCaptureCursorPointDip();
-        _dragStartScreenX = cursor?.X ?? (Left + e.GetPosition(this).X);
+        _dragStartWindowLeftDip = _lastPlacement.Left;
+        _dragStartWindowTopDip = _lastPlacement.Top;
+
+        Point localPos = e.GetPosition(this);
+        double wDip = GetEffectiveStripWidthDip();
+        double hDip = GetEffectiveStripHeightDip();
+        _dragGrabRatioX = Math.Clamp(localPos.X / Math.Max(1.0, wDip), 0.0, 1.0);
+        _dragGrabRatioY = Math.Clamp(localPos.Y / Math.Max(1.0, hDip), 0.0, 1.0);
+
+        var cursorDip = TaskbarEnvironmentService.TryCaptureCursorPointDip();
+        _dragStartCursorDip = cursorDip ?? new Point(_dragStartWindowLeftDip + localPos.X, _dragStartWindowTopDip + localPos.Y);
+
+        var cursorPx = TaskbarEnvironmentService.TryCaptureCursorPhysicalPoint();
+        _dragStartCursorPx = cursorPx ?? _dragStartCursorDip;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero && !_taskbarEnvironment.HasCustomOverride && cursorPx.HasValue && GetWindowRect(hwnd, out var wr))
+        {
+            double wPx = Math.Max(1.0, wr.Right - wr.Left);
+            double hPx = Math.Max(1.0, wr.Bottom - wr.Top);
+            _dragGrabRatioX = Math.Clamp((cursorPx.Value.X - wr.Left) / wPx, 0.0, 1.0);
+            _dragGrabRatioY = Math.Clamp((cursorPx.Value.Y - wr.Top) / hPx, 0.0, 1.0);
+        }
 
         CaptureMouse();
         e.Handled = true;
@@ -675,92 +1322,219 @@ public partial class InlineBatteryStripWindow : Window
 
     private void Window_MouseMove(object sender, MouseEventArgs e)
     {
-        if (!_isDragging) return;
+        if (!_isPointerPressed || _lockPosition)
+            return;
 
-        var cursor = TaskbarEnvironmentService.TryCaptureCursorPointDip();
-        double currentScreenX = cursor?.X ?? (Left + e.GetPosition(this).X);
-        double dx = currentScreenX - _dragStartScreenX;
+        double wDip = GetEffectiveStripWidthDip();
+        double hDip = GetEffectiveStripHeightDip();
 
-        if (!_dragMoved && Math.Abs(dx) >= DragThresholdDip)
+        if (!IsFloatingMode)
+        {
+            var cursorDip = TaskbarEnvironmentService.TryCaptureCursorPointDip();
+            double currentX = cursorDip?.X ?? (Left + e.GetPosition(this).X);
+            double dx = currentX - _dragStartCursorDip.X;
+
+            if (!_dragMoved && Math.Abs(dx) >= DragThresholdDip)
+            {
+                _dragMoved = true;
+                HideRadialIsland();
+            }
+
+            if (_dragMoved)
+            {
+                var env = _taskbarEnvironment.GetCurrentEnvironment();
+                Rect bounds = env.Screen.WorkAreaDip;
+                double minLeft = bounds.Left + 8.0;
+                double maxLeft = Math.Max(minLeft, bounds.Right - wDip - 8.0);
+                double clampedLeft = Math.Clamp(_dragStartWindowLeftDip + dx, minLeft, maxLeft);
+                double rightOffset = Math.Max(8.0, bounds.Right - wDip - clampedLeft);
+
+                var docked = TaskbarEnvironmentService.ComputeMiniHudPlacement(
+                    env,
+                    _taskbarEnvironment.GetAllScreens(),
+                    AppSettings.StripPlacementBelowMenuBar,
+                    wDip,
+                    hDip,
+                    rightOffset);
+                _lastPlacement = docked;
+                ApplyPlacementToWindow(docked);
+            }
+            return;
+        }
+
+        // Free-Floating 2D cross-monitor drag with mixed-DPI proportional cursor pinning & magnetic edge snapping
+        var screens = _taskbarEnvironment.GetAllScreens();
+        var envNow = _taskbarEnvironment.GetCurrentEnvironment();
+        var liveCursorPx = TaskbarEnvironmentService.TryCaptureCursorPhysicalPoint();
+
+        ScreenGeometry targetScreen;
+        Point cursorDipOnTarget;
+        double moveDistDip;
+
+        if (liveCursorPx.HasValue && !_taskbarEnvironment.HasCustomOverride)
+        {
+            targetScreen = TaskbarEnvironmentService.FindScreenForPhysicalPoint(screens, liveCursorPx.Value);
+            cursorDipOnTarget = targetScreen.PhysicalPxToDip(liveCursorPx.Value);
+            double dxDip = (liveCursorPx.Value.X - _dragStartCursorPx.X) / targetScreen.SafeScaleX;
+            double dyDip = (liveCursorPx.Value.Y - _dragStartCursorPx.Y) / targetScreen.SafeScaleY;
+            moveDistDip = Math.Sqrt((dxDip * dxDip) + (dyDip * dyDip));
+        }
+        else
+        {
+            Point local = e.GetPosition(this);
+            cursorDipOnTarget = new Point(Left + local.X, Top + local.Y);
+            targetScreen = TaskbarEnvironmentService.FindNearestScreenForDipRect(
+                screens,
+                new Rect(cursorDipOnTarget.X, cursorDipOnTarget.Y, 1, 1));
+            double dxDip = cursorDipOnTarget.X - _dragStartCursorDip.X;
+            double dyDip = cursorDipOnTarget.Y - _dragStartCursorDip.Y;
+            moveDistDip = Math.Sqrt((dxDip * dxDip) + (dyDip * dyDip));
+        }
+
+        if (!_dragMoved && moveDistDip >= DragThresholdDip)
         {
             _dragMoved = true;
+            HideRadialIsland();
         }
 
         if (_dragMoved)
         {
-            var env = _taskbarEnvironment.GetCurrentEnvironment();
-            Rect bounds = _isInsideMenuBar ? env.Screen.MonitorBoundsDip : env.Screen.WorkAreaDip;
-            double w = ActualWidth > 0 ? ActualWidth : 120;
-            double minLeft = bounds.Left + 8.0;
-            double maxLeft = Math.Max(minLeft, bounds.Right - w - 8.0);
-            Left = Math.Clamp(_dragStartWindowLeft + dx, minLeft, maxLeft);
+            double desiredLeftDip = cursorDipOnTarget.X - (_dragGrabRatioX * wDip);
+            double desiredTopDip = cursorDipOnTarget.Y - (_dragGrabRatioY * hDip);
+
+            var floating = TaskbarEnvironmentService.ComputeMiniHudPlacement(
+                envNow,
+                screens,
+                AppSettings.StripPlacementFloating,
+                wDip,
+                hDip,
+                _persistedRightOffsetDip,
+                persistedMonitorId: targetScreen.NormalizedDeviceId,
+                persistedFloatingLeftDip: desiredLeftDip,
+                persistedFloatingTopDip: desiredTopDip,
+                applyMagneticSnap: true);
+
+            _lastPlacement = floating;
+            ApplyPlacementToWindow(floating);
         }
     }
 
     private void Window_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
-        if (!_isDragging) return;
-        _isDragging = false;
+        if (!_isPointerPressed) return;
+        _isPointerPressed = false;
+        var clickedDevice = _pressedDevice;
+        _pressedDevice = null;
         ReleaseMouseCapture();
         e.Handled = true;
 
-        if (_dragMoved)
+        if (_dragMoved && !_lockPosition)
         {
-            var env = _taskbarEnvironment.GetCurrentEnvironment();
-            Rect bounds = _isInsideMenuBar ? env.Screen.MonitorBoundsDip : env.Screen.WorkAreaDip;
-            double w = ActualWidth > 0 ? ActualWidth : 120;
-            double rightOffset = Math.Max(8.0, Math.Round(bounds.Right - w - Left));
-            _persistedRightOffsetDip = rightOffset;
-            _onRightOffsetCommitted(rightOffset);
+            _dragMoved = false;
+            if (!IsFloatingMode)
+            {
+                var env = _taskbarEnvironment.GetCurrentEnvironment();
+                Rect bounds = env.Screen.WorkAreaDip;
+                double w = GetEffectiveStripWidthDip();
+                double rightOffset = Math.Max(8.0, Math.Round(bounds.Right - w - _lastPlacement.Left));
+                _persistedRightOffsetDip = rightOffset;
+                CommitDragSettings(s => s.InlineStripRightOffsetDip = rightOffset);
+            }
+            else
+            {
+                string monId = _lastPlacement.MonitorId;
+                double leftDip = Math.Round(_lastPlacement.Left, 1);
+                double topDip = Math.Round(_lastPlacement.Top, 1);
+                _persistedMonitorId = monId;
+                _persistedFloatingLeftDip = leftDip;
+                _persistedFloatingTopDip = topDip;
+                CommitDragSettings(s =>
+                {
+                    s.MiniHudMonitorId = monId;
+                    s.MiniHudFloatingLeftDip = leftDip;
+                    s.MiniHudFloatingTopDip = topDip;
+                });
+            }
+            return;
         }
-        else
+
+        _dragMoved = false;
+        DispatchClick(clickedDevice);
+    }
+
+    private void DispatchClick(DeviceInfo? clickedDevice)
+    {
+        // Flow 1: When Expand-on-Hover is OFF, clicking the resting 26px Mini Pill toggles the
+        // Concentric Activity-Ring Island open/closed (matching Muelle's Island toggle behavior).
+        if (!_expandOnHover)
         {
-            // Clean click -> pass strip anchor midpoint so TrayFlyoutWindow drops neatly beneath it
-            double anchorX = Left + (ActualWidth > 0 ? ActualWidth / 2.0 : 60.0);
-            double anchorY = Top + (ActualHeight > 0 ? ActualHeight : StripHeightDip);
-            _onStripClicked(new Point(anchorX, anchorY));
+            ToggleRadialIsland();
+            return;
         }
+
+        if (clickedDevice != null
+            && !string.Equals(_clickAction, AppSettings.StripClickToggleFlyout, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(_clickAction, AppSettings.StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase))
+        {
+            HideRadialIsland();
+            _onDeviceChipClicked(clickedDevice);
+            return;
+        }
+
+        ToggleRadialIsland();
+    }
+
+    private Point ComputeFlyoutAnchorPoint()
+    {
+        double w = GetEffectiveStripWidthDip();
+        double h = GetEffectiveStripHeightDip();
+        double anchorX = _lastPlacement.Left + (w * 0.5);
+
+        if (IsFloatingMode)
+        {
+            Rect work = _lastPlacement.TargetScreen.WorkAreaDip;
+            if (work.Height > 0 && (_lastPlacement.Top + (h * 0.5)) > (work.Top + (work.Height * 0.5)))
+            {
+                // Strip is in the lower half of this monitor -> anchor at top of strip so flyout opens upward
+                return new Point(anchorX, _lastPlacement.Top);
+            }
+        }
+
+        return new Point(anchorX, _lastPlacement.Top + h);
     }
 
     private void Window_MouseRightButtonUp(object sender, MouseButtonEventArgs e)
     {
         e.Handled = true;
-        var menu = new ContextMenu();
-
-        var openDash = new MenuItem { Header = "Open Dashboard" };
-        openDash.Click += (_, _) => _onOpenDashboard();
-        menu.Items.Add(openDash);
-
-        var refresh = new MenuItem { Header = "Refresh Now" };
-        refresh.Click += (_, _) => _ = _onRefresh();
-        menu.Items.Add(refresh);
-
-        menu.Items.Add(new Separator());
-
-        var resetPos = new MenuItem
-        {
-            Header = "Reset Strip Position",
-            IsEnabled = _persistedRightOffsetDip.HasValue
-        };
-        resetPos.Click += (_, _) =>
-        {
-            _persistedRightOffsetDip = null;
-            _onRightOffsetCommitted(null);
-            RepositionStrip();
-        };
-        menu.Items.Add(resetPos);
-
-        var settingsItem = new MenuItem { Header = "Settings..." };
-        settingsItem.Click += (_, _) => _onOpenSettings();
-        menu.Items.Add(settingsItem);
-
-        var hideItem = new MenuItem { Header = "Hide Inline Strip" };
-        hideItem.Click += (_, _) => _onHideStrip();
-        menu.Items.Add(hideItem);
-
+        HideRadialIsland();
+        DeviceInfo? chipDevice = FindChipDeviceFromElement(e.OriginalSource as DependencyObject);
+        var menu = BuildQuickContextMenu(chipDevice);
+        menu.Opened += (_, _) => _isContextMenuOpen = true;
+        menu.Closed += (_, _) => _isContextMenuOpen = false;
         menu.PlacementTarget = StripChrome;
         menu.IsOpen = true;
     }
+
+    private static DeviceInfo? FindChipDeviceFromElement(DependencyObject? element)
+    {
+        DependencyObject? cur = element;
+        while (cur != null)
+        {
+            if (cur is Border border && border.Tag is ChipSlot slot && slot.BoundDevice != null)
+            {
+                return slot.BoundDevice;
+            }
+            cur = cur is Visual || cur is System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(cur)
+                : LogicalTreeHelper.GetParent(cur);
+        }
+        return null;
+    }
+
+    private static string FormatChipBatteryText(DeviceInfo d) =>
+        // Keep every resting 26px Mini Pill chip strictly single-value and compact so multiple
+        // multi-component devices (L/R/Case) never stretch or overflow the resting pill border.
+        d.IsChargingState ? $"{d.BatteryPercent!.Value}%⚡" : $"{d.BatteryPercent!.Value}%";
 
     private static Geometry GetCategoryGeometry(DeviceCategory category) => category switch
     {
@@ -803,11 +1577,19 @@ public partial class InlineBatteryStripWindow : Window
         return (viewbox, path);
     }
 
-    private static string BuildDeviceTooltip(DeviceInfo d)
+    private string BuildDeviceTooltip(DeviceInfo d)
     {
         string header = $"{d.DisplayName} — {d.BatteryDisplayText}{(d.IsChargingState ? " (Charging)" : "")}";
         string? detail = d.EffectiveBatteryTooltip;
-        return string.IsNullOrWhiteSpace(detail) ? header : $"{header}\n{detail}";
+        string actionHint = string.Equals(_clickAction, AppSettings.StripClickInspectDevice, StringComparison.OrdinalIgnoreCase)
+            ? "Click to open device details"
+            : string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(detail) && !string.IsNullOrWhiteSpace(actionHint))
+            return $"{header}\n{detail}\n{actionHint}";
+        if (!string.IsNullOrWhiteSpace(detail))
+            return $"{header}\n{detail}";
+        return !string.IsNullOrWhiteSpace(actionHint) ? $"{header}\n{actionHint}" : header;
     }
 
     private static SolidColorBrush Freeze(SolidColorBrush brush)
