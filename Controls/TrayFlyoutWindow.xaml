@@ -118,7 +118,10 @@
                     </Grid.RowDefinitions>
 
                     <!-- Connected Devices Front & Center (No Redundant App Title or Count Header) -->
-                    <ScrollViewer Grid.Row="0"
+                    <ScrollViewer x:Name="FlyoutScrollViewer"
+                                  Grid.Row="0"
+                                  Background="Transparent"
+                                  PanningMode="VerticalOnly"
                                   MaxHeight="370"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"

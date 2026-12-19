@@ -20,19 +20,34 @@ public sealed class DeviceAliasChangedEventArgs : EventArgs
     }
 }
 
+public sealed class DeviceProlongedNudgeMuteChangedEventArgs : EventArgs
+{
+    public DeviceInfo Device { get; }
+    public bool IsMuted { get; }
+
+    public DeviceProlongedNudgeMuteChangedEventArgs(DeviceInfo device, bool isMuted)
+    {
+        Device = device;
+        IsMuted = isMuted;
+    }
+}
+
 public partial class DeviceDetailView : System.Windows.Controls.UserControl
 {
     private readonly ChargingPulseController _pulseController;
     private readonly ObservableCollection<CompanionAppAlertSource> _companionSources = new();
     private BatteryHistoryService? _historyService;
     private CompanionAlertService? _companionAlertService;
+    private AppSettings? _lastSettings;
     private BatteryHistoryRange _selectedRange = BatteryHistoryRange.Hours24;
     private string? _lastCompanionDeviceKey;
     private bool _isEditingAlias;
+    private bool _isSyncingProlongedNudge;
 
     public event EventHandler? BackRequested;
     public event EventHandler<DeviceInfo>? CompanionAlertsChanged;
     public event EventHandler<DeviceAliasChangedEventArgs>? AliasChangeRequested;
+    public event EventHandler<DeviceProlongedNudgeMuteChangedEventArgs>? ProlongedNudgeMuteChangeRequested;
 
     public bool IsChargingAnimationActive => _pulseController.IsAnimating;
     public bool HeroSurfaceHasEffect => HeroCardSurface.Effect != null;
@@ -40,7 +55,9 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
     public string DisplayedTitleText => DetailDeviceTitleText.Text;
     public string BreadcrumbTitleText => BreadcrumbDeviceTitleText.Text;
     public bool IsAliasSubtitleVisible => AliasSubtitleRow.Visibility == Visibility.Visible;
+    public bool IsProlongedNudgeMutedChecked => MuteProlongedNudgeToggle.IsChecked == true;
     public IReadOnlyList<CompanionAppAlertSource> CompanionSources => _companionSources;
+    internal ScrollViewer ContentScrollViewer => DetailScrollViewer;
 
     public DeviceDetailView()
     {
@@ -208,11 +225,74 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
         RefreshHistory();
     }
 
+    public void SyncProlongedNudgeSettings(AppSettings? settings)
+    {
+        _lastSettings = settings;
+        _isSyncingProlongedNudge = true;
+        try
+        {
+            if (DataContext is not DeviceInfo device)
+            {
+                MuteProlongedNudgeToggle.IsChecked = false;
+                return;
+            }
+
+            bool isPreview = device.Id.StartsWith("preview:", StringComparison.OrdinalIgnoreCase);
+            string key = DeviceMonitorService.CanonicalDeviceKey(device);
+            bool isExcluded = !isPreview && (settings?.IsProlongedChargeNudgeExcluded(key) ?? false);
+            bool globalEnabled = settings?.ProlongedChargeNudgeEnabled ?? true;
+
+            MuteProlongedNudgeToggle.IsChecked = isExcluded;
+
+            if (isPreview)
+            {
+                ProlongedNudgeMuteSubtitleText.Text =
+                    "Skip prolonged full-charge longevity nudges for this device • Preview Mode (not saved to settings)";
+            }
+            else if (isExcluded)
+            {
+                ProlongedNudgeMuteSubtitleText.Text =
+                    "Unplug reminders are muted for this device — turn off to re-enable prolonged full-charge nudges";
+            }
+            else if (!globalEnabled)
+            {
+                ProlongedNudgeMuteSubtitleText.Text =
+                    "Global prolonged full-charge reminders are currently turned off in Settings";
+            }
+            else
+            {
+                int dwell = settings?.ProlongedChargeDwellMinutes ?? AppSettings.DefaultProlongedChargeDwellMinutes;
+                int target = settings?.FullChargeTargetPercent ?? AppSettings.DefaultFullChargeTargetPercent;
+                ProlongedNudgeMuteSubtitleText.Text =
+                    $"Skip prolonged full-charge nudges (currently after {dwell} min at ≥ {target}%) for docked or wired peripherals";
+            }
+        }
+        finally
+        {
+            _isSyncingProlongedNudge = false;
+        }
+    }
+
+    public void SetProlongedNudgeMuted(bool muted)
+    {
+        MuteProlongedNudgeToggle.IsChecked = muted;
+    }
+
+    private void MuteProlongedNudgeToggle_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_isSyncingProlongedNudge) return;
+        if (DataContext is not DeviceInfo device) return;
+
+        bool isMuted = MuteProlongedNudgeToggle.IsChecked == true;
+        ProlongedNudgeMuteChangeRequested?.Invoke(this, new DeviceProlongedNudgeMuteChangedEventArgs(device, isMuted));
+    }
+
     private void OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
     {
         CancelAliasEdit();
         RefreshHistory();
         RefreshCompanionAlerts(forceReload: true);
+        SyncProlongedNudgeSettings(_lastSettings);
     }
 
     private void HistoryRange_Changed(object sender, RoutedEventArgs e)

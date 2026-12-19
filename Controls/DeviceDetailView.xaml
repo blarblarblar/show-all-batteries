@@ -151,6 +151,48 @@
             </Setter>
         </Style>
 
+        <!-- Windows 11 Fluent 2 Toggle Switch -->
+        <Style x:Key="DetailFluentToggleSwitch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track"
+                                Width="42"
+                                Height="22"
+                                CornerRadius="11"
+                                Background="{DynamicResource ToggleTrackOffBrush}"
+                                BorderBrush="{DynamicResource ToggleTrackOffBorderBrush}"
+                                BorderThickness="1">
+                            <Ellipse x:Name="Thumb"
+                                     Width="14"
+                                     Height="14"
+                                     HorizontalAlignment="Left"
+                                     VerticalAlignment="Center"
+                                     Margin="3,0,0,0"
+                                     Fill="{DynamicResource ToggleThumbOffBrush}" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource ToggleTrackOnBrush}" />
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource ToggleTrackOnBrush}" />
+                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right" />
+                                <Setter TargetName="Thumb" Property="Margin" Value="0,0,3,0" />
+                                <Setter TargetName="Thumb" Property="Fill" Value="{DynamicResource ToggleThumbOnBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.42" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- Fluent 2 Range Switcher Pill Style for 24H / 7D / 30D -->
         <Style x:Key="HistoryRangeRadio" TargetType="RadioButton">
             <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}" />
@@ -192,6 +234,10 @@
     </UserControl.Resources>
 
     <ScrollViewer x:Name="DetailScrollViewer"
+                  Background="Transparent"
+                  Focusable="True"
+                  FocusVisualStyle="{x:Null}"
+                  PanningMode="VerticalOnly"
                   VerticalScrollBarVisibility="Auto"
                   HorizontalScrollBarVisibility="Disabled"
                   Padding="28,20,28,26">
@@ -955,6 +1001,47 @@
                         </Border>
                     </UniformGrid>
                 </StackPanel>
+            </Border>
+
+            <!-- Per-Device Battery Longevity Opt-Out Card -->
+            <Border Margin="0,20,0,0"
+                    CornerRadius="10"
+                    Background="{DynamicResource CardBackgroundBrush}"
+                    BorderBrush="{DynamicResource CardBorderBrush}"
+                    BorderThickness="1"
+                    Padding="20,15">
+                <Border.Effect>
+                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
+                </Border.Effect>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <StackPanel Grid.Column="0" Margin="0,0,20,0" VerticalAlignment="Center">
+                        <TextBlock Text="Lives on dock / Mute unplug reminders"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="13.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{DynamicResource TextPrimaryBrush}" />
+                        <TextBlock x:Name="ProlongedNudgeMuteSubtitleText"
+                                   Text="Skip prolonged full-charge longevity nudges for this device (ideal for docked or wired peripherals)"
+                                   FontFamily="Segoe UI Variable Text, Segoe UI"
+                                   FontSize="12"
+                                   Foreground="{DynamicResource TextSecondaryBrush}"
+                                   TextWrapping="Wrap"
+                                   Margin="0,2,0,0" />
+                    </StackPanel>
+
+                    <CheckBox x:Name="MuteProlongedNudgeToggle"
+                              Grid.Column="1"
+                              Style="{StaticResource DetailFluentToggleSwitch}"
+                              AutomationProperties.Name="Lives on dock or mute unplug reminders"
+                              Checked="MuteProlongedNudgeToggle_Changed"
+                              Unchecked="MuteProlongedNudgeToggle_Changed" />
+                </Grid>
             </Border>
 
             <!-- Other App Alerts (Duplicate Notification Prevention) Section -->

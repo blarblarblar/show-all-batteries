@@ -11,6 +11,10 @@ public sealed class AppSettings
     public const int DefaultGentleCooldownMinutes = 60;
     public const int DefaultCriticalCooldownMinutes = 15;
     public const int DefaultFullChargeTargetPercent = 100;
+    public const int DefaultProlongedChargeDwellMinutes = 90;
+    public const int MinProlongedChargeDwellMinutes = 30;
+    public const int MaxProlongedChargeDwellMinutes = 480;
+    public const int DefaultProlongedChargeSnoozeMinutes = 120;
     public const int MaxDeviceAliasLength = 48;
 
     public const string TrayStyleRetroCells = "RetroCells";
@@ -72,6 +76,26 @@ public sealed class AppSettings
 
     public bool FullChargeNoticesEnabled { get; set; } = true;
     public int FullChargeTargetPercent { get; set; } = DefaultFullChargeTargetPercent;
+
+    /// <summary>
+    /// When enabled, fires a gentle, non-focus-stealing battery-longevity nudge if a connected device
+    /// remains plugged in at or above <see cref="FullChargeTargetPercent"/> continuously past
+    /// <see cref="ProlongedChargeDwellMinutes"/>.
+    /// </summary>
+    public bool ProlongedChargeNudgeEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Continuous dwell duration (in minutes, clamped to 30–480) at or above <see cref="FullChargeTargetPercent"/>
+    /// before showing the prolonged full-charge longevity nudge.
+    /// </summary>
+    public int ProlongedChargeDwellMinutes { get; set; } = DefaultProlongedChargeDwellMinutes;
+
+    /// <summary>
+    /// Canonical hardware device keys opted out of prolonged full-charge unplug reminders
+    /// (for peripherals that live on a charging dock or stay wired intentionally).
+    /// </summary>
+    public List<string> ProlongedChargeExcludedDeviceKeys { get; set; } = new();
+
     public bool SuppressAlertsInFullscreen { get; set; } = true;
 
     /// <summary>
@@ -196,6 +220,77 @@ public sealed class AppSettings
         return true;
     }
 
+    public bool IsProlongedChargeNudgeExcluded(string? canonicalDeviceKey)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalDeviceKey) || ProlongedChargeExcludedDeviceKeys == null)
+            return false;
+
+        string key = canonicalDeviceKey.Trim();
+        for (int i = 0; i < ProlongedChargeExcludedDeviceKeys.Count; i++)
+        {
+            if (string.Equals(ProlongedChargeExcludedDeviceKeys[i]?.Trim(), key, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Opts a device in or out of prolonged full-charge unplug reminders by canonical hardware key.
+    /// Returns true if the exclusion list changed.
+    /// </summary>
+    public bool SetProlongedChargeNudgeExcluded(string? canonicalDeviceKey, bool excluded)
+    {
+        if (string.IsNullOrWhiteSpace(canonicalDeviceKey))
+            return false;
+
+        NormalizeProlongedChargeExcludedDeviceKeys();
+        string key = canonicalDeviceKey.Trim();
+
+        int existingIndex = -1;
+        for (int i = 0; i < ProlongedChargeExcludedDeviceKeys.Count; i++)
+        {
+            if (string.Equals(ProlongedChargeExcludedDeviceKeys[i], key, StringComparison.OrdinalIgnoreCase))
+            {
+                existingIndex = i;
+                break;
+            }
+        }
+
+        if (excluded)
+        {
+            if (existingIndex >= 0)
+                return false;
+            ProlongedChargeExcludedDeviceKeys.Add(key);
+            return true;
+        }
+
+        if (existingIndex < 0)
+            return false;
+        ProlongedChargeExcludedDeviceKeys.RemoveAt(existingIndex);
+        return true;
+    }
+
+    private void NormalizeProlongedChargeExcludedDeviceKeys()
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var normalized = new List<string>();
+        if (ProlongedChargeExcludedDeviceKeys != null)
+        {
+            for (int i = 0; i < ProlongedChargeExcludedDeviceKeys.Count; i++)
+            {
+                string? raw = ProlongedChargeExcludedDeviceKeys[i];
+                if (string.IsNullOrWhiteSpace(raw))
+                    continue;
+                string trimmed = raw.Trim();
+                if (seen.Add(trimmed))
+                {
+                    normalized.Add(trimmed);
+                }
+            }
+        }
+        ProlongedChargeExcludedDeviceKeys = normalized;
+    }
+
     private void NormalizeAliases()
     {
         var normalized = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -235,6 +330,11 @@ public sealed class AppSettings
         GentleCooldownMinutes = Math.Clamp(GentleCooldownMinutes, 5, 240);
         CriticalCooldownMinutes = Math.Clamp(CriticalCooldownMinutes, 5, 120);
         FullChargeTargetPercent = Math.Clamp(FullChargeTargetPercent, 70, 100);
+        ProlongedChargeDwellMinutes = Math.Clamp(
+            ProlongedChargeDwellMinutes,
+            MinProlongedChargeDwellMinutes,
+            MaxProlongedChargeDwellMinutes);
+        NormalizeProlongedChargeExcludedDeviceKeys();
         DismissedCompanionBannerDeviceKeys ??= new List<string>();
         NormalizeAliases();
 
@@ -308,6 +408,9 @@ public sealed class AppSettings
             PlayCriticalAlertSound = PlayCriticalAlertSound,
             FullChargeNoticesEnabled = FullChargeNoticesEnabled,
             FullChargeTargetPercent = FullChargeTargetPercent,
+            ProlongedChargeNudgeEnabled = ProlongedChargeNudgeEnabled,
+            ProlongedChargeDwellMinutes = ProlongedChargeDwellMinutes,
+            ProlongedChargeExcludedDeviceKeys = new List<string>(ProlongedChargeExcludedDeviceKeys ?? new List<string>()),
             SuppressAlertsInFullscreen = SuppressAlertsInFullscreen,
             DismissedCompanionBannerDeviceKeys = new List<string>(DismissedCompanionBannerDeviceKeys ?? new List<string>()),
             CustomDeviceAliases = clonedAliases,

@@ -35,6 +35,8 @@ public partial class LowBatteryNoticeWindow : Window
 
     private readonly LowBatteryAlert _alert;
     private readonly Action<DeviceInfo>? _onInspectDevice;
+    private readonly Action<DeviceInfo, TimeSpan>? _onSnoozeProlongedNudge;
+    private readonly Action<DeviceInfo>? _onMuteProlongedNudgeDevice;
     private readonly DispatcherTimer _dismissTimer;
     private double _remainingSeconds;
     private bool _isHovered;
@@ -44,6 +46,8 @@ public partial class LowBatteryNoticeWindow : Window
     public string DeviceCanonicalKey { get; }
     public LowBatteryAlert Alert => _alert;
     public string DisplayedDeviceName => DeviceNameText.Text;
+    public string DisplayedMessageText => MessageText.Text;
+    public bool IsProlongedActionRowVisible => ProlongedActionRow.Visibility == Visibility.Visible;
 
     public void RefreshDeviceName()
     {
@@ -53,18 +57,23 @@ public partial class LowBatteryNoticeWindow : Window
     public LowBatteryNoticeWindow(
         LowBatteryAlert alert,
         Action<DeviceInfo>? onInspectDevice,
-        bool playSound = true)
+        bool playSound = true,
+        Action<DeviceInfo, TimeSpan>? onSnoozeProlongedNudge = null,
+        Action<DeviceInfo>? onMuteProlongedNudgeDevice = null)
     {
         InitializeComponent();
 
         _alert = alert;
         _onInspectDevice = onInspectDevice;
+        _onSnoozeProlongedNudge = onSnoozeProlongedNudge;
+        _onMuteProlongedNudgeDevice = onMuteProlongedNudgeDevice;
         _playSound = playSound;
         DeviceCanonicalKey = DeviceMonitorService.CanonicalDeviceKey(alert.Device);
 
         _remainingSeconds = alert.Severity switch
         {
             LowBatteryAlertSeverity.Critical => 14.0,
+            LowBatteryAlertSeverity.ProlongedFullCharge => 12.0,
             LowBatteryAlertSeverity.FullCharge => 8.0,
             _ => 9.0
         };
@@ -92,13 +101,15 @@ public partial class LowBatteryNoticeWindow : Window
     private void ApplyAlertVisuals(LowBatteryAlert alert)
     {
         bool isFullCharge = alert.Severity == LowBatteryAlertSeverity.FullCharge;
+        bool isProlongedFullCharge = alert.Severity == LowBatteryAlertSeverity.ProlongedFullCharge;
         bool isCritical = alert.Severity == LowBatteryAlertSeverity.Critical;
+        bool useChargingPose = isFullCharge || isProlongedFullCharge;
 
         DeviceNameText.Text = alert.Device.DisplayName;
         PercentText.Text = $"{alert.BatteryPercent}%";
 
         var imgSource = ImageConverter.Convert(
-            new object[] { alert.Device.IconKey, false, isFullCharge },
+            new object[] { alert.Device.IconKey, false, useChargingPose },
             typeof(ImageSource),
             string.Empty,
             CultureInfo.InvariantCulture) as ImageSource;
@@ -113,26 +124,47 @@ public partial class LowBatteryNoticeWindow : Window
             FallbackIcon.Visibility = Visibility.Visible;
         }
 
-        if (isFullCharge)
+        if (isProlongedFullCharge)
         {
             int target = alert.ThresholdPercent ?? AppSettings.DefaultFullChargeTargetPercent;
             AccentStrip.SetResourceReference(Border.BackgroundProperty, "ChargingAccentBrush");
             PercentText.SetResourceReference(TextBlock.ForegroundProperty, "ChargingAccentBrush");
+            MessageText.TextWrapping = TextWrapping.Wrap;
+            MessageText.TextTrimming = TextTrimming.None;
+            MessageText.Text = target >= 100 || alert.BatteryPercent >= 100
+                ? $"Still plugged in at {alert.BatteryPercent}% — unplug when charged to protect Li-ion battery health."
+                : $"Still plugged in at {alert.BatteryPercent}% (target {target}%) — unplug to protect Li-ion battery health.";
+            ProlongedActionRow.Visibility = Visibility.Visible;
+        }
+        else if (isFullCharge)
+        {
+            int target = alert.ThresholdPercent ?? AppSettings.DefaultFullChargeTargetPercent;
+            AccentStrip.SetResourceReference(Border.BackgroundProperty, "ChargingAccentBrush");
+            PercentText.SetResourceReference(TextBlock.ForegroundProperty, "ChargingAccentBrush");
+            MessageText.TextWrapping = TextWrapping.NoWrap;
+            MessageText.TextTrimming = TextTrimming.CharacterEllipsis;
             MessageText.Text = target >= 100
                 ? "Fully charged — ready to unplug"
                 : $"Reached {target}% — ready to unplug";
+            ProlongedActionRow.Visibility = Visibility.Collapsed;
         }
         else if (isCritical)
         {
             AccentStrip.SetResourceReference(Border.BackgroundProperty, "CriticalAccentBrush");
             PercentText.SetResourceReference(TextBlock.ForegroundProperty, "CriticalAccentBrush");
+            MessageText.TextWrapping = TextWrapping.NoWrap;
+            MessageText.TextTrimming = TextTrimming.CharacterEllipsis;
             MessageText.Text = "Critically low — plug in now";
+            ProlongedActionRow.Visibility = Visibility.Collapsed;
         }
         else
         {
             AccentStrip.SetResourceReference(Border.BackgroundProperty, "WarningAccentBrush");
             PercentText.SetResourceReference(TextBlock.ForegroundProperty, "WarningAccentBrush");
+            MessageText.TextWrapping = TextWrapping.NoWrap;
+            MessageText.TextTrimming = TextTrimming.CharacterEllipsis;
             MessageText.Text = "Low battery — charge soon";
+            ProlongedActionRow.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -223,6 +255,32 @@ public partial class LowBatteryNoticeWindow : Window
         _isHovered = false;
     }
 
+    public void TriggerSnoozeAction()
+    {
+        _onSnoozeProlongedNudge?.Invoke(
+            _alert.Device,
+            TimeSpan.FromMinutes(AppSettings.DefaultProlongedChargeSnoozeMinutes));
+        DismissAnimated();
+    }
+
+    public void TriggerMuteDeviceAction()
+    {
+        _onMuteProlongedNudgeDevice?.Invoke(_alert.Device);
+        DismissAnimated();
+    }
+
+    private void SnoozeButton_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        TriggerSnoozeAction();
+    }
+
+    private void MuteDeviceButton_Click(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        TriggerMuteDeviceAction();
+    }
+
     private void CloseButton_Click(object sender, RoutedEventArgs e)
     {
         e.Handled = true;
@@ -231,6 +289,7 @@ public partial class LowBatteryNoticeWindow : Window
 
     private void CardBorder_MouseLeftButtonUp(object sender, MouseButtonEventArgs e)
     {
+        if (e.Handled) return;
         _onInspectDevice?.Invoke(_alert.Device);
         DismissAnimated();
     }

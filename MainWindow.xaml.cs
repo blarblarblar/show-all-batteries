@@ -22,6 +22,7 @@ public partial class MainWindow : Window
 {
     private const int WM_SETTINGCHANGE = 0x001A;
     private const int WM_DISPLAYCHANGE = 0x007E;
+    private const int WM_MOUSEWHEEL = 0x020A;
     private const int WM_DEVICECHANGE = 0x0219;
     private const int SPI_SETWORKAREA = 0x002F;
     private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -160,11 +161,15 @@ public partial class MainWindow : Window
     private bool _reallyExiting;
     private bool _resourcesCleanedUp;
     private bool _powerModeHooked;
+    private bool _wpfHandledWheel;
+    private long _wpfHandledWheelTicks;
     private HwndSource? _hwndSource;
     private BackgroundWin32MessageSink? _backgroundMessageSink;
     private System.Threading.Timer? _backgroundSettleTimer;
 
     public DeviceMonitorService Monitor => _monitor;
+    internal LowBatteryAlertService AlertService => _alertService;
+    internal LowBatteryNoticeManager NoticeManager => _noticeManager;
     internal bool IsPowerModeHooked => _powerModeHooked;
     public DeviceInfo? SelectedDevice => _selectedDevice;
     public DeviceDetailView? DetailView => _deviceDetailView;
@@ -221,7 +226,10 @@ public partial class MainWindow : Window
             _settings.LowBatteryNoticesEnabled = enableLowBatteryNotices.Value;
         }
 
-        _noticeManager = new LowBatteryNoticeManager(OnNoticeInspectDevice)
+        _noticeManager = new LowBatteryNoticeManager(
+            OnNoticeInspectDevice,
+            OnNoticeSnoozeProlongedNudge,
+            OnNoticeMuteProlongedNudgeDevice)
         {
             IsEnabled = enableLowBatteryNotices ?? createTrayIcon
         };
@@ -255,6 +263,7 @@ public partial class MainWindow : Window
         IsVisibleChanged += OnWindowVisibilityOrStateChanged;
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnWindowPreviewKeyDown;
+        PreviewMouseWheel += OnWindowPreviewMouseWheel;
         MouseDown += OnWindowMouseDown;
 
         if (createTrayIcon)
@@ -553,6 +562,39 @@ public partial class MainWindow : Window
 
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == WM_MOUSEWHEEL)
+        {
+            bool handledByWpf = _wpfHandledWheel
+                && (System.Diagnostics.Stopwatch.GetTimestamp() - _wpfHandledWheelTicks) < System.Diagnostics.Stopwatch.Frequency / 200;
+            _wpfHandledWheel = false;
+
+            if (!handledByWpf && _uiInitialized && IsVisible && hwnd != IntPtr.Zero)
+            {
+                short wheelDelta = unchecked((short)((wParam.ToInt64() >> 16) & 0xFFFF));
+                if (wheelDelta != 0)
+                {
+                    Point? clientDip = null;
+                    try
+                    {
+                        long lp = lParam.ToInt64();
+                        int screenX = unchecked((short)(lp & 0xFFFF));
+                        int screenY = unchecked((short)((lp >> 16) & 0xFFFF));
+                        clientDip = PointFromScreen(new Point(screenX, screenY));
+                    }
+                    catch
+                    {
+                        // Visual may not be connected; fall back to active content ScrollViewer
+                    }
+
+                    if (TryScrollViewerByWheelDelta(ResolveActiveScrollViewer(clientDip), wheelDelta))
+                    {
+                        handled = true;
+                    }
+                }
+            }
+            return IntPtr.Zero;
+        }
+
         if (msg == WM_DEVICECHANGE)
         {
             _monitor.NotifyHardwareChanged();
@@ -661,6 +703,7 @@ public partial class MainWindow : Window
                 if (_noticeManager.HasActiveNotices)
                 {
                     int gentleThreshold = _alertService.ActiveGentleThresholdPercent;
+                    int fullTarget = _alertService.ActiveFullChargeTargetPercent;
                     foreach (var d in _monitor.Devices)
                     {
                         if (d.IsChargingState || d.IsInactive || !d.HasBatteryReading || d.BatteryPercent >= gentleThreshold)
@@ -668,9 +711,10 @@ public partial class MainWindow : Window
                             _noticeManager.DismissLowBatteryForDevice(d);
                         }
 
-                        if (!d.IsChargingState || d.IsInactive)
+                        if (!d.IsChargingState || d.IsInactive || !d.HasBatteryReading || d.BatteryPercent < fullTarget)
                         {
                             _noticeManager.DismissForDevice(d, LowBatteryAlertSeverity.FullCharge);
+                            _noticeManager.DismissForDevice(d, LowBatteryAlertSeverity.ProlongedFullCharge);
                         }
                     }
                 }
@@ -756,7 +800,10 @@ public partial class MainWindow : Window
 
         if (_isSettingsOpen && _settingsView != null &&
             (_settingsView.IsShowRecentlyInactiveChecked != _settings.ShowRecentlyInactiveDevices
-             || _settingsView.IsInlineBatteryStripChecked != _settings.InlineBatteryStripEnabled))
+             || _settingsView.IsInlineBatteryStripChecked != _settings.InlineBatteryStripEnabled
+             || _settingsView.IsProlongedChargeNudgeChecked != _settings.ProlongedChargeNudgeEnabled
+             || _settingsView.SelectedProlongedChargeDwellMinutes != _settings.ProlongedChargeDwellMinutes
+             || _settingsView.ProlongedExcludedDeviceCount != _settings.ProlongedChargeExcludedDeviceKeys.Count))
         {
             _settingsView.LoadSettings(_settings, _taskbarEnvironment.GetCurrentEnvironment());
         }
@@ -776,6 +823,20 @@ public partial class MainWindow : Window
         {
             _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.FullCharge);
         }
+
+        if (!_settings.ProlongedChargeNudgeEnabled)
+        {
+            _noticeManager.DismissBySeverity(LowBatteryAlertSeverity.ProlongedFullCharge);
+        }
+        else if (_noticeManager.HasActiveNotices && _settings.ProlongedChargeExcludedDeviceKeys.Count > 0)
+        {
+            foreach (string excludedKey in _settings.ProlongedChargeExcludedDeviceKeys)
+            {
+                _noticeManager.DismissForDeviceKey(excludedKey, LowBatteryAlertSeverity.ProlongedFullCharge);
+            }
+        }
+
+        _deviceDetailView?.SyncProlongedNudgeSettings(_settings);
 
         _noticeManager.RefreshDeviceNames();
         SyncTrayMenuChecks();
@@ -902,6 +963,16 @@ public partial class MainWindow : Window
         OpenDeviceDetail(device);
     }
 
+    private void OnNoticeSnoozeProlongedNudge(DeviceInfo device, TimeSpan snoozeDuration)
+    {
+        _alertService.SnoozeProlongedChargeNudge(device, snoozeDuration);
+    }
+
+    private void OnNoticeMuteProlongedNudgeDevice(DeviceInfo device)
+    {
+        SetDeviceProlongedNudgeMuted(device, muted: true);
+    }
+
     public LowBatteryNoticeWindow? ShowSampleNotice(LowBatteryAlert alert, bool playSound = false) =>
         _noticeManager.ShowNotice(alert, playSound: playSound, ignoreEnabledFlag: true);
 
@@ -949,10 +1020,72 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnWindowPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (e.Handled || e.Delta == 0 || !_uiInitialized) return;
+
+        var sv = ResolveActiveScrollViewer(e.GetPosition(this));
+        if (TryScrollViewerByWheelDelta(sv, e.Delta))
+        {
+            e.Handled = true;
+            _wpfHandledWheel = true;
+            _wpfHandledWheelTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        }
+    }
+
+    private ScrollViewer? ResolveActiveScrollViewer(Point? clientPointDip)
+    {
+        if (!_uiInitialized) return null;
+
+        if (clientPointDip.HasValue
+            && _isNavPaneExpanded
+            && NavDevicesScrollViewer.IsVisible
+            && NavDevicesScrollViewer.ScrollableHeight > 0
+            && NavDevicesScrollViewer.ActualWidth > 0
+            && NavDevicesScrollViewer.ActualHeight > 0)
+        {
+            try
+            {
+                Point navPt = TranslatePoint(clientPointDip.Value, NavDevicesScrollViewer);
+                if (navPt.X >= 0 && navPt.Y >= 0
+                    && navPt.X <= NavDevicesScrollViewer.ActualWidth
+                    && navPt.Y <= NavDevicesScrollViewer.ActualHeight)
+                {
+                    return NavDevicesScrollViewer;
+                }
+            }
+            catch
+            {
+                // Ignore if nav rail is not yet in layout
+            }
+        }
+
+        if (_isSettingsOpen && _settingsView != null)
+            return _settingsView.ContentScrollViewer;
+
+        if (_selectedDevice != null && _deviceDetailView != null)
+            return _deviceDetailView.ContentScrollViewer;
+
+        return AllDevicesScrollViewer;
+    }
+
+    internal static bool TryScrollViewerByWheelDelta(ScrollViewer? scrollViewer, int wheelDelta)
+    {
+        if (scrollViewer == null || wheelDelta == 0 || scrollViewer.ScrollableHeight <= 0)
+            return false;
+
+        int lines = SystemParameters.WheelScrollLines;
+        double stepPerNotch = lines > 0
+            ? lines * 16.0
+            : Math.Max(48.0, scrollViewer.ViewportHeight * 0.85);
+        double deltaOffset = -(wheelDelta / 120.0) * stepPerNotch;
+        double target = Math.Clamp(scrollViewer.VerticalOffset + deltaOffset, 0.0, scrollViewer.ScrollableHeight);
+        scrollViewer.ScrollToVerticalOffset(target);
+        return true;
+    }
+
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (_selectedDevice == null && !_isSettingsOpen) return;
-
         if (_deviceDetailView != null && _deviceDetailView.IsEditingAlias && e.Key == Key.Escape)
         {
             _deviceDetailView.CancelAliasEdit();
@@ -960,12 +1093,41 @@ public partial class MainWindow : Window
             return;
         }
 
-        bool isAltLeft = e.Key == Key.System && e.SystemKey == Key.Left && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
-        if (e.Key == Key.Escape || e.Key == Key.BrowserBack || isAltLeft)
+        if (_selectedDevice != null || _isSettingsOpen)
         {
-            _deviceDetailView?.CancelAliasEdit();
-            NavigateBackToAllDevices();
-            e.Handled = true;
+            bool isAltLeft = e.Key == Key.System && e.SystemKey == Key.Left && (Keyboard.Modifiers & ModifierKeys.Alt) != 0;
+            if (e.Key == Key.Escape || e.Key == Key.BrowserBack || isAltLeft)
+            {
+                _deviceDetailView?.CancelAliasEdit();
+                NavigateBackToAllDevices();
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (Keyboard.FocusedElement is System.Windows.Controls.TextBox
+            or System.Windows.Controls.Primitives.RangeBase
+            or System.Windows.Controls.RadioButton)
+        {
+            return;
+        }
+
+        if (e.Key is Key.PageDown or Key.PageUp or Key.Down or Key.Up or Key.Home or Key.End)
+        {
+            var sv = ResolveActiveScrollViewer(clientPointDip: null);
+            if (sv != null && sv.ScrollableHeight > 0)
+            {
+                switch (e.Key)
+                {
+                    case Key.PageDown: sv.PageDown(); break;
+                    case Key.PageUp: sv.PageUp(); break;
+                    case Key.Down: sv.LineDown(); break;
+                    case Key.Up: sv.LineUp(); break;
+                    case Key.Home: sv.ScrollToTop(); break;
+                    case Key.End: sv.ScrollToBottom(); break;
+                }
+                e.Handled = true;
+            }
         }
     }
 
@@ -1059,6 +1221,7 @@ public partial class MainWindow : Window
             _deviceDetailView.BackRequested += (_, _) => NavigateBackToAllDevices();
             _deviceDetailView.CompanionAlertsChanged += (_, _) => RefreshCompanionBanner(onlyCheckNewDevices: false);
             _deviceDetailView.AliasChangeRequested += OnDeviceAliasChangeRequested;
+            _deviceDetailView.ProlongedNudgeMuteChangeRequested += OnDeviceProlongedNudgeMuteChangeRequested;
             DeviceDetailHost.Content = _deviceDetailView;
         }
 
@@ -1068,6 +1231,7 @@ public partial class MainWindow : Window
         _selectedDevice = device;
         bool sameContext = ReferenceEquals(_deviceDetailView.DataContext, device);
         _deviceDetailView.DataContext = device;
+        _deviceDetailView.SyncProlongedNudgeSettings(_settings);
         _deviceDetailView.ScrollToTop();
         if (sameContext)
         {
@@ -1234,6 +1398,33 @@ public partial class MainWindow : Window
     private void OnDeviceAliasChangeRequested(object? sender, DeviceAliasChangedEventArgs e)
     {
         SetDeviceAlias(e.Device, e.NewAlias);
+    }
+
+    public void SetDeviceProlongedNudgeMuted(DeviceInfo device, bool muted)
+    {
+        bool isPreview = (_uiInitialized && PreviewToggle.IsChecked == true)
+            || device.Id.StartsWith("preview:", StringComparison.OrdinalIgnoreCase);
+
+        if (isPreview)
+        {
+            return;
+        }
+
+        string canonicalKey = DeviceMonitorService.CanonicalDeviceKey(device);
+        var updated = _settings.Clone();
+        if (updated.SetProlongedChargeNudgeExcluded(canonicalKey, muted))
+        {
+            ApplySettings(updated, persist: true);
+        }
+        else if (muted)
+        {
+            _noticeManager.DismissForDeviceKey(canonicalKey, LowBatteryAlertSeverity.ProlongedFullCharge);
+        }
+    }
+
+    private void OnDeviceProlongedNudgeMuteChangeRequested(object? sender, DeviceProlongedNudgeMuteChangedEventArgs e)
+    {
+        SetDeviceProlongedNudgeMuted(e.Device, e.IsMuted);
     }
 
     public bool OpenDeviceDetailByIndex(int index)

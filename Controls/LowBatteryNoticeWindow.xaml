@@ -25,6 +25,44 @@
                       UseAeroCaptionButtons="False" />
     </WindowChrome.WindowChrome>
 
+    <Window.Resources>
+        <Style x:Key="NoticeActionPillButton" TargetType="Button">
+            <Setter Property="Focusable" Value="False" />
+            <Setter Property="Cursor" Value="Hand" />
+            <Setter Property="Padding" Value="9,4" />
+            <Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI" />
+            <Setter Property="FontSize" Value="11" />
+            <Setter Property="FontWeight" Value="Medium" />
+            <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}" />
+            <Setter Property="Background" Value="{DynamicResource ControlFillBrush}" />
+            <Setter Property="BorderBrush" Value="{DynamicResource ControlBorderBrush}" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PillBg"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="5"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" />
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PillBg" Property="Background" Value="{DynamicResource ControlFillHoverBrush}" />
+                                <Setter TargetName="PillBg" Property="BorderBrush" Value="{DynamicResource ControlBorderHoverBrush}" />
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PillBg" Property="Background" Value="{DynamicResource ControlFillPressedBrush}" />
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Window.Resources>
+
     <!-- Simplified, calm Windows 11 Acrylic Battery Notice Toast -->
     <Border x:Name="CardBorder"
             Background="{DynamicResource NoticeTintBrush}"
@@ -49,8 +87,12 @@
                     Margin="9,12,0,12"
                     Background="{DynamicResource WarningAccentBrush}" />
 
-            <!-- Single-Glance Content Row -->
+            <!-- Single-Glance Content + Optional Longevity Quick Actions -->
             <Grid Grid.Column="1" Margin="12,13,10,13">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto" />
+                    <RowDefinition Height="Auto" />
+                </Grid.RowDefinitions>
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="38" />
                     <ColumnDefinition Width="12" />
@@ -60,7 +102,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Unboxed Crisp Device Icon -->
-                <Grid Grid.Column="0" Width="38" Height="38" VerticalAlignment="Center">
+                <Grid Grid.Row="0" Grid.Column="0" Width="38" Height="38" VerticalAlignment="Center">
                     <Image x:Name="NoticeDeviceArtwork"
                            MaxWidth="36"
                            MaxHeight="36"
@@ -82,8 +124,8 @@
                     </Viewbox>
                 </Grid>
 
-                <!-- Focused Two-Line Summary: Name + % on Line 1, Calm Action Phrase on Line 2 -->
-                <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                <!-- Focused Summary: Name + % on Line 1, Calm Action Phrase on Line 2 -->
+                <StackPanel Grid.Row="0" Grid.Column="2" VerticalAlignment="Center">
                     <Grid>
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
@@ -122,9 +164,11 @@
 
                 <!-- Subtle Dismiss Button -->
                 <Button x:Name="CloseButton"
+                        Grid.Row="0"
                         Grid.Column="4"
                         Width="26" Height="26"
-                        VerticalAlignment="Center"
+                        VerticalAlignment="Top"
+                        Focusable="False"
                         Cursor="Hand"
                         ToolTip="Dismiss"
                         Click="CloseButton_Click">
@@ -159,6 +203,28 @@
                         </ControlTemplate>
                     </Button.Template>
                 </Button>
+
+                <!-- One-Click Snooze & Per-Device Mute Row (Prolonged Full-Charge Longevity Nudge only) -->
+                <StackPanel x:Name="ProlongedActionRow"
+                            Grid.Row="1"
+                            Grid.Column="2"
+                            Grid.ColumnSpan="3"
+                            Orientation="Horizontal"
+                            Margin="0,9,0,0"
+                            Visibility="Collapsed">
+                    <Button x:Name="SnoozeButton"
+                            Content="Snooze 2 hr"
+                            Style="{StaticResource NoticeActionPillButton}"
+                            Margin="0,0,6,0"
+                            ToolTip="Remind again in 2 hours if still plugged in"
+                            Click="SnoozeButton_Click" />
+                    <Button x:Name="MuteDeviceButton"
+                            Content="Mute for this device"
+                            Style="{StaticResource NoticeActionPillButton}"
+                            Foreground="{DynamicResource TextSecondaryBrush}"
+                            ToolTip="Stop unplug reminders for this device (e.g., lives on a dock or stays wired)"
+                            Click="MuteDeviceButton_Click" />
+                </StackPanel>
             </Grid>
         </Grid>
     </Border>
