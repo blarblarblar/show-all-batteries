@@ -1,6 +1,6 @@
 # Show All Batteries — Feature Roadmap & Hardware Backlog
 
-This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v2.0.2** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
+This roadmap tracks prioritized features, milestone releases, and hardware integrations for **Show All Batteries** (current release: **v2.1.0** — see [CHANGELOG.md](CHANGELOG.md) for shipped capabilities).
 
 > **Hardware Verification Policy:** Hardware-specific integrations are prioritized only when physical hardware is on hand for end-to-end verification. Devices without hardware on hand remain in the **Hardware-Gated Backlog** until they can be tested live.
 
@@ -16,8 +16,8 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M–L | None | Implemented |
 | **5** | `v2.0.1` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Recovery Fix** | M | On-hand devices | Implemented |
 | **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak)** | S–M | None | Implemented |
-| **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | In Progress |
-| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip** | M | None | Implemented |
+| **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | Implemented |
+| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island** | M | None | Implemented |
 | **9** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
 | **10** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
@@ -85,11 +85,13 @@ Upgrades the application runtime and SDK to **.NET 10 LTS** (`net10.0-windows10.
 - Extends the existing `FullChargeNoticesEnabled` / `FullChargeTargetPercent` alert with an optional, non-focus-stealing battery-health suggestion when a peripheral remains plugged in at `100%` (or custom longevity target such as `80%`) past a configurable dwell window (e.g., 60–120 minutes): *"Still plugged in at 100% — unplug when charged to protect Li-ion battery health."*
 - Supports one-click **Dismiss / Snooze** and per-device opt-out (for peripherals that live on a charging dock or stay wired intentionally), strictly respecting Focus Assist and fullscreen suppression.
 
-### 8. Compact Always-on-Top Mini-HUD Strip
-- Expands the `v2.0.0` inline strip architecture into a full draggable, free-floating Fluent Acrylic desk bar for multi-monitor setups.
-- Displays compact device icons, live battery `%`, and charging/low-battery indicators; click a device to open its Detail View, right-click for quick actions (Lock position, Dock/Float mode, Hide, Open Dashboard).
-- Persist enabled state and screen position with **multi-monitor DPI and disconnected-monitor bounds clamping**, plus optional fullscreen auto-hide via `UserNotificationStateService`.
-- **Verification Gate:** Confirm Gate 5 GPU hygiene (zero unnecessary animations) and bounds-clamping stability.
+### 8. Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island
+- Expands the `v2.0.0` inline strip architecture into a unified **Dock Below Bar** and **Free-Floating Mini-HUD** desk pill for multi-monitor setups, grouping common device categories together deterministically (`Mice → Keyboards → Headphones → Gamepads → Generic`).
+- Supports Muelle-style **Expand on Hover** (or click-to-expand when disabled) into a non-activating **Concentric Activity-Ring Island** on a clean, unbroken frosted canvas (illuminating a selection pill strictly on tile hover) in an equal-width auto-wrapping Bento Grid:
+  - **Inner Ring:** Current Battery `%` (`0–100%`, dynamic charging/healthy/low/critical palette).
+  - **Outer Ring:** Projected Remaining Days / Runtime normalized against full-charge baseline, backed by an extensible `IMiniHudRingMetricProvider` framework for plug-in 3rd+ telemetry rings.
+- Persists placement mode, monitor ID + logical coordinates, **Lock Position**, and **Expand on Hover** with **mixed-DPI and disconnected-monitor / shrunk-resolution bounds clamping**, click-to-inspect (`DeviceDetailView`), right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
+- **Verification Gate:** Release Gate 25 verifying 3-monitor mixed-DPI clamping, 10-device + 3-AirPods-Pro equal-width Bento scaling, 2/3-ring rendering, `< 50 ms` tick latency, and Gate 5 GPU hygiene (`0` `DropShadowEffect`s / `0` steady-state animations).
 
 ---
 

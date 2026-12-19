@@ -4,7 +4,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)
 ![.NET](https://img.shields.io/badge/.NET-10.0%20LTS%20WPF-512BD4)
-![Version](https://img.shields.io/badge/version-2.0.2-10B981)
+![Version](https://img.shields.io/badge/version-2.1.0-10B981)
 
 ## Features
 
@@ -22,9 +22,10 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 - **Quick-Glance System Tray Flyout, Adaptive 4-Edge Taskbar & Live/Monochrome Tray Icons**
   - Minimalist, icon-first tray flyout that automatically detects all 4 taskbar edges (**Top, Left, Right, Bottom**) and third-party macOS-style top menu bars (such as **Muelle** and **MyDockFinder**), adjusting both anchor geometry and directional slide animations (`TaskbarEnvironmentService`).
   - High-DPI tray icon with 4 selectable styles in Settings (**Retro Cells**, **Fluent Spectrum**, **Monochrome Cells**, and **Classic Rainbow**) plus live battery level / charging indicators and automatic Windows Light/Dark taskbar contrast adaptation (`SystemUsesLightTheme`, tracked independently of App Theme). On proxy tray hosts like Muelle, non-blocking `NotifyIconSnapshotSync` keeps all 4 styles and Light/Dark transitions live inside the top menu bar.
-- **Compact Always-on-Top Mini-HUD & Inline Battery Percentage Strip**
-  - Unified, razor-thin, hardware-composited Windows 11 Fluent Acrylic battery strip supporting both **Dock Below Bar** mode (anchored cleanly below your top menu bar or desktop edge with zero overlap with Muelle's Notch, Bubble, Media Player, or AI Usage islands) and **Free-Floating Mini-HUD** mode (draggable freely in 2D across any connected monitor with magnetic work-area edge/corner snapping).
-  - Supports **Lock Position**, mixed-DPI resize hygiene, automatic disconnected-monitor & shrunk-resolution `WorkArea` bounds clamping (`WM_DISPLAYCHANGE` / `SPI_SETWORKAREA`), click-chip-to-inspect (`DeviceDetailView`), multi-component AirPods `L / R / Case` readouts, custom device alias tooltips, Fluent 2 right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
+- **Compact Always-on-Top Mini-HUD & Concentric Activity-Ring Island**
+  - Unified, razor-thin (`26 px`), hardware-composited Fluent battery pill supporting both **Dock Below Bar** mode (anchored cleanly below your top menu bar or desktop edge with zero overlap with Muelle's Notch, Bubble, Media Player, or AI Usage islands) and **Free-Floating Mini-HUD** mode (draggable freely in 2D across any connected monitor with magnetic work-area edge/corner snapping), grouping common peripheral categories together (`Mice → Keyboards → Headphones → Gamepads → Generic`).
+  - **Muelle-Style Expand-on-Hover Concentric Activity-Ring Island (`MiniHudRadialIslandWindow`)**: Hover the resting `26 px` Mini Pill (`Expand on Hover` ON by default; click to toggle when OFF) to expand an Apple-Watch-inspired Concentric Activity-Ring Island on a clean, unbroken frosted canvas (illuminating a selection pill strictly on tile hover) in an equal-width auto-wrapping Bento Grid — displaying **Inner Charge `%`** and **Outer Projected Days Left** rings around each device's studio render (with an extensible `IMiniHudRingMetricProvider` plug-in framework for 3rd+ telemetry rings) plus compact `L · R · C` rows for multi-component AirPods Pro.
+  - Supports **Lock Position**, mixed-DPI resize hygiene, automatic disconnected-monitor & shrunk-resolution `WorkArea` bounds clamping (`WM_DISPLAYCHANGE` / `SPI_SETWORKAREA`), click-device-to-inspect (`DeviceDetailView`), custom device alias tooltips, Fluent 2 right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
 - **30-Day Battery History, Discharge Insights & Health Detail View**
   - Automatically records rolling 30-day battery snapshots to `%LocalAppData%\ShowAllBatteries\battery_history.json` (debounced persistence).
   - Interactive battery history chart with selectable time ranges plus observed discharge ETA, average drain rate, last-charged timestamp, and charge cadence.
@@ -39,6 +40,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
     - **Gentle Low Battery** (default `< 25%`, hourly — customizable threshold & cooldown).
     - **Critical Low Battery** (default `< 10%`, every 15 min — immediate escalation, optional alert sound).
     - **Full Charge Notice** (default `100%`, customizable target `70–100%`).
+    - **Prolonged Full-Charge Longevity Nudge** (default `90 min` after reaching target charge — configurable `30 min`–`4 hr` dwell with one-click **Snooze 2 hr** and per-device **Mute** for docked/wired peripherals).
   - Automatically suppresses popups during fullscreen games/apps, presentations, Windows Quiet Time / Focus Assist, and lock screen via Win32 `SHQueryUserNotificationState`.
   - Dismisses open low-battery notices automatically as soon as a device starts charging or recovers.
 - **Custom Device Aliases & Recently Inactive Devices Toggle**
@@ -51,7 +53,7 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 ## Installation
 
 ### Download Prebuilt Executable (Recommended)
-1. Download `ShowAllBatteries-v2.0.2-win-x64.zip` from the [Releases](../../releases) page and verify its SHA-256 checksum listed in the release notes.
+1. Download `ShowAllBatteries-v2.1.0-win-x64.zip` from the [Releases](../../releases) page and verify its SHA-256 checksum listed in the release notes.
 2. Extract `ShowAllBatteries.exe` to any folder (for example `%LocalAppData%\Programs\ShowAllBatteries\`) and run it — this is a self-contained **.NET 10 LTS** `win-x64` ReadyToRun single-file executable, so **no separate .NET runtime installation is required**.
 
 ### Upgrading & Rolling Back
@@ -110,7 +112,7 @@ Every hardware provider routes active USB/HID/BLE probes through the centralized
 
 ## Automated End-to-End Performance Test Suite
 
-Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 24 end-to-end gates:
+Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verifying 25 end-to-end gates:
 1. Inactive device filtering & live connect/disconnect transitions
 2. Peak scale (10 connected devices, 3 charging) under 50 ms
 3. Growth scale (15 connected devices, 5 charging) under 50 ms
@@ -134,19 +136,20 @@ Every Release build automatically runs `Tests/ShowAllBatteries.PerfTests`, verif
 21. Real-process single-instance enforcement
 22. Logitech Bolt instant wake recovery (without `WM_DEVICECHANGE`), dual-slot + Bluetooth deduplication & 10-minute contention resilience
 23. Real-process steady-state tray/strip soak CPU (`< 1%`), settled Working Set, `100%` charge pulse auto-stop & 1,000-frame BLE burst hygiene
-24. Free-floating Mini-HUD multi-monitor mixed-DPI placement, magnetic edge snapping, Lock Position, disconnected-monitor/shrunk-resolution bounds clamping, per-device chip click-to-Detail & GPU hygiene
+24. Prolonged full-charge longevity nudge (dwell timers, unplug/drop/disconnect reset, fullscreen DND deferral, one-click Snooze & per-device opt-out persistence, custom aliases & zero extra hardware polls)
+25. Free-floating Mini-HUD multi-monitor mixed-DPI placement, magnetic edge snapping, Lock Position, disconnected-monitor/shrunk-resolution bounds clamping, category grouping, 10-device Concentric Activity-Ring Island (clean-canvas Bento grid + extensible 3rd ring) & GPU hygiene
 
 ## Project Structure
 
 - `App.xaml` / `App.xaml.cs` — Single-instance activation, CLI modes, and shared resources
 - `MainWindow.xaml` / `MainWindow.xaml.cs` — Navigation shell, device grid, duplicate-alert InfoBar, Preview Mode, tray flyout host, `WM_DEVICECHANGE` hook, and detail/settings views
 - `Themes/` — Windows 11 Fluent Dark (`FluentDark.xaml`) and Fluent Light (`FluentLight.xaml`) resource dictionaries
-- `Controls/` — `TrayFlyoutWindow`, `InlineBatteryStripWindow`, `SettingsView`, `DeviceDetailView`, `BatteryHistoryChartControl`, `BatteryHealthSection`, `DeviceCardControl`, `NavDeviceItemControl`, `BatteryMeterControl`, `ConnectionBadgeControl`, `ChargingPulseHelper`, and `LowBatteryNoticeWindow`
+- `Controls/` — `TrayFlyoutWindow`, `InlineBatteryStripWindow`, `MiniHudRadialIslandWindow`, `SettingsView`, `DeviceDetailView`, `BatteryHistoryChartControl`, `BatteryHealthSection`, `DeviceCardControl`, `NavDeviceItemControl`, `BatteryMeterControl`, `ConnectionBadgeControl`, `ChargingPulseHelper`, and `LowBatteryNoticeWindow`
 - `Models/` — `DeviceInfo`, `AppSettings`, `BatteryHistoryModels`, `CompanionAlertModels`, and enums
-- `Services/` — `DeviceMonitorService`, `DeviceTelemetryPolicy`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `NotifyIconSnapshotSync`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
+- `Services/` — `DeviceMonitorService`, `DeviceTelemetryPolicy`, `MiniHudRingTelemetryEngine`, hardware providers (`LogitechHidppProvider`, `RazerHidProvider`, `KeychronHidProvider`, `BluetoothBatteryProvider`), `NativeHid`, `HardwareIdentityCatalog`, `DeviceIdentityStore`, `DeviceArtworkCache`, `CompanionAlertService`, `BatteryHistoryService`, `ChargingEtaEstimator`, `LowBatteryAlertService`, `LowBatteryNoticeManager`, `UserNotificationStateService`, `TaskbarEnvironmentService`, `NotifyIconSnapshotSync`, `SettingsService`, `StartupRegistrationService`, `ThemeManager`, `TrayIconRenderer`, and `DeviceIconResolver`
 - `Scripts/` — `Set-KeychronSleepTimers.ps1` Raw HID helper for Keychron idle/sleep timer configuration
 - `Assets/` — Application icon and photorealistic 512×512 device studio artwork (straight-on/top-down standard, 3/4 charging, and 3/4 detail hero poses)
-- `Tests/ShowAllBatteries.PerfTests/` — Automated 24-gate E2E WPF performance, hardware I/O budget, and stability test suite
+- `Tests/ShowAllBatteries.PerfTests/` — Automated 25-gate E2E WPF performance, hardware I/O budget, and stability test suite
 - `ROADMAP.md` — Prioritized feature roadmap, milestone schedule, and hardware-gated backlog
 
 ## Community & Companion Ports

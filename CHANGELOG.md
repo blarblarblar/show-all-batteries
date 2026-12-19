@@ -2,6 +2,39 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
+## [2.1.0] - 2026-12-18
+
+Desktop glanceability, multi-monitor ergonomics, and Li-ion battery longevity milestone delivering the **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island**, the **Prolonged Full-Charge Longevity Nudge**, and universal mouse-wheel & keyboard scrolling across all views — backed by an expanded **25-gate** automated E2E performance suite maintaining `< 0.5%` steady-state CPU and zero steady-state animations.
+
+### Added
+- **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island (`InlineBatteryStripWindow`, `MiniHudRadialIslandWindow`, `MiniHudRingTelemetryEngine`):**
+  - **Why:** Give multi-monitor and Muelle / Windows 11 desktop setups zero-click battery glanceability in a compact `26 px` pill that expands effortlessly into rich runtime telemetry across 10+ connected devices without overlapping top menu-bar islands or hogging horizontal bar width.
+  - **Unified Docked & Free-Floating Multi-Monitor Modes:** Seamlessly switch between **Dock Below Bar** (anchored below your top menu bar or native 4-edge Windows 11 taskbar) and **Free-Floating Mini-HUD** (draggable freely in 2D across any connected monitor with magnetic work-area edge/corner snapping, **Lock Position**, one-click **Reset Position**, mixed-DPI layout sync, and automatic `WM_DISPLAYCHANGE` / `SPI_SETWORKAREA` recovery when a secondary monitor is unplugged or resolution shrinks).
+  - **Deterministic Category Grouping:** Automatically organizes common peripherals together (`Mice → Keyboards → Headphones → Gamepads → Generic`) across both the self-contained `26 px` resting Mini Pill and the expanded Island so device chips stay grouped logically and never shuffle on battery ticks.
+  - **Muelle-Style Expand-on-Hover Concentric Activity-Ring Island:** Hover the resting `26 px` Mini Pill (`Expand on Hover` enabled by default; when disabled, click the Mini Pill to toggle) to expand a non-activating frosted Island where each device sits directly on a clean, unbroken canvas (illuminating a subtle selection pill strictly on tile hover) inside an equal-width (`182 DIP`) auto-wrapping Bento Grid:
+    - **Inner Ring (Charge `%`):** Live `0–100%` battery arc with dynamic charging/healthy/low/critical coloring (closed circle at `100%`).
+    - **Outer Ring (Projected Days Left):** Remaining runtime normalized against full-charge baseline (closing both concentric rings on a `100%` healthy device) with compact `~X.Xd left` / charging ETA readouts and stacked `L · R · C` summaries for multi-component AirPods Pro.
+    - **Extensible `N`-Ring Plug-In Framework:** `IMiniHudRingMetricProvider` + `MiniHudRingTelemetryEngine` allow registering 3rd+ concentric telemetry rings (such as `BatteryHealthRingProvider`) dynamically with zero layout code changes.
+    - **Direct Inspection & Quick Menu:** Click any device ring tile (or resting chip) to jump straight to its **Device Detail View**; right-click the Mini Pill for **Expand on Hover**, **Lock Position**, **Mode: Dock Below Bar / Free-Floating Mini-HUD**, **Reset Position**, **Refresh All Now**, **Open Dashboard**, **Mini-HUD Settings...**, and **Hide Mini-HUD Strip**.
+- **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*) (`LowBatteryAlertService`, `LowBatteryNoticeWindow`, `DeviceDetailView`, `SettingsView`):**
+  - **Why:** Help extend wireless Li-ion battery lifespan by gently reminding you when a mouse, keyboard, or headset has remained plugged in at `100%` (or your custom `FullChargeTargetPercent`, `70–100%`) well past full charge.
+  - **Configurable Dwell, Snooze & Per-Device Opt-Out:** Enabled by default with a selectable dwell window (`30 min`, `1 hr`, `90 min` default, `2 hr`, or `4 hr`), one-click **Snooze 2 hr** and **Mute for this device** actions directly on the non-focus-stealing notice, a per-device **Unplug Reminder** toggle inside `DeviceDetailView` (ideal for dock-parked or permanently wired peripherals), and a bulk **Restore All** action in `SettingsView`.
+  - **Zero Extra I/O & DND Discipline:** Evaluates passively on existing poll ticks (`0` extra HID/BLE traffic), defers cleanly during fullscreen apps/games and Windows Focus Assist (`UserNotificationStateService`), honors custom device aliases, and extends `--test-alerts` CLI self-tests.
+- **Expanded Automated E2E Performance Suite (25 Gates):**
+  - Added **Gate 24** (`Prolonged Full-Charge Longevity Nudge`: dwell windows, unplug/drop/disconnect reset, fullscreen DND deferral, 1-click Snooze & per-device opt-out persistence, custom aliases, and 0 extra hardware polls) and **Gate 25** (`Mini-HUD Multi-Monitor Clamping, Activity-Ring Island & GPU Hygiene`: 3-monitor `200%/150%/100%` mixed-DPI geometry, Muelle + 4-edge Win11 dual-shell bounds, category grouping, 10-device + 3-AirPods-Pro equal-width clean-canvas Bento scaling, 2- & 3-ring telemetry, `< 50 ms` tick latency, and `0` GPU `DropShadowEffect`s).
+
+### Fixed
+- **Universal Mouse-Wheel & Keyboard Scrolling (`MainWindow`, `DeviceDetailView`, `SettingsView`, `TrayFlyoutWindow`):**
+  - Routed mouse-wheel events reliably through nested cards, history charts, sliders, and badges across Dashboard, Device Detail View, Settings View, and Quick-Glance Tray Flyout, and added responsive keyboard scrolling (`Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`) whenever text inputs are not focused.
+
+### Upgrade & Rollback Notes
+- **Configure & Operate:** Enable **Compact Always-on-Top Mini-HUD Strip** in **Settings → Startup & System Tray** (or from the tray right-click menu) to choose **Dock Below Bar** or **Free-Floating Mini-HUD**, toggle **Expand on Hover**, or **Lock Position**. Configure **Prolonged Full-Charge Unplug Reminder** and dwell duration under **Settings → Charging & Focus Protection** (or mute individual docked devices inside their **Device Detail View**).
+- **Upgrade:** Exit the running app (Tray → **Exit**), replace `ShowAllBatteries.exe` with the executable from `ShowAllBatteries-v2.1.0-win-x64.zip`, and relaunch. All `%LocalAppData%\ShowAllBatteries\` settings, custom aliases, hardware identities, and 30-day battery history migrate automatically (`settings.json` expands backward-compatibly with sensible defaults).
+- **Roll Back:** Exit, restore `ShowAllBatteries.exe` from a prior release zip (such as `v2.0.2`), and relaunch — persisted JSON schemas remain 100% backward-compatible.
+- **Portable Distribution Exclusion:** As a portable zero-installer desktop utility, background auto-update daemons are intentionally omitted in favor of clean user-controlled binary replacement.
+
+---
+
 ## [2.0.2] - 2026-12-16
 
 Hardware stewardship, Logitech Bolt reliability, and multi-hour steady-state efficiency release introducing centralized **Principle 0** `DeviceTelemetryPolicy` budgets across all four hardware providers, zero-RF Logi Bolt link-presence wake recovery & companion-app contention resilience, and an OS-filtered Apple Continuity BLE pipeline that cuts multi-hour steady-state tray/strip CPU by over **25×** (`~5.0%` → `~0.18%`) and Working Set by **>50%** — backed by an expanded **23-gate** automated E2E performance suite.
