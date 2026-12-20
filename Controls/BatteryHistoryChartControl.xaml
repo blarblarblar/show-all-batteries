@@ -30,9 +30,6 @@
                         Padding="10,6"
                         IsHitTestVisible="False"
                         Visibility="Collapsed">
-                    <Border.Effect>
-                        <DynamicResource ResourceKey="TooltipShadowEffect" />
-                    </Border.Effect>
                     <StackPanel>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                             <Ellipse x:Name="HoverStateDot"

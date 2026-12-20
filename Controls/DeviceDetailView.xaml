@@ -284,18 +284,10 @@
             </StackPanel>
 
             <!-- Hero Device Overview Card -->
-            <Grid>
-                <!-- Static GPU-cached drop shadow decoupled from animated hero content -->
-                <Border CornerRadius="10"
-                        Background="{DynamicResource CardShadowBgBrush}"
-                        IsHitTestVisible="False"
-                        CacheMode="BitmapCache"
-                        Effect="{DynamicResource HeroShadowEffect}" />
-
-                <Border x:Name="HeroCardSurface"
-                        CornerRadius="10"
-                        BorderThickness="1"
-                        Padding="26,22">
+            <Border x:Name="HeroCardSurface"
+                    CornerRadius="10"
+                    BorderThickness="1"
+                    Padding="26,22">
                     <Border.Style>
                         <Style TargetType="Border">
                             <Setter Property="Background" Value="{DynamicResource CardBackgroundBrush}" />
@@ -358,7 +350,6 @@
                                    Stretch="Uniform"
                                    HorizontalAlignment="Center"
                                    VerticalAlignment="Center"
-                                   CacheMode="BitmapCache"
                                    RenderOptions.BitmapScalingMode="HighQuality">
                                 <Image.Source>
                                     <MultiBinding Converter="{StaticResource SharedDeviceImageConverter}"
@@ -371,14 +362,9 @@
                                 <Image.Style>
                                     <Style TargetType="Image">
                                         <Setter Property="Opacity" Value="1.0" />
-                                        <Setter Property="Effect" Value="{DynamicResource DetailArtworkShadowDefault}" />
                                         <Style.Triggers>
-                                            <DataTrigger Binding="{Binding IsChargingState}" Value="True">
-                                                <Setter Property="Effect" Value="{DynamicResource DetailArtworkShadowCharging}" />
-                                            </DataTrigger>
                                             <DataTrigger Binding="{Binding IsInactive}" Value="True">
                                                 <Setter Property="Opacity" Value="0.48" />
-                                                <Setter Property="Effect" Value="{DynamicResource ArtworkShadowInactive}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -835,7 +821,6 @@
                         </StackPanel>
                     </Grid>
                 </Border>
-            </Grid>
 
             <!-- Battery History & Discharge Runtime Section -->
             <Grid Margin="2,24,2,12">
@@ -870,9 +855,6 @@
                     BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1"
                     Padding="20,18">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
 
                 <StackPanel>
                     <!-- Chart Legend Row -->
@@ -1010,9 +992,6 @@
                     BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1"
                     Padding="20,15">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
 
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -1103,9 +1082,6 @@
                     BorderBrush="{DynamicResource CardBorderBrush}"
                     BorderThickness="1"
                     Padding="20,16">
-                <Border.Effect>
-                    <StaticResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
 
                 <StackPanel>
                     <!-- Detected Companion Apps List -->

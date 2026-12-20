@@ -30,16 +30,14 @@ public partial class MainWindow : Window
 
     private static readonly TimeSpan BackgroundMemorySettleDelay = TimeSpan.FromSeconds(2.5);
 
-    // Microsoft Fluent Motion constants (Directionality & Gravity)
-    private const double ForwardInOffsetY = 92.0;
-    private const double BackwardOutOffsetY = 88.0;
-    private static readonly TimeSpan ForwardInDuration = TimeSpan.FromMilliseconds(300);
-    private static readonly TimeSpan ForwardInFadeDuration = TimeSpan.FromMilliseconds(220);
-    private static readonly TimeSpan BackwardOutDuration = TimeSpan.FromMilliseconds(150);
-    private static readonly TimeSpan BackwardInDuration = TimeSpan.FromMilliseconds(240);
+    // Microsoft Fluent Motion constants (zero-offscreen-surface TranslateTransform slide motion;
+    // deliberately avoids full-subtree Opacity animations that force 100+ MB D3D9 render targets)
+    private const double ForwardInOffsetY = 28.0;
+    private const double BackwardInOffsetY = -12.0;
+    private static readonly TimeSpan ForwardInDuration = TimeSpan.FromMilliseconds(180);
+    private static readonly TimeSpan BackwardInDuration = TimeSpan.FromMilliseconds(150);
 
     private static readonly IEasingFunction DecelerateEase = CreateDecelerateEase();
-    private static readonly IEasingFunction AccelerateEase = CreateAccelerateEase();
 
     private static ImageSource? _cachedWindowIcon;
     private static ImageSource? _cachedTitleBarIcon;
@@ -95,15 +93,11 @@ public partial class MainWindow : Window
         return ease;
     }
 
-    private static IEasingFunction CreateAccelerateEase()
-    {
-        var ease = new PowerEase { Power = 2.4, EasingMode = EasingMode.EaseIn };
-        ease.Freeze();
-        return ease;
-    }
-
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool DestroyIcon(IntPtr hIcon);
+
+    [DllImport("user32.dll")]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
 
     [DllImport("kernel32.dll")]
     private static extern IntPtr GetCurrentProcess();
@@ -1181,20 +1175,16 @@ public partial class MainWindow : Window
         target.BeginAnimation(OpacityProperty, null);
         transform.BeginAnimation(TranslateTransform.YProperty, null);
 
-        target.Opacity = 0;
+        target.Opacity = 1.0;
         transform.Y = ForwardInOffsetY;
 
         var slideIn = new DoubleAnimation(ForwardInOffsetY, 0, ForwardInDuration)
         {
             EasingFunction = DecelerateEase
         };
-        var fadeIn = new DoubleAnimation(0, 1, ForwardInFadeDuration)
-        {
-            EasingFunction = DecelerateEase
-        };
+        Timeline.SetDesiredFrameRate(slideIn, 30);
 
         transform.BeginAnimation(TranslateTransform.YProperty, slideIn);
-        target.BeginAnimation(OpacityProperty, fadeIn);
     }
 
     private static void SnapMotionToRest(UIElement target, TranslateTransform transform)
@@ -1299,7 +1289,7 @@ public partial class MainWindow : Window
 
     public void NavigateBackToAllDevices()
     {
-        int generation = ++_navTransitionGeneration;
+        _navTransitionGeneration++;
 
         bool wasDetailVisible = DeviceDetailHost.Visibility == Visibility.Visible;
         bool wasSettingsVisible = SettingsHost.Visibility == Visibility.Visible;
@@ -1308,75 +1298,40 @@ public partial class MainWindow : Window
         _isSettingsOpen = false;
         UpdateNavigationIndicators();
 
-        if (!ShouldAnimateNavigation() || (!wasDetailVisible && !wasSettingsVisible))
-        {
-            if (_deviceDetailView != null)
-            {
-                _deviceDetailView.DataContext = null;
-            }
-            SnapMotionToRest(DeviceDetailHost, DetailSlideTransform);
-            SnapMotionToRest(SettingsHost, SettingsSlideTransform);
-            SnapMotionToRest(DashboardContainer, DashboardSlideTransform);
-
-            DeviceDetailHost.Visibility = Visibility.Collapsed;
-            SettingsHost.Visibility = Visibility.Collapsed;
-            DashboardContainer.Visibility = Visibility.Visible;
-            return;
-        }
-
-        // Microsoft Fluent "Backward-out" motion (accelerates downward following gravity over 150ms),
-        // followed by gentle "Backward-in" reveal of the All Devices dashboard.
-        UIElement outgoingHost = wasDetailVisible ? DeviceDetailHost : SettingsHost;
-        TranslateTransform outgoingTransform = wasDetailVisible ? DetailSlideTransform : SettingsSlideTransform;
-
         if (wasDetailVisible && _deviceDetailView != null)
         {
-            // Stop charging halo immediately while keeping visual snapshot intact for the 150ms slide-down
             _deviceDetailView.StopAnimationsForExit();
         }
 
-        outgoingHost.BeginAnimation(OpacityProperty, null);
-        outgoingTransform.BeginAnimation(TranslateTransform.YProperty, null);
-
-        var slideOut = new DoubleAnimation(0, BackwardOutOffsetY, BackwardOutDuration)
+        if (_deviceDetailView != null)
         {
-            EasingFunction = AccelerateEase
-        };
-        var fadeOut = new DoubleAnimation(outgoingHost.Opacity, 0, BackwardOutDuration)
+            _deviceDetailView.DataContext = null;
+        }
+
+        SnapMotionToRest(DeviceDetailHost, DetailSlideTransform);
+        SnapMotionToRest(SettingsHost, SettingsSlideTransform);
+
+        DeviceDetailHost.Visibility = Visibility.Collapsed;
+        SettingsHost.Visibility = Visibility.Collapsed;
+        DashboardContainer.Visibility = Visibility.Visible;
+
+        if (!ShouldAnimateNavigation() || (!wasDetailVisible && !wasSettingsVisible))
         {
-            EasingFunction = AccelerateEase
-        };
+            SnapMotionToRest(DashboardContainer, DashboardSlideTransform);
+            return;
+        }
 
-        fadeOut.Completed += (_, _) =>
+        DashboardContainer.BeginAnimation(OpacityProperty, null);
+        DashboardContainer.Opacity = 1.0;
+        DashboardSlideTransform.BeginAnimation(TranslateTransform.YProperty, null);
+        DashboardSlideTransform.Y = BackwardInOffsetY;
+
+        var dashSettle = new DoubleAnimation(BackwardInOffsetY, 0, BackwardInDuration)
         {
-            if (_navTransitionGeneration != generation) return;
-
-            outgoingHost.Visibility = Visibility.Collapsed;
-            SnapMotionToRest(outgoingHost, outgoingTransform);
-
-            if (wasDetailVisible && _deviceDetailView != null)
-            {
-                _deviceDetailView.DataContext = null;
-            }
-
-            DashboardContainer.Visibility = Visibility.Visible;
-            DashboardContainer.Opacity = 0;
-            DashboardSlideTransform.Y = -14;
-
-            var dashFade = new DoubleAnimation(0, 1, BackwardInDuration)
-            {
-                EasingFunction = DecelerateEase
-            };
-            var dashSettle = new DoubleAnimation(-14, 0, BackwardInDuration)
-            {
-                EasingFunction = DecelerateEase
-            };
-            DashboardContainer.BeginAnimation(OpacityProperty, dashFade);
-            DashboardSlideTransform.BeginAnimation(TranslateTransform.YProperty, dashSettle);
+            EasingFunction = DecelerateEase
         };
-
-        outgoingTransform.BeginAnimation(TranslateTransform.YProperty, slideOut);
-        outgoingHost.BeginAnimation(OpacityProperty, fadeOut);
+        Timeline.SetDesiredFrameRate(dashSettle, 30);
+        DashboardSlideTransform.BeginAnimation(TranslateTransform.YProperty, dashSettle);
     }
 
     public void SetDeviceAlias(DeviceInfo device, string? rawAlias)
@@ -2328,6 +2283,21 @@ public partial class MainWindow : Window
         if (WindowState == WindowState.Minimized)
         {
             WindowState = WindowState.Normal;
+        }
+        if (ShowInTaskbar && Left > -10000 && Top > -10000)
+        {
+            // Reliably raise MainWindow above other apps even when invoked from a WS_EX_NOACTIVATE
+            // overlay (Mini-HUD Pill, Activity-Ring Island, or battery notice toast) under Windows 11 foreground lock.
+            if (!Topmost)
+            {
+                Topmost = true;
+                Topmost = false;
+            }
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                SetForegroundWindow(hwnd);
+            }
         }
         Activate();
         UpdateForegroundMonitoringState();

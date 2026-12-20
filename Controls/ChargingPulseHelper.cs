@@ -7,14 +7,14 @@ namespace ShowAllBatteries.Controls;
 
 /// <summary>
 /// Manages GPU-friendly charging glow animations:
-///  - Uses a single frozen 24 FPS DoubleAnimation (60% fewer GPU frames than 60 FPS, visually identical for a 2.2s pulse).
+///  - Uses a single frozen 12 FPS DoubleAnimation (80% fewer DWM Acrylic recomposites than 60 FPS, visually smooth for a 2.4s ambient pulse).
 ///  - Runs strictly when the target control is loaded &amp; visible, its bound device is Charging,
 ///    and the host Window is visible &amp; not minimized.
 ///  - Completely detaches the animation clock when hidden, minimized, non-charging, or unloaded.
 /// </summary>
 internal sealed class ChargingPulseController : IDisposable
 {
-    public const int DesiredFrameRate = 24;
+    public const int DesiredFrameRate = 12;
 
     private static readonly DoubleAnimation SharedPulseAnimation = CreateFrozenPulseAnimation();
 
@@ -46,9 +46,9 @@ internal sealed class ChargingPulseController : IDisposable
 
         var anim = new DoubleAnimation
         {
-            From = 0.62,
+            From = 0.64,
             To = 1.0,
-            Duration = new Duration(TimeSpan.FromSeconds(2.2)),
+            Duration = new Duration(TimeSpan.FromSeconds(2.4)),
             AutoReverse = true,
             RepeatBehavior = RepeatBehavior.Forever,
             EasingFunction = ease
@@ -168,7 +168,7 @@ internal sealed class ChargingPulseController : IDisposable
         }
     }
 
-    private void StopAnimation()
+    public void StopAnimation()
     {
         if (!_isAnimating) return;
         _haloTarget.BeginAnimation(UIElement.OpacityProperty, null);

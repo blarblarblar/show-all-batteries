@@ -264,15 +264,16 @@ public sealed class TaskbarEnvironmentService
     /// <summary>
     /// Captures the current cursor coordinates in WPF DIPs (converted using the containing monitor's scale).
     /// Call synchronously inside NotifyIcon mouse click handlers before async Dispatcher hops.
+    /// Pass <paramref name="cachedScreens"/> during high-frequency drag handlers to avoid re-enumerating monitors.
     /// </summary>
-    public static Point? TryCaptureCursorPointDip()
+    public static Point? TryCaptureCursorPointDip(IReadOnlyList<ScreenGeometry>? cachedScreens = null)
     {
         try
         {
             if (!GetCursorPos(out var pt))
                 return null;
 
-            var screens = ProbeAllLiveScreens();
+            var screens = cachedScreens is { Count: > 0 } ? cachedScreens : ProbeAllLiveScreens();
             if (screens.Count > 0)
             {
                 var containing = FindScreenForPhysicalPoint(screens, new Point(pt.X, pt.Y));

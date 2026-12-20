@@ -91,7 +91,7 @@ public partial class DeviceDetailView : System.Windows.Controls.UserControl
 
     public void StopAnimationsForExit()
     {
-        DetailChargingGlowHalo.BeginAnimation(OpacityProperty, null);
+        _pulseController.StopAnimation();
     }
 
     public void RefreshThemeVisuals()

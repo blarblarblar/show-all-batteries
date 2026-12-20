@@ -418,12 +418,14 @@ internal static class Program
             // 2. Verify ONLY the 5 charging cards animate (10 non-charging cards have 0 animations)
             int animatingCards = cards.Count(c => c.IsChargingAnimationActive);
             Assert(animatingCards == 5, $"Expected exactly 5 animating charging cards, got {animatingCards}");
-            Assert(ChargingPulseController.DesiredFrameRate <= 24, $"Expected <= 24 FPS halo cap, got {ChargingPulseController.DesiredFrameRate}");
+            Assert(ChargingPulseController.DesiredFrameRate <= 12, $"Expected <= 12 FPS halo cap, got {ChargingPulseController.DesiredFrameRate}");
 
-            // Open detail view once to verify HeroSurfaceHasEffect == false, then return
+            // Open detail view once to verify zero GPU DropShadowEffects anywhere inside DeviceDetailView, then return
             win.OpenDeviceDetail(monitor.Devices[0]);
             PumpWpfLayout(win);
             Assert(win.DetailView != null && !win.DetailView.HeroSurfaceHasEffect, "DeviceDetailView hero content border must not have DropShadowEffect!");
+            int detailEffects = FindVisualChildren<System.Windows.Controls.Border>(win.DetailView!).Count(b => b.Effect != null);
+            Assert(detailEffects == 0, $"DeviceDetailView must have 0 GPU DropShadowEffects on cards, found {detailEffects}");
             win.NavigateBackToAllDevices();
             PumpWpfLayout(win);
             Assert(!win.DetailView!.IsChargingAnimationActive, "Collapsed DetailView must not animate");
@@ -3778,11 +3780,16 @@ internal static class Program
                        && win.DetailView.DisplayedTitleText == "Desk MX Master",
                     $"Clicking Island tile 0 must close Island and open Desk MX Master in DeviceDetailView, got '{win.SelectedDevice?.DisplayName}'");
 
-                // Direct chip click on resting pill (while Expand on Hover is ON) also inspects device
+                // Direct chip click on resting pill (while Expand on Hover is ON) also inspects device —
+                // even when upgraded settings.json still holds legacy v2.0.x InlineStripClickAction="ToggleFlyout"
+                var legacyClickSettings = win.CurrentSettings.Clone();
+                legacyClickSettings.InlineStripClickAction = AppSettings.StripClickToggleFlyout;
+                win.ApplySettings(legacyClickSettings, persist: false);
+                PumpWpfLayout(strip);
                 Assert(strip.ClickDeviceChip(3), "ClickDeviceChip(3) failed");
                 PumpWpfLayout(win);
                 Assert(win.SelectedDevice != null && win.SelectedDevice.Id == "hud:q11",
-                    $"Clicking resting chip 3 (first Keyboard after 3 Mice) must switch DeviceDetailView to Keychron Q11, got '{win.SelectedDevice?.Id}'");
+                    $"Clicking resting chip 3 (even with legacy ToggleFlyout setting) must switch DeviceDetailView to Keychron Q11, got '{win.SelectedDevice?.Id}'");
 
                 // Reset Position via right-click menu
                 var menuReset = strip.BuildQuickContextMenu();

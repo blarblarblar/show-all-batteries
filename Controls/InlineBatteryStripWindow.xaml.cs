@@ -1301,7 +1301,7 @@ public partial class InlineBatteryStripWindow : Window
         _dragGrabRatioX = Math.Clamp(localPos.X / Math.Max(1.0, wDip), 0.0, 1.0);
         _dragGrabRatioY = Math.Clamp(localPos.Y / Math.Max(1.0, hDip), 0.0, 1.0);
 
-        var cursorDip = TaskbarEnvironmentService.TryCaptureCursorPointDip();
+        var cursorDip = TaskbarEnvironmentService.TryCaptureCursorPointDip(_taskbarEnvironment.GetAllScreens());
         _dragStartCursorDip = cursorDip ?? new Point(_dragStartWindowLeftDip + localPos.X, _dragStartWindowTopDip + localPos.Y);
 
         var cursorPx = TaskbarEnvironmentService.TryCaptureCursorPhysicalPoint();
@@ -1330,7 +1330,7 @@ public partial class InlineBatteryStripWindow : Window
 
         if (!IsFloatingMode)
         {
-            var cursorDip = TaskbarEnvironmentService.TryCaptureCursorPointDip();
+            var cursorDip = TaskbarEnvironmentService.TryCaptureCursorPointDip(_taskbarEnvironment.GetAllScreens());
             double currentX = cursorDip?.X ?? (Left + e.GetPosition(this).X);
             double dx = currentX - _dragStartCursorDip.X;
 
@@ -1472,8 +1472,9 @@ public partial class InlineBatteryStripWindow : Window
             return;
         }
 
+        // When Expand-on-Hover is ON, clicking a specific device chip directly inspects that device
+        // (including for users upgraded from v2.0.x whose settings.json still holds legacy "ToggleFlyout").
         if (clickedDevice != null
-            && !string.Equals(_clickAction, AppSettings.StripClickToggleFlyout, StringComparison.OrdinalIgnoreCase)
             && !string.Equals(_clickAction, AppSettings.StripClickOpenDashboard, StringComparison.OrdinalIgnoreCase))
         {
             HideRadialIsland();

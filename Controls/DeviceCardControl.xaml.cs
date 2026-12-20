@@ -68,11 +68,7 @@ public sealed class DeviceCardControl : Grid
         return ease;
     }
 
-    // Cached pre-frozen theme brushes, effects & BitmapCache (zero per-card Style DataTrigger / DynamicResource overhead)
-    private static Brush? _cardShadowBgBrush;
-    private static Effect? _cardShadowEffect;
-    private static CacheMode? _cardBitmapCache;
-
+    // Cached pre-frozen theme brushes (zero per-card Style DataTrigger / DynamicResource / GPU shader overhead)
     private static Brush? _cardBgBrush;
     private static Brush? _cardBgHoverBrush;
     private static Brush? _cardBgInactiveBrush;
@@ -81,10 +77,6 @@ public sealed class DeviceCardControl : Grid
     private static Brush? _cardBorderHoverBrush;
     private static Brush? _cardBorderChargingBrush;
     private static Brush? _cardBorderInactiveBrush;
-
-    private static Effect? _artworkShadowDefault;
-    private static Effect? _artworkShadowCharging;
-    private static Effect? _artworkShadowInactive;
 
     private static Brush? _textPrimaryBrush;
     private static Brush? _textSecondaryBrush;
@@ -109,7 +101,6 @@ public sealed class DeviceCardControl : Grid
     private static Brush? _fallbackStrokeBrush;
     private static bool _resourcesResolved;
 
-    private readonly Border _cardShadowLayer;
     private readonly Border _cardRoot;
     private readonly Border _hoverChevron;
     private readonly Path _chevronPath;
@@ -136,7 +127,6 @@ public sealed class DeviceCardControl : Grid
     private bool _hasArtKey;
     private bool _isCardHovered;
     private TranslateTransform? _cardLiftTransform;
-    private TranslateTransform? _shadowLiftTransform;
     private TranslateTransform? _artworkLiftTransform;
     private ScaleTransform? _artworkScaleTransform;
     private TranslateTransform? _chevronSlideTransform;
@@ -157,17 +147,6 @@ public sealed class DeviceCardControl : Grid
         Width = 244;
         Height = 304;
         Margin = new Thickness(9);
-
-        // Layer 0: Static drop shadow decoupled from animated card content (GPU-cached on charging cards)
-        // Inset slightly so its solid backing never peeks out past the rounded card edge during hover lift
-        _cardShadowLayer = new Border
-        {
-            Margin = new Thickness(2),
-            CornerRadius = new CornerRadius(9),
-            IsHitTestVisible = false,
-            Background = _cardShadowBgBrush,
-            Effect = _cardShadowEffect
-        };
 
         // Hover detail chevron
         _chevronPath = new Path
@@ -222,15 +201,14 @@ public sealed class DeviceCardControl : Grid
             Fill = _cardSpotlightBrush
         };
 
-        // Device Studio Product Image
+        // Device Studio Product Image (zero GPU DropShadowEffect shader allocations)
         _deviceArtwork = new Image
         {
             MaxWidth = 200,
             MaxHeight = 154,
             Stretch = Stretch.Uniform,
             HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Effect = _artworkShadowDefault
+            VerticalAlignment = VerticalAlignment.Center
         };
         RenderOptions.SetBitmapScalingMode(_deviceArtwork, BitmapScalingMode.HighQuality);
 
@@ -409,18 +387,17 @@ public sealed class DeviceCardControl : Grid
             BorderBrush = _cardBorderBrush,
             Child = cardContentGrid
         };
-        // Hover events live on the stationary outer Grid so lifting the inner card never causes edge jitter
+        // Hover & click events live on the stationary outer Grid so lifting/pressing the inner card never drops clicks or causes edge jitter
         MouseEnter += Card_MouseEnter;
         MouseLeave += Card_MouseLeave;
+        MouseLeftButtonDown += CardRoot_MouseLeftButtonDown;
+        MouseLeftButtonUp += CardRoot_MouseLeftButtonUp;
         IsVisibleChanged += Card_IsVisibleChanged;
 
-        _cardRoot.MouseLeftButtonDown += CardRoot_MouseLeftButtonDown;
-        _cardRoot.MouseLeftButtonUp += CardRoot_MouseLeftButtonUp;
         _cardRoot.KeyDown += CardRoot_KeyDown;
         _cardRoot.GotKeyboardFocus += CardRoot_GotKeyboardFocus;
         _cardRoot.LostKeyboardFocus += CardRoot_LostKeyboardFocus;
 
-        Children.Add(_cardShadowLayer);
         Children.Add(_cardRoot);
 
         _pulseController = new ChargingPulseController(this, _chargingGlowHalo);
@@ -548,13 +525,8 @@ public sealed class DeviceCardControl : Grid
 
         _chargingGlowHalo.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
         _spotlight.Visibility = inactive ? Visibility.Collapsed : Visibility.Visible;
-        _cardShadowLayer.CacheMode = charging ? _cardBitmapCache : null;
 
         _deviceArtwork.Opacity = inactive ? 0.46 : 1.0;
-        _deviceArtwork.Effect = inactive
-            ? _artworkShadowInactive
-            : (charging ? _artworkShadowCharging : _artworkShadowDefault);
-        _deviceArtwork.CacheMode = charging ? _cardBitmapCache : null;
 
         _nameText.Foreground = inactive ? _textInactiveBrush : _textPrimaryBrush;
 
@@ -647,10 +619,6 @@ public sealed class DeviceCardControl : Grid
         var app = System.Windows.Application.Current;
         if (app == null) return;
 
-        _cardShadowBgBrush = app.TryFindResource("CardShadowBgBrush") as Brush;
-        _cardShadowEffect = app.TryFindResource("CardShadowEffect") as Effect;
-        _cardBitmapCache = app.TryFindResource("ThemeCardBitmapCache") as CacheMode;
-
         _cardBgBrush = app.TryFindResource("CardBackgroundBrush") as Brush;
         _cardBgHoverBrush = app.TryFindResource("CardBackgroundHoverBrush") as Brush;
         _cardBgInactiveBrush = app.TryFindResource("CardBackgroundInactiveBrush") as Brush;
@@ -659,10 +627,6 @@ public sealed class DeviceCardControl : Grid
         _cardBorderHoverBrush = app.TryFindResource("CardBorderHoverBrush") as Brush;
         _cardBorderChargingBrush = app.TryFindResource("CardBorderChargingBrush") as Brush;
         _cardBorderInactiveBrush = app.TryFindResource("CardBorderInactiveBrush") as Brush;
-
-        _artworkShadowDefault = app.TryFindResource("ArtworkShadowDefault") as Effect;
-        _artworkShadowCharging = app.TryFindResource("ArtworkShadowCharging") as Effect;
-        _artworkShadowInactive = app.TryFindResource("ArtworkShadowInactive") as Effect;
 
         _textPrimaryBrush = app.TryFindResource("TextPrimaryBrush") as Brush;
         _textSecondaryBrush = app.TryFindResource("TextSecondaryBrush") as Brush;
@@ -689,9 +653,6 @@ public sealed class DeviceCardControl : Grid
 
     public void RefreshThemeBrushes()
     {
-        _cardShadowLayer.Background = _cardShadowBgBrush;
-        _cardShadowLayer.Effect = _cardShadowEffect;
-
         _hoverChevron.Background = _chevronBgBrush;
         _hoverChevron.BorderBrush = _chevronBorderBrush;
         _chevronPath.Stroke = _chevronStrokeBrush;
@@ -731,9 +692,6 @@ public sealed class DeviceCardControl : Grid
         _cardLiftTransform = new TranslateTransform();
         _cardRoot.RenderTransform = _cardLiftTransform;
 
-        _shadowLiftTransform = new TranslateTransform();
-        _cardShadowLayer.RenderTransform = _shadowLiftTransform;
-
         _artworkScaleTransform = new ScaleTransform(1.0, 1.0);
         _artworkLiftTransform = new TranslateTransform();
         var artworkGroup = new TransformGroup();
@@ -753,31 +711,35 @@ public sealed class DeviceCardControl : Grid
 
         _isElevated = elevated;
 
-        double cardY = pressed ? -2.0 : (elevated ? -6.0 : 0.0);
-        double shadowY = cardY;
-        double artY = pressed ? -2.0 : (elevated ? -5.0 : 0.0);
-        double artScale = pressed ? 1.01 : (elevated ? 1.035 : 1.0);
+        double cardY = pressed ? -2.0 : (elevated ? -5.0 : 0.0);
+        double artY = pressed ? -1.5 : (elevated ? -4.0 : 0.0);
+        double artScale = pressed ? 1.01 : (elevated ? 1.03 : 1.0);
         double chevronOpacity = elevated ? 0.92 : 0.0;
         double chevronX = elevated ? 0.0 : 4.0;
 
         Duration dur = pressed ? PressDuration : (elevated ? HoverEnterDuration : HoverLeaveDuration);
         IEasingFunction ease = elevated ? HoverEaseOut : HoverReturnEase;
 
-        _cardLiftTransform!.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(cardY, dur) { EasingFunction = ease });
-        _shadowLiftTransform!.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(shadowY, dur) { EasingFunction = ease });
-        _artworkLiftTransform!.BeginAnimation(TranslateTransform.YProperty,
-            new DoubleAnimation(artY, dur) { EasingFunction = ease });
-        _artworkScaleTransform!.BeginAnimation(ScaleTransform.ScaleXProperty,
-            new DoubleAnimation(artScale, dur) { EasingFunction = ease });
-        _artworkScaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty,
-            new DoubleAnimation(artScale, dur) { EasingFunction = ease });
+        var cardAnim = new DoubleAnimation(cardY, dur) { EasingFunction = ease };
+        var artYAnim = new DoubleAnimation(artY, dur) { EasingFunction = ease };
+        var artSXAnim = new DoubleAnimation(artScale, dur) { EasingFunction = ease };
+        var artSYAnim = new DoubleAnimation(artScale, dur) { EasingFunction = ease };
+        var chevOpAnim = new DoubleAnimation(chevronOpacity, ChevronFadeDuration) { EasingFunction = ease };
+        var chevXAnim = new DoubleAnimation(chevronX, ChevronFadeDuration) { EasingFunction = ease };
+        Timeline.SetDesiredFrameRate(cardAnim, 30);
+        Timeline.SetDesiredFrameRate(artYAnim, 30);
+        Timeline.SetDesiredFrameRate(artSXAnim, 30);
+        Timeline.SetDesiredFrameRate(artSYAnim, 30);
+        Timeline.SetDesiredFrameRate(chevOpAnim, 30);
+        Timeline.SetDesiredFrameRate(chevXAnim, 30);
 
-        _hoverChevron.BeginAnimation(OpacityProperty,
-            new DoubleAnimation(chevronOpacity, ChevronFadeDuration) { EasingFunction = ease });
-        _chevronSlideTransform!.BeginAnimation(TranslateTransform.XProperty,
-            new DoubleAnimation(chevronX, ChevronFadeDuration) { EasingFunction = ease });
+        _cardLiftTransform!.BeginAnimation(TranslateTransform.YProperty, cardAnim);
+        _artworkLiftTransform!.BeginAnimation(TranslateTransform.YProperty, artYAnim);
+        _artworkScaleTransform!.BeginAnimation(ScaleTransform.ScaleXProperty, artSXAnim);
+        _artworkScaleTransform.BeginAnimation(ScaleTransform.ScaleYProperty, artSYAnim);
+
+        _hoverChevron.BeginAnimation(OpacityProperty, chevOpAnim);
+        _chevronSlideTransform!.BeginAnimation(TranslateTransform.XProperty, chevXAnim);
     }
 
     private void SnapHoverToRest()
@@ -788,8 +750,6 @@ public sealed class DeviceCardControl : Grid
 
         _cardLiftTransform.BeginAnimation(TranslateTransform.YProperty, null);
         _cardLiftTransform.Y = 0;
-        _shadowLiftTransform!.BeginAnimation(TranslateTransform.YProperty, null);
-        _shadowLiftTransform.Y = 0;
         _artworkLiftTransform!.BeginAnimation(TranslateTransform.YProperty, null);
         _artworkLiftTransform.Y = 0;
         _artworkScaleTransform!.BeginAnimation(ScaleTransform.ScaleXProperty, null);
@@ -820,6 +780,7 @@ public sealed class DeviceCardControl : Grid
     {
         if (!_isMouseDown) return;
         _isMouseDown = false;
+        e.Handled = true;
         RaiseDeviceClicked();
     }
 

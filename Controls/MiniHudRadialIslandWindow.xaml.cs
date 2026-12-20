@@ -796,6 +796,11 @@ public partial class MiniHudRadialIslandWindow : Window
             slot.HitBox.Background = Brushes.Transparent;
             slot.HitBox.BorderBrush = Brushes.Transparent;
         };
+        hitBox.MouseLeftButtonDown += (_, e) =>
+        {
+            // Mark press handled so the non-activating overlay never loses the subsequent MouseLeftButtonUp
+            e.Handled = true;
+        };
         hitBox.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;

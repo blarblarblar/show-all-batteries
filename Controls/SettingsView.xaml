@@ -231,9 +231,6 @@
 
             <!-- Card 0: Appearance & Display -->
             <Border Style="{StaticResource SettingsCardBorder}">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
                 <StackPanel>
                     <TextBlock Text="Appearance &amp; Display"
                                FontFamily="Segoe UI Variable Display, Segoe UI"
@@ -300,9 +297,6 @@
 
             <!-- Card 1: Startup & System Tray -->
             <Border Style="{StaticResource SettingsCardBorder}">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
                 <StackPanel>
                     <TextBlock Text="Startup &amp; System Tray"
                                FontFamily="Segoe UI Variable Display, Segoe UI"
@@ -721,9 +715,6 @@
 
             <!-- Card 2: Low Battery Alerts -->
             <Border Style="{StaticResource SettingsCardBorder}">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
                 <StackPanel>
                     <Grid Margin="0,0,0,14">
                         <Grid.ColumnDefinitions>
@@ -908,9 +899,6 @@
 
             <!-- Card 3: Full-Charge Notice & Focus Protection -->
             <Border Style="{StaticResource SettingsCardBorder}">
-                <Border.Effect>
-                    <DynamicResource ResourceKey="MetricCardShadowEffect" />
-                </Border.Effect>
                 <StackPanel>
                     <TextBlock Text="Charging &amp; Focus Protection"
                                FontFamily="Segoe UI Variable Display, Segoe UI"
