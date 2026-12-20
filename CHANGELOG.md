@@ -2,9 +2,9 @@
 
 All notable changes to **Show All Batteries** will be documented in this file.
 
-## [2.1.0] - 2026-12-18
+## [2.1.0] - 2026-12-20
 
-Desktop glanceability, multi-monitor ergonomics, and Li-ion battery longevity milestone delivering the **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island**, the **Prolonged Full-Charge Longevity Nudge**, and universal mouse-wheel & keyboard scrolling across all views — backed by an expanded **25-gate** automated E2E performance suite maintaining `< 0.5%` steady-state CPU and zero steady-state animations.
+Desktop glanceability, multi-monitor ergonomics, and Li-ion battery longevity milestone delivering the **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island**, the **Prolonged Full-Charge Longevity Nudge**, universal mouse-wheel & keyboard scrolling, and zero-offscreen-surface WPF navigation/GPU optimizations — backed by an expanded **25-gate** automated E2E performance suite maintaining `< 0.5%` steady-state CPU and zero steady-state animations.
 
 ### Added
 - **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island (`InlineBatteryStripWindow`, `MiniHudRadialIslandWindow`, `MiniHudRingTelemetryEngine`):**
@@ -24,6 +24,10 @@ Desktop glanceability, multi-monitor ergonomics, and Li-ion battery longevity mi
   - Added **Gate 24** (`Prolonged Full-Charge Longevity Nudge`: dwell windows, unplug/drop/disconnect reset, fullscreen DND deferral, 1-click Snooze & per-device opt-out persistence, custom aliases, and 0 extra hardware polls) and **Gate 25** (`Mini-HUD Multi-Monitor Clamping, Activity-Ring Island & GPU Hygiene`: 3-monitor `200%/150%/100%` mixed-DPI geometry, Muelle + 4-edge Win11 dual-shell bounds, category grouping, 10-device + 3-AirPods-Pro equal-width clean-canvas Bento scaling, 2- & 3-ring telemetry, `< 50 ms` tick latency, and `0` GPU `DropShadowEffect`s).
 
 ### Fixed
+- **WPF Render-Thread CPU/GPU Memory Spikes & Device Click Navigation (`MainWindow`, `DeviceCardControl`, `DeviceDetailView`, `SettingsView`, `BatteryHistoryChartControl`, `ChargingPulseHelper`, `InlineBatteryStripWindow`, `MiniHudRadialIslandWindow`):**
+  - Replaced full-subtree `Opacity` view transitions with zero-offscreen-surface `TranslateTransform.Y` slides (`30 FPS`) and removed GPU `DropShadowEffect`s and `BitmapCache` layers across Dashboard cards, Detail View, Settings View, and History charts — eliminating D3D9 offscreen render-target bloat (`-57%` post-navigation private memory, `+0.1 MB` animated navigation delta vs. `+157.6 MB`).
+  - Lowered `ChargingPulseController` halo cadence inside the Acrylic Dashboard from `24 FPS` to `12 FPS` with clean reset on view exit, and cached monitor screen geometry across Mini-HUD drag moves.
+  - Added reliable Win32 `SetForegroundWindow` + `Topmost` foreground activation when opening `DeviceDetailView` from `WS_EX_NOACTIVATE` Mini-HUD / Radial Island overlays, ensured legacy `ToggleFlyout` settings never block direct device chip clicks, and moved `DeviceCardControl` press/click handlers onto the stationary outer container so press-down motion never drops clicks.
 - **Universal Mouse-Wheel & Keyboard Scrolling (`MainWindow`, `DeviceDetailView`, `SettingsView`, `TrayFlyoutWindow`):**
   - Routed mouse-wheel events reliably through nested cards, history charts, sliders, and badges across Dashboard, Device Detail View, Settings View, and Quick-Glance Tray Flyout, and added responsive keyboard scrolling (`Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`) whenever text inputs are not focused.
 
