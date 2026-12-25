@@ -1,9 +1,10 @@
 # Show All Batteries
 
-A lightweight, native Windows 11 desktop & system tray app that monitors live battery levels, charging status, estimated time to full charge, 30-day battery history & discharge insights, and battery health across all of your wireless peripherals in one clean Fluent UI dashboard.
+A lightweight, native Windows 11 desktop & system tray app — with first-class [Muelle](https://github.com/crafter-station/Muelle) top-bar support — that monitors live battery levels, charging status, estimated time to full charge, 30-day battery history & discharge insights, and battery health across all of your wireless peripherals in one clean Fluent UI dashboard.
 
 ![Platform](https://img.shields.io/badge/platform-Windows%2011%20(x64)-0078D4)
 ![.NET](https://img.shields.io/badge/.NET-10.0%20LTS%20WPF-512BD4)
+![Shell](https://img.shields.io/badge/shell-Windows%2011%20%2B%20Muelle-0EA5E9)
 ![Version](https://img.shields.io/badge/version-2.1.0-10B981)
 
 ## Features
@@ -19,9 +20,9 @@ A lightweight, native Windows 11 desktop & system tray app that monitors live ba
 - **Windows 11 Fluent Light & Dark Themes + Acrylic Backdrop**
   - Automatically follows your Windows Light/Dark mode preference by default (`System`, `Dark`, or `Light` selectable in Settings).
   - Native Windows 11 DWM Acrylic backdrops (`DWMWA_SYSTEMBACKDROP_TYPE`) with clean solid fallback when transparency effects are disabled.
-- **Quick-Glance System Tray Flyout, Adaptive 4-Edge Taskbar & Live/Monochrome Tray Icons**
-  - Minimalist, icon-first tray flyout that automatically detects all 4 taskbar edges (**Top, Left, Right, Bottom**) and third-party macOS-style top menu bars (such as **Muelle** and **MyDockFinder**), adjusting both anchor geometry and directional slide animations (`TaskbarEnvironmentService`).
-  - High-DPI tray icon with 4 selectable styles in Settings (**Retro Cells**, **Fluent Spectrum**, **Monochrome Cells**, and **Classic Rainbow**) plus live battery level / charging indicators and automatic Windows Light/Dark taskbar contrast adaptation (`SystemUsesLightTheme`, tracked independently of App Theme). On proxy tray hosts like Muelle, non-blocking `NotifyIconSnapshotSync` keeps all 4 styles and Light/Dark transitions live inside the top menu bar.
+- **Quick-Glance System Tray Flyout, Adaptive 4-Edge Taskbar & First-Class [Muelle](https://github.com/crafter-station/Muelle) Top-Bar Support**
+  - Minimalist, icon-first tray flyout that automatically detects all 4 taskbar edges (**Top, Left, Right, Bottom**) and third-party macOS-style top menu bars (such as **[Muelle](https://github.com/crafter-station/Muelle)** and **MyDockFinder**), adjusting both anchor geometry and directional slide animations (`TaskbarEnvironmentService`).
+  - High-DPI tray icon with 4 selectable styles in Settings (**Retro Cells**, **Fluent Spectrum**, **Monochrome Cells**, and **Classic Rainbow**) plus live battery level / charging indicators and automatic Windows Light/Dark taskbar contrast adaptation (`SystemUsesLightTheme`, tracked independently of App Theme). On proxy tray hosts like **Muelle**, non-blocking `NotifyIconSnapshotSync` keeps all 4 styles and Light/Dark transitions live inside the top menu bar with `0 ms` UI-thread overhead.
 - **Compact Always-on-Top Mini-HUD & Concentric Activity-Ring Island**
   - Unified, razor-thin (`26 px`), hardware-composited Fluent battery pill supporting both **Dock Below Bar** mode (anchored cleanly below your top menu bar or desktop edge with zero overlap with Muelle's Notch, Bubble, Media Player, or AI Usage islands) and **Free-Floating Mini-HUD** mode (draggable freely in 2D across any connected monitor with magnetic work-area edge/corner snapping), grouping common peripheral categories together (`Mice → Keyboards → Headphones → Gamepads → Generic`).
   - **Muelle-Style Expand-on-Hover Concentric Activity-Ring Island (`MiniHudRadialIslandWindow`)**: Hover the resting `26 px` Mini Pill (`Expand on Hover` ON by default; click to toggle when OFF) to expand an Apple-Watch-inspired Concentric Activity-Ring Island on a clean, unbroken frosted canvas (illuminating a selection pill strictly on tile hover) in an equal-width auto-wrapping Bento Grid — displaying **Inner Charge `%`** and **Outer Projected Days Left** rings around each device's studio render (with an extensible `IMiniHudRingMetricProvider` plug-in framework for 3rd+ telemetry rings) plus compact `L · R · C` rows for multi-component AirPods Pro.

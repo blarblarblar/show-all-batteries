@@ -13,13 +13,14 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 | **1** | `v1.4.0` | **Sleep / Wake Fast Refresh** | XS | None (PC sleep/wake) | Implemented |
 | **2** | `v1.4.0` | **Custom Device Aliases** | S | None | Implemented |
 | **3** | `v1.4.0` | **"Show Recently Inactive Devices" Toggle** | S–M | None | Implemented |
-| **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive Taskbar & Alternative Shell Support (Top/Left/Right, Monochrome Icon & Inline `%` Strip)** | M–L | None | Implemented |
-| **5** | `v2.0.1` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Recovery Fix** | M | On-hand devices | Implemented |
-| **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak)** | S–M | None | Implemented |
+| **4** | `v2.0.0` | **`.NET 10 LTS` Runtime Upgrade, Adaptive 4-Edge Taskbar & First-Class [Muelle](https://github.com/crafter-station/Muelle) Top-Bar Support (Live 4-Style `IconSnapshot` Sync, Monochrome Cells & Below-Bar Inline `%` Strip)** | M–L | None | Implemented |
+| **5** | `v2.0.2` | **Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`), `--diag` I/O Audit & Logitech Bolt Wake/Contention Recovery** | M | On-hand devices | Implemented |
+| **6** | `v2.0.2` | **Steady-State CPU & Memory Optimization (`< 0.5%` CPU / Lean Working Set Multi-Hour Soak & Passive Apple BLE Refresh)** | S–M | None | Implemented |
 | **7** | `v2.1.0` | **Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)** | S | None | Implemented |
-| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island** | M | None | Implemented |
-| **9** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
-| **10** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
+| **8** | `v2.1.0` | **Compact Always-on-Top Mini-HUD Strip, Concentric Activity-Ring Island, WPF GPU Hygiene & Universal Scrolling** | M | None | Implemented |
+| **9** | `v2.1.1` | **Multi-Day Tray/Mini-HUD Soak Memory & Kernel Handle Tuning (`WorkingSet` / `PrivateMemory` Settlement)** | S | None | Planned |
+| **10** | `v2.2.0` | **Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)** | M–L | Keychron Q11 Ultra 8K (on hand; firmware tracking upstream) | Planned |
+| **11** | `v2.2.0` | **Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2** | M–L | Xbox Elite Series 2 (on hand) | Planned |
 
 ---
 
@@ -43,67 +44,85 @@ This roadmap tracks prioritized features, milestone releases, and hardware integ
 
 ---
 
-## Milestone `v2.0.0` — `.NET 10 LTS` & Adaptive Taskbar / Alternative Shell Support
+## Milestone `v2.0.0` — `.NET 10 LTS`, Adaptive 4-Edge Taskbar & First-Class Muelle Support
 
-Upgrades the application runtime and SDK to **.NET 10 LTS** (`net10.0-windows10.0.19041.0`, supported through November 2028) and delivers first-class support for Windows 11 movable taskbars (**Top, Left, Right, Bottom**) and macOS-style Windows shell / menu-bar replacements (such as [Muelle](https://github.com/crafter-station/Muelle), YASB, or Seelen UI):
+Upgraded the application runtime and SDK from end-of-life .NET 8 to **.NET 10 LTS** (`net10.0-windows10.0.19041.0`, runtime `10.0.16`, supported through November 2028) and delivered native-grade support for Windows 11 movable taskbars (**Top, Left, Right, Bottom**) and macOS-style Windows top menu bars — with first-class [Muelle](https://github.com/crafter-station/Muelle) integration:
 
-### 4. Taskbar-Aware Flyout, Monochrome Static Icon & Inline Percentage Strip
-- **Taskbar- & Click-Aware Flyout Positioning (All 4 Edges):**
-  - Dynamically detect the active taskbar / menu-bar edge (combining Win32 `SHAppBarMessage(ABM_GETTASKBARPOS)` with tray click cursor / `Shell_NotifyIconGetRect` coordinates so both native Windows 11 Top/Left/Right taskbars and third-party top menu bars like Muelle work reliably).
-  - Anchor and animate `TrayFlyoutWindow` smoothly from the matching screen edge: **Top** (drops down from top bar near the tray icon), **Left** (slides in from left edge/corner), **Right** (slides in from right edge), and **Bottom** (default right-anchored slide-up/in).
-- **Monochrome Static Tray Icon (`Monochrome Cells`) & Restricted-Tray Compatibility UX:**
-  - Add a 4th tray icon style: a static, macOS-style **monochromatic** variant of the `2A-1` Retro Cells battery geometry (clean monochrome contrast, no dynamic per-tick GDI icon updates required).
-  - When a restricted tray host is detected (e.g., Muelle or similar shells that cache static tray icons and suppress dynamic `HICON` updates & hover tooltips), automatically fall back to the Monochrome static icon (while preserving full-color UI inside the app).
-  - Display all **4 tray icon styles** in Settings (`Retro Cells`, `Fluent Spectrum`, `Monochrome Cells`, `Classic Rainbow`), greying out / disabling the unsupported dynamic styles with a clear inline explanation note when running in a restricted tray environment while keeping `Monochrome Cells` and `Classic Rainbow` selectable.
-- **Glanceable Inline Battery Percentage Strip (Menu-Bar Mode):**
-  - Toggleable setting to display live connected-device battery percentages directly in a razor-thin, macOS-menu-bar-style inline strip (inspired by Muelle's system monitor widget) so users retain instant, zero-click glanceability even when dynamic tray icons and hover tooltips are unavailable.
-  - Clicking the strip toggles the Flyout or jumps to the Dashboard; designed to share its core overlay architecture cleanly with the `v2.1.0` floating Mini-HUD Strip.
-- **Verification Gate:** Automated E2E tests covering all 4 taskbar edges + third-party top-bar geometry, restricted-tray icon fallback/gating, and zero-regression GPU/CPU hygiene for the inline percentage strip.
+### 4. First-Class Muelle Top-Bar Sync, Adaptive 4-Edge Taskbar & Inline Percentage Strip
+- **Live 4-Style [Muelle](https://github.com/crafter-station/Muelle) Top-Bar Tray Sync (`NotifyIconSnapshotSync`):**
+  - Non-blocking, subkey-cached `NotifyIconSnapshotSync` keeps **only this app's own** `HKCU\Control Panel\NotifyIconSettings\<id>\IconSnapshot` PNG in sync on proxy tray hosts such as **Muelle** — unlocking **live battery percentage updates**, **instant switching across all 4 tray icon styles** (`Retro Cells`, `Fluent Spectrum`, `Monochrome Cells`, `Classic Rainbow`), and **instant Dark/Light taskbar transitions** directly inside Muelle's top menu bar with `0 ms` UI-thread overhead.
+- **Adaptive 4-Edge Taskbar & Top-Bar Flyout Positioning (`TaskbarEnvironmentService`):**
+  - Combines Win32 `SHAppBarMessage(ABM_GETTASKBARPOS)`, per-monitor `WorkArea` vs. `MonitorBounds` insets, zero-allocation `CreateToolhelp32Snapshot` shell detection, and synchronous tray click cursor coordinates so both native Windows 11 taskbars (**Top, Left, Right, Bottom**) and third-party top menu bars (**Muelle**, **MyDockFinder**) anchor `TrayFlyoutWindow` cleanly on the active monitor.
+  - Adapts flyout geometry, margins, and directional slide animations per edge (**Top**: drops down beneath the bar or below-bar strip; **Left**: slides in from the left; **Right / Bottom**: slides in from the right) and responds automatically to `WM_DISPLAYCHANGE` and `SPI_SETWORKAREA` changes.
+- **Monochrome Cells Tray Icon (`MonochromeCells`) & Independent Taskbar Theme Tracking:**
+  - Added a 4th macOS-inspired monochrome tray style modeled on the `2A-1` Retro Cells geometry (supporting both live 4-bar fill + charging bolt + Low/Critical alert dot and full 4-bar static mode) that automatically swaps dark ink (`#181A1F`) on Light menu bars and white ink (`#FFFFFF`) on Dark menu bars (`SystemUsesLightTheme`, tracked independently of App Theme).
+- **Glanceable Below-Menu-Bar Inline Battery Percentage Strip (`InlineBatteryStripWindow`):**
+  - Added a toggleable, hardware-composited Windows 11 Fluent Acrylic pill (`WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`, zero steady-state animations) docked cleanly **Below Menu Bar** inside `WorkArea` so it never overlaps Muelle's Notch, Bubble, Media Player, or AI Usage islands — with drag-to-reposition, bounds clamping, fullscreen auto-hide (`UserNotificationStateService`), and click/right-click shortcuts (evolved in `v2.1.0` into the unified Free-Floating Mini-HUD & Concentric Activity-Ring Island).
+- **Cold-Startup & Rendering Overhaul:**
+  - Deferred `MainWindow.xaml` visual-tree, tray menu, and inline strip startup construction on `--startup` (~60% lower cold startup CPU), replaced per-card WPF reflection bindings with direct typed updates, added non-blocking atomic `SettingsService.SaveAsync`, and hardened sleep/wake scan coalescing.
+- **Verification Gate:** Expanded the Release E2E suite to 19 gates (Gates 15–17) covering all 4 taskbar edges, Muelle top-bar geometry & live 4-style `IconSnapshot` sync, `Monochrome Cells` Light/Dark rendering, and `< 50 ms` inline strip updates with zero GPU bloat.
 
 ---
 
-## Milestone `v2.0.x` — Hardware Stewardship & Steady-State Efficiency
+## Milestone `v2.0.2` — Hardware Stewardship & Steady-State Efficiency
 
-### 5. Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`) & Logitech Recovery
-- Centralized `DeviceTelemetryPolicy` guard across all four hardware providers (3 min discharging / 60 s charging / 15 s receiver-local cadences, bounded contention & sleep backoff with instant wake/hot-plug reset, attach-scoped negative capability caching, and zero `0xFF60` traffic on stock ZMK Keychron boards).
+### 5. Principle 0 Hardware I/O Stewardship (`DeviceTelemetryPolicy`) & Logitech Bolt Recovery
+- Centralized `DeviceTelemetryPolicy` guard across all four hardware providers (`3 min` discharging / `60 s` charging / `15 s` receiver-local cadences, bounded contention & sleep backoff with instant wake/hot-plug reset, attach-scoped negative capability caching, and zero `0xFF60` traffic on stock ZMK Keychron boards).
 - Surfaced lock-free per-provider I/O telemetry counters in `--diag` (`diag_output.txt`) and added Release Gates 18–19 enforcing strict HID/GATT write budgets.
 - Resolved intermittent Logitech MX Master 4 visibility drops under Principle 0 backoff & `Logi Options+` / `openlogi-agent` contention via zero-RF Logi Bolt receiver-local link-presence reads (`0xB5 0x50+slot` bit 6), instant wake backoff reset without requiring `WM_DEVICECHANGE`, dual-slot same-serial deduplication, non-blocking `hid.dll` ring-buffer draining, and Release Gate 22.
 
-### 6. Steady-State CPU & Memory Optimization (`< 0.5%` Multi-Hour / Multi-Charging Soak)
-- Eliminated the ~4.8–5.0% steady-state CPU and ~316 MB Working Set growth observed during multi-hour tray/strip soak runs:
-  - Filtered `BluetoothLEAdvertisementWatcher` in-kernel to Apple Continuity Proximity Pairing (`0x004C` + `[0x07, 0x19]`) with a `2 s` `SignalStrengthFilter.SamplingInterval`, zero steady-state hex-string allocations, and `Suspend`/`Resume` watcher lifecycle management.
+### 6. Steady-State CPU & Memory Optimization (`< 0.5%` Multi-Hour Soak) & Tray Icon Polish
+- Slashed steady-state tray/strip CPU by over **25×** (`~5.0%` → `~0.18%` in multi-hour soaks) and trimmed initial settled tray Working Set by **>50%**:
+  - Filtered `BluetoothLEAdvertisementWatcher` in-kernel to Apple Continuity Proximity Pairing (`0x004C` + `[0x07, 0x19]`) with a `2 s` `SignalStrengthFilter.SamplingInterval`, zero steady-state hex-string allocations, `Suspend`/`Resume` watcher lifecycle management, and a transition-only `PassiveBeaconStateChanged` hook (updating tray + Muelle snapshot within ~1–2 s with zero extra RF traffic).
   - Coalesced parallel `SetupDi` walks & cached present `HidDeviceDescriptor` metadata across USB HID providers (`NativeHid`), bypassed idle receiver handle opens, and throttled `BTH*` PnP device-node metadata refreshes (`25 s` TTL with instant connect-set invalidation).
-  - Stopped `ChargingPulseController` 24 FPS glow animations automatically once a charging device reaches `100%` (*"Fully Charged"* steady solid glow).
+  - Stopped `ChargingPulseController` halo animations automatically once a charging device reaches `100%` (*"Fully Charged"* steady solid glow).
   - Scaled decoded `.webp` UI bitmaps to `240 px` height, deduplicated `Shell_NotifyIcon` tooltip IPC updates, hooked a zero-size Win32 message sink on `--startup` for live hot-plug/theme events, and added a debounced one-shot background tray working-set settle.
+  - Upgraded dark-mode monochrome charging bolt & alert dot legibility (`TrayIconRenderer`) with a bolder silhouette and true transparent alpha cutout (`CompositingMode.SourceCopy`) at `16 px` on both Dark and Light Muelle/Windows taskbars.
 - **Verification Gate:** Added Release Gate 23 in `ShowAllBatteries.PerfTests` proving `100%` charge pulse auto-stop, 1,000-frame BLE burst deduplication, sub-1% real-process steady-state tray/strip CPU, lean settled Working Set, and flat GDI/USER/kernel handles.
 
 ---
 
-## Milestone `v2.1.0` — Desktop Glanceability & Battery Longevity
+## Milestone `v2.1.0` — Desktop Glanceability, Battery Longevity & WPF GPU Hygiene
 
 ### 7. Prolonged Full-Charge Longevity Nudge (*"Unplug to Protect Battery Life"*)
-- Extends the existing `FullChargeNoticesEnabled` / `FullChargeTargetPercent` alert with an optional, non-focus-stealing battery-health suggestion when a peripheral remains plugged in at `100%` (or custom longevity target such as `80%`) past a configurable dwell window (e.g., 60–120 minutes): *"Still plugged in at 100% — unplug when charged to protect Li-ion battery health."*
-- Supports one-click **Dismiss / Snooze** and per-device opt-out (for peripherals that live on a charging dock or stay wired intentionally), strictly respecting Focus Assist and fullscreen suppression.
+- Extends `FullChargeNoticesEnabled` / `FullChargeTargetPercent` (`70–100%`) with an optional, non-focus-stealing battery-health reminder (enabled by default) when a peripheral remains plugged in at target charge past a configurable dwell window (`30 min`, `1 hr`, `90 min` default, `2 hr`, or `4 hr`).
+- Ships with one-click **Snooze 2 hr** and **Mute for this device** directly on the popup, a per-device **Unplug Reminder** toggle inside `DeviceDetailView` (ideal for docked/wired peripherals), a bulk **Restore All** action in `SettingsView`, custom device alias support, Focus-Assist/fullscreen deferral, `0` extra hardware I/O polls, extended `--test-alerts` self-tests (`47/47` passing), and **Release Gate 24**.
 
 ### 8. Compact Always-on-Top Mini-HUD Strip & Concentric Activity-Ring Island
-- Expands the `v2.0.0` inline strip architecture into a unified **Dock Below Bar** and **Free-Floating Mini-HUD** desk pill for multi-monitor setups, grouping common device categories together deterministically (`Mice → Keyboards → Headphones → Gamepads → Generic`).
-- Supports Muelle-style **Expand on Hover** (or click-to-expand when disabled) into a non-activating **Concentric Activity-Ring Island** on a clean, unbroken frosted canvas (illuminating a selection pill strictly on tile hover) in an equal-width auto-wrapping Bento Grid:
-  - **Inner Ring:** Current Battery `%` (`0–100%`, dynamic charging/healthy/low/critical palette).
-  - **Outer Ring:** Projected Remaining Days / Runtime normalized against full-charge baseline, backed by an extensible `IMiniHudRingMetricProvider` framework for plug-in 3rd+ telemetry rings.
-- Persists placement mode, monitor ID + logical coordinates, **Lock Position**, and **Expand on Hover** with **mixed-DPI and disconnected-monitor / shrunk-resolution bounds clamping**, click-to-inspect (`DeviceDetailView`), right-click quick actions, and passive fullscreen auto-hide (`UserNotificationStateService`).
-- **Verification Gate:** Release Gate 25 verifying 3-monitor mixed-DPI clamping, 10-device + 3-AirPods-Pro equal-width Bento scaling, 2/3-ring rendering, `< 50 ms` tick latency, and Gate 5 GPU hygiene (`0` `DropShadowEffect`s / `0` steady-state animations).
+- Evolves the `v2.0.0` below-bar strip into a unified **Dock Below Bar** and **Free-Floating Mini-HUD** (`26 px` resting pill) across multi-monitor setups, grouping peripherals deterministically (`Mice → Keyboards → Headphones → Gamepads → Generic`).
+- Adds Muelle-style **Expand on Hover** (enabled by default; click to toggle when disabled) into a non-activating **Concentric Activity-Ring Island** (`MiniHudRadialIslandWindow`) on a clean, unbroken frosted canvas (illuminating a selection pill strictly on tile hover) in an equal-width (`182 DIP`) auto-wrapping Bento Grid:
+  - **Inner Ring:** Live Battery `%` (`0–100%`, dynamic charging/healthy/low/critical palette, closed circle at `100%`).
+  - **Outer Ring:** Projected Remaining Days / Runtime normalized against full-charge baseline with compact `~X.Xd left` / charging ETA readouts, stacked `L · R · C` rows for multi-component AirPods Pro, and an extensible `IMiniHudRingMetricProvider` + `MiniHudRingTelemetryEngine` plug-in framework for 3rd+ telemetry rings.
+- Persists placement mode, monitor ID + logical coordinates, magnetic work-area edge/corner snapping, **Lock Position**, **Reset Position**, and **Expand on Hover** with **mixed-DPI and disconnected-monitor / shrunk-resolution `WorkArea` bounds clamping** (`WM_DISPLAYCHANGE` / `SPI_SETWORKAREA`), click-to-inspect (`DeviceDetailView`), Fluent 2 right-click quick actions, and passive fullscreen auto-hide.
+- **Verification Gate:** **Release Gate 25** verifying 3-monitor `200%/150%/100%` mixed-DPI clamping, Muelle + 4-edge Win11 dual-shell bounds, category grouping, 10-device + 3-AirPods-Pro equal-width Bento scaling, 2- & 3-ring telemetry, `< 50 ms` tick latency (`6.9 ms` measured), and `0` GPU `DropShadowEffect`s / `0` steady-state animations.
+
+### Shipped Fixes & Performance Improvements (`v2.1.0`)
+- **Zero-Offscreen-Surface WPF GPU & Memory Spike Elimination:** Replaced full-subtree `Opacity` view transitions with zero-offscreen-surface `TranslateTransform.Y` slides (`30 FPS`), removed GPU `DropShadowEffect`s and `BitmapCache` layers across Dashboard cards, Detail View, Settings View, and History charts (`-57%` post-navigation private memory, `+0.1 MB` animated navigation delta vs. `+157.6 MB`), lowered `ChargingPulseController` halo cadence inside the Acrylic Dashboard from `24 FPS` to `12 FPS` with clean reset on view exit, and cached monitor screen geometry across Mini-HUD drag moves.
+- **Reliable Overlay & Card Click-to-Inspect Navigation:** Added Win32 `SetForegroundWindow` + `Topmost` foreground activation when opening `DeviceDetailView` from `WS_EX_NOACTIVATE` Mini-HUD / Radial Island overlays, ensured legacy `ToggleFlyout` settings never block direct device chip clicks, and moved `DeviceCardControl` press/click handlers onto the stationary outer container so press-down motion never drops clicks.
+- **Universal Mouse-Wheel & Keyboard Scrolling:** Routed mouse-wheel events reliably through nested cards, history charts, sliders, and badges across Dashboard, Device Detail View, Settings View, and Quick-Glance Tray Flyout, plus responsive keyboard scrolling (`Up`/`Down`, `PageUp`/`PageDown`, `Home`/`End`) whenever text inputs are not focused.
+
+---
+
+## Milestone `v2.1.1` — Multi-Day Soak Memory & Handle Refinement (Planned)
+
+### 9. Multi-Day Tray / Mini-HUD Soak Memory & Kernel Handle Tuning
+- **Motivation:** Multi-day real-world `v2.1.0` soak telemetry (`4.5+ days` continuous uptime) confirmed rock-solid CPU (`~0.11%` average of 1 core, `0.00%` idle) and flat GUI handles (`GDI 48` / `USER 49`), while showing elevated steady-state tray memory (`~161 MB` Working Set / `~244 MB` committed Private Memory) and `~1,400` kernel handles after interactive Dashboard / Mini-HUD / Radial Island use.
+- **Scope:**
+  - Extend background memory settlement (`ScheduleBackgroundMemorySettle`) beyond `MainWindow` hide events to cover post-interaction `MiniHudRadialIslandWindow` and `TrayFlyoutWindow` sessions.
+  - Profile committed WPF/D3D9 surface allocations, decoded artwork retention, and WinRT/BLE/HID handle lifecycles across multi-day background polls to keep long-running tray RAM and handle counts lean.
+  - Add targeted regression checks to `ShowAllBatteries.PerfTests`.
 
 ---
 
 ## Milestone `v2.2.0` — Hardware Expansion (Hardware-Verified)
 
-### 9. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
+### 10. Split Keyboards (Multi-Battery L/R — ZMK / Keychron Q11 Ultra 8K)
 - **2-Component (`Left / Right`) Multi-Battery UI & Model:** Generalize the AirPods Pro 3 3-column (`L / R / Case`) layout so split keyboards render a clean 2-column **LEFT / RIGHT** breakdown across `DeviceCardControl`, `DeviceDetailView`, `TrayFlyoutWindow`, tooltips, and lowest-half low-battery alerting (catching asymmetric drain where one half drains faster than the other).
 - **BLE GATT Multi-Instance Support (`BluetoothBatteryProvider`):** Enumerate multiple `0x180F` Battery Service instances and `0x2901` / `0x2904` descriptors on ZMK-based wireless split keyboards without unnecessarily waking sleeping peripheral halves.
 - **Keychron Q11 Ultra 8K Raw HID Extension (`KeychronHidProvider`):** Prepare extensible single- and per-half Raw HID battery parsing aligned with upstream `Keychron/zmk` firmware work, ready to validate live on the Q11 Ultra 8K as firmware telemetry lands.
 - Include Preview Mode states and simulated protocol E2E tests.
 
-### 10. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
+### 11. Game Controllers — Slice 1: Xbox Elite Wireless Controller Series 2
 - Introduce `GameControllerProvider` (`IDeviceProvider`) supporting:
   - **Bluetooth (BLE GATT `0x180F`)** for exact battery percentage when paired over Bluetooth.
   - **Xbox Wireless / XInput (`XInputGetBatteryInformation`)** when connected via Xbox Wireless Adapter.
